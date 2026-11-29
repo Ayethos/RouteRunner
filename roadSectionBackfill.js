@@ -110,11 +110,11 @@ function unionLength(intervals) {
 
 // Preview-only. The caller retains all original lines, including unmatched ones.
 export function previewRoadBackfill(lines, network) {
-  const { ways, coordinates } = network;
+  const { ways, coordinates, sections } = network;
   const origin = coordinates.values().next().value;
   if (!origin) throw new Error('No drivable road geometry in this extract');
   const project = localProjection(origin);
-  const { cells, lengths } = indexRoads(buildRoadSections(ways), coordinates, project);
+  const { cells, lengths } = indexRoads(sections ?? buildRoadSections(ways), coordinates, project);
   const coverage = new Map();
   let unmatchedMeters = 0;
   for (const line of lines) {

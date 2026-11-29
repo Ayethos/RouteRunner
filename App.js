@@ -1,4 +1,6 @@
 import { junctionPreviewBounds, loadJunctionPreview, previewJunctionTrails } from './junctionPreview';
+import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
+import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
@@ -458,6 +460,8 @@ function RouteRunner({ openAccount, backupActions }) {
   const [hasLiveLocation, setHasLiveLocation] = useState(false);
   const [locatingStartup, setLocatingStartup] = useState(true);
   const knownRoads = useRef(new Set());
+  const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
+  const [junctionCount, setJunctionCount] = useState(0);
   const rideUnlocks = useRef(new Map());
   const rideMatchingFailed = useRef(false);
   const trailRef = useRef([]); // array of line segments
@@ -641,6 +645,7 @@ function RouteRunner({ openAccount, backupActions }) {
           const trailData = JSON.parse(t);
           trailRef.current = Array.isArray(trailData) ? trailData : trailData.lines;
           knownRoads.current = new Set(trailData.roadIds ?? []);
+          setJunctionCount([...knownRoads.current].filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
           offlineBatches.current = trailData.pending ?? [];
           setPendingMatches(offlineBatches.current.length);
           setTrail([...trailRef.current]);
@@ -669,6 +674,7 @@ function RouteRunner({ openAccount, backupActions }) {
           const roadIds = [...new Set([...knownRoads.current, ...backup.road_ids])];
           await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({ lines, roadIds, pending: offlineBatches.current }));
           knownRoads.current = new Set(roadIds);
+          setJunctionCount(roadIds.filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
           trailRef.current = lines;
           setTrail(lines);
         });
@@ -678,6 +684,69 @@ function RouteRunner({ openAccount, backupActions }) {
     };
     return () => { backupActions.current = null; };
   }, [trailLoaded, backupActions]);
+
+  useEffect(() => {
+    if (!junctionTilesEnabled || !trailLoaded || discoveryChoice !== true) return;
+    let active = true;
+    const processTile = async () => {
+      const state = junctionRollout.current;
+      if (!active || state.active || !discoveryAllowed.current) return;
+      state.active = true;
+      const revision = discoveryRevision.current;
+      try {
+        const lines = trailRef.current;
+        if (state.lines !== lines) {
+          state.tiles = indexJunctionTrails(lines);
+          state.lines = lines;
+          state.generation += 1;
+        }
+        const keys = [...state.tiles.keys()];
+        for (let index = 0; index < keys.length; index += 1) {
+          const key = keys[state.cursor % keys.length];
+          state.cursor = (state.cursor + 1) % keys.length;
+          const checked = state.checked.get(key);
+          if (checked?.generation === state.generation || checked?.retryAt > Date.now()) continue;
+
+          let tile;
+          try {
+            tile = await loadJunctionTile(key);
+            if (!active || !discoveryAllowed.current || revision !== discoveryRevision.current) return;
+            if (!tile) {
+              state.checked.set(key, { retryAt: Date.now() + 3600_000 });
+              return;
+            }
+            const ids = matchJunctionTile(state.tiles, tile);
+            const write = matchQueue.current.then(async () => {
+              if (!active || !discoveryAllowed.current || revision !== discoveryRevision.current) return;
+              const roadIds = new Set([...knownRoads.current, ...ids]);
+              if (roadIds.size === knownRoads.current.size) return;
+              await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({
+                lines: trailRef.current, roadIds: [...roadIds], pending: offlineBatches.current,
+              }));
+              knownRoads.current = roadIds;
+              setJunctionCount([...roadIds].filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
+            });
+            matchQueue.current = write.catch(() => {});
+            await write;
+            state.checked.set(key, { generation: state.generation });
+          } catch {
+            state.checked.set(key, { retryAt: Date.now() + 120_000 });
+          }
+          return;
+        }
+      } catch {
+        // Leave saved trails available for the next processing interval.
+      } finally {
+        state.active = false;
+      }
+    };
+    void processTile();
+    const timer = setInterval(processTile, 30_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [discoveryChoice, trailLoaded]);
 
   const updateRides = useCallback((change) => {
     const write = rideWrites.current.then(async () => {
@@ -1689,7 +1758,8 @@ function RouteRunner({ openAccount, backupActions }) {
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
             <Text style={styles.rowTitle}>Explore loops</Text>
-            <Text style={styles.rowDetail}>{knownRoads.current.size} road sections unlocked</Text>
+            <Text style={styles.rowDetail}>{knownRoads.current.size - junctionCount} road sections unlocked</Text>
+            {junctionTilesEnabled && <Text style={styles.rowDetail}>{junctionCount} junction sections verified</Text>}
             <View style={styles.exploreCards}>
               {LOOP_MODES.map(({ minutes, color }) => {
                 const option = exploreLoops.find((loop) => loop.minutes === minutes);
@@ -1994,6 +2064,7 @@ function RouteRunner({ openAccount, backupActions }) {
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
                 <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. RouteRunner stores unlocked roads and ride history on this device. If you choose Cloud backup in Account, your unlocked road shapes and IDs are also stored in Supabase for restore.</Text>
+                {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
