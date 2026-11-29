@@ -60,6 +60,8 @@ const QUICK_PLACES_KEY = 'quick-places:v1';
 const RIDES_KEY = 'rides:v1';
 const BACKGROUND_TASK = 'route-runner-ride-location';
 const ACTIVE_RIDE_KEY = 'active-ride:v1';
+const PENDING_RIDE_SAVE_KEY = 'pending-ride-save:v1';
+const rideLocationKey = (startedAt) => `${ACTIVE_RIDE_KEY}:${startedAt}`;
 
 let backgroundWrites = Promise.resolve();
 TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
@@ -70,10 +72,10 @@ TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
     const session = JSON.parse(raw);
     const locations = data.locations.filter((location) => location.timestamp >= session.startedAt);
     if (!locations.length) return;
-    const key = `${ACTIVE_RIDE_KEY}:${session.startedAt}`;
-    const saved = await AsyncStorage.getItem(key);
-    const points = saved ? JSON.parse(saved) : [];
-    await AsyncStorage.setItem(key, JSON.stringify([...points, ...locations]));
+    const first = locations[0].timestamp;
+    const last = locations.at(-1).timestamp;
+    const key = `${rideLocationKey(session.startedAt)}:batch:${first}:${last}:${locations.length}`;
+    await AsyncStorage.setItem(key, JSON.stringify(locations));
   });
   backgroundWrites = write.catch(() => {});
   await write;
@@ -156,7 +158,11 @@ async function matchRoads(samples) {
       body: JSON.stringify({ mode: 'drive', waypoints }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error('Road matching request failed');
+    if (!response.ok) {
+      const error = new Error('Road matching request failed');
+      error.permanentBatchFailure = response.status === 400 || response.status === 422;
+      throw error;
+    }
     const result = await response.json();
     return (result.features ?? []).flatMap(({ geometry, properties }) => {
       const matched = (properties?.waypoints ?? []).filter(({ match_type, match_distance }) =>
@@ -205,7 +211,7 @@ function remainingRouteLines(lines, offsets, progress) {
   });
 }
 
-function locateOnRoute(point, lines, offsets, previous) {
+function locateOnRoute(point, lines, offsets, previous, windowMeters = 180) {
   const lonScale = 111_195 * Math.cos(toRad(point[1]));
   const project = ([lon, lat]) => [
     (((lon - point[0] + 540) % 360) - 180) * lonScale,
@@ -224,8 +230,8 @@ function locateOnRoute(point, lines, offsets, previous) {
       const distance = Math.hypot(ax + ratio * dx, ay + ratio * dy);
       const [start, end] = [offsets[lineIndex][index - 1], offsets[lineIndex][index]];
       const meters = start + ratio * (end - start);
-      if (distance < nearest.distance - 5 ||
-          (distance <= nearest.distance + 5 && Math.abs(meters - previous) < Math.abs(nearest.meters - previous))) {
+      if (Math.abs(meters - previous) <= windowMeters && (distance < nearest.distance - 5 ||
+          (distance <= nearest.distance + 5 && Math.abs(meters - previous) < Math.abs(nearest.meters - previous)))) {
         nearest = { distance, meters };
       }
       [ax, ay] = [bx, by];
@@ -507,6 +513,8 @@ function RouteRunner({ openAccount, backupActions }) {
   const finishingRideRef = useRef(false);
   const backgroundRideRef = useRef(false);
   const lastRecordedTime = useRef(0);
+  const readLocationBatches = useRef(new Set());
+  const [pendingRideSave, setPendingRideSave] = useState(null);
   const [screenLockRecording, setScreenLockRecording] = useState(false);
   const [stats, setStats] = useState({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const statsRef = useRef({ seconds: 0, meters: 0, speed: 0, top: 0 });
@@ -551,14 +559,16 @@ function RouteRunner({ openAccount, backupActions }) {
     const timer = setInterval(async () => {
       const fix = navigationFix.current;
       if (!fix || fix === previousFix || Date.now() - fix.timestamp > 10_000) return;
-      if (previousFix && fix.timestamp - previousFix.timestamp > 10_000) offRouteFixes = 0;
+      const gapSeconds = previousFix ? (fix.timestamp - previousFix.timestamp) / 1000 : 0;
+      if (gapSeconds > 10) offRouteFixes = 0;
+      const windowMeters = previousFix ? Math.max(50, Math.min(800, gapSeconds * 50 + 30)) : 180;
       previousFix = fix;
       const { point, accuracy } = fix;
       if (remaining.length > 1 && distM(point, remaining[0]) <= 35) {
         remaining = remaining.slice(1);
       }
 
-      const fixOnRoute = locateOnRoute(point, activeLines, activeOffsets, progress);
+      const fixOnRoute = locateOnRoute(point, activeLines, activeOffsets, progress, windowMeters);
       const offRoute = fixOnRoute.distance > Math.max(55, accuracy * 2);
       offRouteFixes = offRoute ? offRouteFixes + 1 : 0;
       if (offRouteFixes >= 3 && !rerouting && Date.now() - lastRequest >= 15_000) {
@@ -730,7 +740,17 @@ function RouteRunner({ openAccount, backupActions }) {
     const revision = discoveryRevision.current;
     try {
       const batch = offlineBatches.current[0];
-      const matched = batch.matched ?? await matchRoads(batch.samples);
+      let rejected = batch.rejected ?? false;
+      let matched = batch.matched;
+      if (!matched) {
+        try {
+          matched = await matchRoads(batch.samples);
+        } catch (error) {
+          if (!error.permanentBatchFailure) throw error;
+          rejected = true;
+          matched = [];
+        }
+      }
       const write = matchQueue.current.then(async () => {
         if (!discoveryAllowed.current || revision !== discoveryRevision.current) return;
         const fresh = batch.fresh ? new Map(batch.fresh) : new Map();
@@ -745,7 +765,7 @@ function RouteRunner({ openAccount, backupActions }) {
           }
           const lines = [...trailRef.current, ...matched.flatMap((entry) => entry.lines)];
           const roadIds = [...knownRoads.current, ...fresh.keys()];
-          const pending = [{ ...batch, matched: [], fresh: [...fresh] }, ...offlineBatches.current.slice(1)];
+          const pending = [{ ...batch, matched: [], rejected, fresh: [...fresh] }, ...offlineBatches.current.slice(1)];
           await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({ lines, roadIds, pending }));
           trailRef.current = lines;
           knownRoads.current = new Set(roadIds);
@@ -759,6 +779,7 @@ function RouteRunner({ openAccount, backupActions }) {
           if (rideId === rideStartedAt.current) {
             for (const [id, segments] of fresh) rideUnlocks.current.set(id, segments);
             appliedRideBatches.current.add(batch.id);
+            if (rejected) rideMatchingFailed.current = true;
           }
           await updateRides((rides) => rides.map((ride) => {
             if (ride.startedAt !== rideId) return ride;
@@ -769,7 +790,8 @@ function RouteRunner({ openAccount, backupActions }) {
               unlockCount: (ride.unlockCount ?? 0) + (alreadyApplied ? 0 : fresh.size),
               unlockLines: alreadyApplied ? ride.unlockLines : [...(ride.unlockLines ?? []), ...[...fresh.values()].flat()],
               appliedMatchBatches: alreadyApplied ? applied : [...applied, batch.id],
-              unlocksIncomplete: pending.some(({ samples }) => samples[0].rideId === rideId),
+              rejectedDiscoveryBatch: Boolean(ride.rejectedDiscoveryBatch || rejected),
+              unlocksIncomplete: Boolean(ride.rejectedDiscoveryBatch || rejected || pending.some(({ samples }) => samples[0].rideId === rideId)),
             };
           }));
         }
@@ -825,6 +847,7 @@ function RouteRunner({ openAccount, backupActions }) {
       if (!(accuracy > 0 && accuracy <= 30)) return;
       const pt = [longitude, latitude];
       const recording = ridingRef.current && loc.timestamp >= rideStartedAt.current;
+      if (recording && loc.timestamp <= lastRecordedTime.current) return;
       if (GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
         const seconds = Math.floor(loc.timestamp / 1000);
         const rideId = recording ? rideStartedAt.current : null;
@@ -936,15 +959,31 @@ function RouteRunner({ openAccount, backupActions }) {
 
   const drainBackground = useCallback(async () => {
     const startedAt = rideStartedAt.current;
+    const prefix = rideLocationKey(startedAt);
     await backgroundWrites;
-    const raw = await AsyncStorage.getItem(`${ACTIVE_RIDE_KEY}:${startedAt}`);
-    if (!raw || startedAt !== rideStartedAt.current || !ridingRef.current) return;
-    JSON.parse(raw).sort((a, b) => a.timestamp - b.timestamp).forEach(onLocation);
+    const keys = (await AsyncStorage.getAllKeys()).filter((key) =>
+      (key === prefix || key.startsWith(`${prefix}:batch:`)) && !readLocationBatches.current.has(key));
+    if (!keys.length) return;
+    const entries = await AsyncStorage.multiGet(keys);
+    if (startedAt !== rideStartedAt.current || !ridingRef.current) return;
+    const locations = [];
+    for (const [key, raw] of entries) {
+      if (!raw || readLocationBatches.current.has(key)) continue;
+      locations.push(...JSON.parse(raw));
+      readLocationBatches.current.add(key);
+    }
+    locations.sort((a, b) => a.timestamp - b.timestamp).forEach(onLocation);
   }, [onLocation]);
 
   useEffect(() => {
-    if (!trailLoaded || Platform.OS !== 'ios') return;
+    if (!trailLoaded) return;
     (async () => {
+      const draft = await AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY);
+      if (draft) {
+        setPendingRideSave(JSON.parse(draft));
+        return;
+      }
+      if (Platform.OS !== 'ios') return;
       const raw = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
       if (!raw || ridingRef.current || finishingRideRef.current) return;
       const { startedAt } = JSON.parse(raw);
@@ -984,7 +1023,7 @@ function RouteRunner({ openAccount, backupActions }) {
   }, [trailLoaded, flushSamples, processMatches]);
 
   const startRide = async () => {
-    if (ridingRef.current || finishingRideRef.current) return;
+    if (ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
       Alert.alert('GPS unavailable', 'Check that Location Services are enabled, then reopen RouteRunner.');
       return;
@@ -1020,6 +1059,7 @@ function RouteRunner({ openAccount, backupActions }) {
     setScreenLockRecording(backgroundEnabled);
     setSelectedRide(null);
     lastRecordedTime.current = 0;
+    readLocationBatches.current = new Set();
     latestSpeed.current = null;
     setLiveSpeed(null);
     rideUnlocks.current = new Map();
@@ -1034,6 +1074,47 @@ function RouteRunner({ openAccount, backupActions }) {
     setRiding(true);
     setFollow(true);
     finishingRideRef.current = false;
+  };
+
+  const saveFinishedRide = async (summary) => {
+    // Keep the completed summary available even if the history write fails.
+    setPendingRideSave(summary);
+    try {
+      const write = matchQueue.current.then(async () => {
+        if (summary.startedAt === rideStartedAt.current && appliedRideBatches.current.size > (summary.appliedMatchBatches?.length ?? 0)) {
+          summary = {
+            ...summary,
+            unlockCount: rideUnlocks.current.size,
+            unlockLines: [...rideUnlocks.current.values()].flat(),
+            appliedMatchBatches: [...appliedRideBatches.current],
+            rejectedDiscoveryBatch: rideMatchingFailed.current,
+            unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === summary.startedAt),
+          };
+          setPendingRideSave(summary);
+        }
+        await AsyncStorage.setItem(PENDING_RIDE_SAVE_KEY, JSON.stringify(summary)).catch(() => {});
+        await updateRides((all) => all.some((ride) => ride.startedAt === summary.startedAt) ? all : [summary, ...all]);
+      });
+      matchQueue.current = write.catch(() => {});
+      await write;
+      const prefix = rideLocationKey(summary.startedAt);
+      await AsyncStorage.getAllKeys().then((keys) => AsyncStorage.multiRemove([
+        ACTIVE_RIDE_KEY, PENDING_RIDE_SAVE_KEY,
+        ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`)),
+      ])).catch(() => {});
+      setPendingRideSave(null);
+      Alert.alert('Ride saved', `Time ${fmtTime(summary.seconds)}\nDistance ${formatDistance(summary.meters)}\nAverage speed ${formatSpeed(averageSpeed(summary))}\nTop speed ${formatSpeed(summary.top)}${summary.unlockCount === null ? "" : `\nNew road sections: ${summary.unlockCount}${summary.unlocksIncomplete ? " (partial)" : ""}`}`);
+    } catch {
+      Alert.alert('Ride could not be saved', 'Your recap is still available. Tap Retry save to try again.');
+    } finally {
+      finishingRideRef.current = false;
+    }
+  };
+
+  const retryRideSave = () => {
+    if (!pendingRideSave || finishingRideRef.current) return;
+    finishingRideRef.current = true;
+    void saveFinishedRide(pendingRideSave);
   };
 
   const endRide = async () => {
@@ -1065,20 +1146,10 @@ function RouteRunner({ openAccount, backupActions }) {
       unlockCount: GEOAPIFY_TEST_KEY && (discoveryAllowed.current || rideUnlocks.current.size || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current)) ? rideUnlocks.current.size : null,
       unlockLines: [...rideUnlocks.current.values()].flat(),
       appliedMatchBatches: [...appliedRideBatches.current],
+      rejectedDiscoveryBatch: rideMatchingFailed.current,
       unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
     };
-    try {
-      await updateRides((all) => [summary, ...all.filter((ride) => ride.startedAt !== summary.startedAt)]);
-      await AsyncStorage.multiRemove([ACTIVE_RIDE_KEY, `${ACTIVE_RIDE_KEY}:${rideStartedAt.current}`]).catch(() => {});
-      Alert.alert(
-        'Ride saved',
-        `Time ${fmtTime(summary.seconds)}\nDistance ${formatDistance(summary.meters)}\nAverage speed ${formatSpeed(averageSpeed(summary))}\nTop speed ${formatSpeed(summary.top)}${summary.unlockCount === null ? "" : `\nNew road sections: ${summary.unlockCount}${summary.unlocksIncomplete ? " (partial)" : ""}`}`
-      );
-    } catch {
-      Alert.alert('Ride could not be saved', 'There was a problem writing to device storage.');
-    } finally {
-      finishingRideRef.current = false;
-    }
+    await saveFinishedRide(summary);
   };
 
   const onMapPress = (event) => {
@@ -1741,7 +1812,7 @@ function RouteRunner({ openAccount, backupActions }) {
             </>
           ) : (
             <>
-              <Pill label="Start ride" primary onPress={startRide} />
+              <Pill label={pendingRideSave ? "Retry save" : "Start ride"} primary onPress={pendingRideSave ? retryRideSave : startRide} />
               <RoundBtn
                 label="Locate"
                 active={follow}
