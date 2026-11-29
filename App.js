@@ -1,4 +1,4 @@
-import { loadJunctionPreview, previewJunctionTrails } from './junctionPreview';
+import { junctionPreviewBounds, loadJunctionPreview, previewJunctionTrails } from './junctionPreview';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
@@ -1500,12 +1500,17 @@ function RouteRunner({ openAccount, backupActions }) {
   };
 
   const runJunctionPreview = async () => {
+    if (!currentPoint.current || junctionLoading) return;
+    const bounds = junctionPreviewBounds(currentPoint.current);
+    const areaKey = JSON.stringify(bounds);
     setJunctionLoading(true);
     setJunctionError(false);
     setJunctionPreview(null);
     try {
-      junctionNetwork.current ??= await loadJunctionPreview();
-      setJunctionPreview(previewJunctionTrails(trailRef.current, junctionNetwork.current));
+      if (junctionNetwork.current?.areaKey !== areaKey) {
+        junctionNetwork.current = { areaKey, network: await loadJunctionPreview(bounds) };
+      }
+      setJunctionPreview(previewJunctionTrails(trailRef.current, junctionNetwork.current.network, bounds));
     } catch {
       setJunctionError(true);
     } finally {
@@ -1972,9 +1977,10 @@ function RouteRunner({ openAccount, backupActions }) {
               </>
             ) : libraryView === 'junction' ? (
               <View style={styles.libraryRow}>
-                <Text style={styles.rowTitle}>Keperra and Arana Hills</Text>
-                <Text style={styles.rowDetail}>See how your white trails match OpenStreetMap roads split at junctions. The road map downloads when you run the preview. Your trails stay on this device and your saved unlocks stay as they are.</Text>
-                <Pill label={junctionLoading ? 'Checking trails…' : 'Check my trails'} disabled={junctionLoading || !trailLoaded} onPress={runJunctionPreview} />
+                <Text style={styles.rowTitle}>Around your current location</Text>
+                <Text style={styles.rowDetail}>See how your white trails match OpenStreetMap roads split at junctions. When you run the preview, OpenStreetMap’s Overpass service receives a rounded area around your location to download road data. Your saved trails stay on this device.</Text>
+                <Pill label={junctionLoading ? 'Checking trails…' : 'Check my trails'} disabled={junctionLoading || !trailLoaded || !hasLiveLocation} onPress={runJunctionPreview} />
+                {!hasLiveLocation && <Text style={styles.rowDetail}>Waiting for your current location. Allow location access to check nearby roads.</Text>}
                 {junctionError && <Text style={styles.rowDetail} accessibilityLiveRegion="polite">Could not load or check the road data. Try again.</Text>}
                 {junctionPreview && (
                   <View accessibilityLiveRegion="polite">

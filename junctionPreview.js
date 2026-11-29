@@ -1,11 +1,24 @@
 import { previewRoadBackfill, readRoadNetwork } from './roadSectionBackfill.js';
 
-// A fixed area keeps the request independent of the rider's GPS and saved trails.
-const [south, west, north, east] = [-27.43, 152.91, -27.36, 152.99];
 const highways = 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link';
-const query = `[out:json][timeout:15];way["highway"~"^(${highways})$"](${south},${west},${north},${east});out geom;`;
+// Round the location to a roughly 2 km grid before requesting public map data.
+export function junctionPreviewBounds([lon, lat]) {
+  const centerLat = Math.round(lat * 50) / 50;
+  const centerLon = Math.round(lon * 50) / 50;
+  const radius = 0.035;
+  const lonRadius = Math.min(0.2, radius / Math.cos(centerLat * Math.PI / 180));
+  const south = Math.max(-90, centerLat - radius);
+  const north = Math.min(90, centerLat + radius);
+  const west = centerLon - lonRadius;
+  const east = centerLon + lonRadius;
+  if (west < -180) return [[south, west + 360, north, 180], [south, -180, north, east]];
+  if (east > 180) return [[south, west, north, 180], [south, -180, north, east - 360]];
+  return [[south, west, north, east]];
+}
 
-export async function loadJunctionPreview() {
+export async function loadJunctionPreview(bounds) {
+  const ways = bounds.map((box) => `way["highway"~"^(${highways})$"](${box.join(',')});`).join('');
+  const query = `[out:json][timeout:15];(${ways});out geom;`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
@@ -23,13 +36,13 @@ export async function loadJunctionPreview() {
   }
 }
 
-export function previewJunctionTrails(lines, network) {
+export function previewJunctionTrails(lines, network, bounds) {
   const localLines = [];
   for (const line of lines) {
     let run = [];
     for (const point of line) {
       const [lon, lat] = point;
-      if (lon >= west && lon <= east && lat >= south && lat <= north) {
+      if (bounds.some(([south, west, north, east]) => lon >= west && lon <= east && lat >= south && lat <= north)) {
         run.push(point);
       } else {
         if (run.length > 1) localLines.push(run);
