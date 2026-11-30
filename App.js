@@ -616,6 +616,7 @@ function RouteRunner({ openAccount, backupActions }) {
   const [navigation, setNavigation] = useState(null);
   const { height: windowHeight } = useWindowDimensions();
   const navigating = Boolean(navigation && !navigation.arrived);
+  const followsCourse = navigating || riding;
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.30), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
   const [rerouteStatus, setRerouteStatus] = useState(null);
@@ -1751,10 +1752,10 @@ function RouteRunner({ openAccount, backupActions }) {
         <MapLibreGL.Camera
           ref={cameraRef}
           followUserLocation={follow && hasLiveLocation}
-          followUserMode={navigating ? "course" : "normal"}
-          heading={navigating ? undefined : 0}
-          followHeading={navigating ? undefined : 0}
-          followZoomLevel={15}
+          followUserMode={followsCourse ? "course" : "normal"}
+          heading={followsCourse ? undefined : 0}
+          followHeading={followsCourse ? undefined : 0}
+          followZoomLevel={riding && !navigating ? 13 : 15}
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
         <MapLibreGL.UserLocation visible renderMode="native" showsUserHeadingIndicator androidRenderMode="compass" />
