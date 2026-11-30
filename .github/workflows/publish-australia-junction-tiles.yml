@@ -1,0 +1,60 @@
+name: Publish Australia junction tiles
+on:
+  push:
+    branches:
+      - test/combined-onboarding
+    paths:
+      - .github/workflows/publish-australia-junction-tiles.yml
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: publish-australia-junction-tiles
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      R2_ENDPOINT: https://52828b4c49866f44f76ca188c60d3b61.r2.cloudflarestorage.com
+      PUBLIC_BASE: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
+      DESTINATION: s3://routerunner-junction-au/au-2026-11
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - name: Check upload credentials
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::error::Set both R2 repository secrets before running this workflow."
+            exit 1
+          fi
+          aws s3api list-objects-v2 --bucket routerunner-junction-au --max-keys 1 --endpoint-url "$R2_ENDPOINT" >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: australia-junction-tiles
+          path: australia-tiles
+          run-id: 46326595803
+          github-token: ${{ github.token }}
+      - name: Upload Australian tiles
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          test -s australia-tiles/v1/1250/6660.json
+          test -s australia-tiles/LICENSE.txt
+          aws configure set default.s3.max_concurrent_requests 24
+          aws s3 sync australia-tiles "$DESTINATION" --endpoint-url "$R2_ENDPOINT" --cache-control 'public, max-age=86400' --only-show-errors
+      - name: Verify public tiles and attribution
+        run: |
+          for tile in 1250/6660 1122/6624 1043/6499 1160/5917; do
+            curl --fail --silent --show-error --retry 3 "$PUBLIC_BASE/v1/$tile.json" |
+              jq -e '.version == 1 and (.sections | length > 0)' >/dev/null
+          done
+          curl --fail --silent --show-error "$PUBLIC_BASE/LICENSE.txt" | grep -q 'OpenStreetMap'
