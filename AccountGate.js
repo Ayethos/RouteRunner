@@ -24,7 +24,9 @@ async function authRequest(path, payload, token) {
     if (!response.ok) {
       const error = new Error('Account request failed');
       error.status = response.status;
-      error.code = (await response.json().catch(() => ({}))).error_code;
+      const details = await response.json().catch(() => ({}));
+      error.code = details.error_code ?? response.headers.get('x-sb-error-code') ?? details.code;
+      error.deliveryFailed = /error sending (?:a )?(?:confirmation )?email|email address.*not authorized/i.test(details.msg ?? details.message ?? '');
       throw error;
     }
     return response.status === 204 ? null : response.json();
@@ -59,6 +61,9 @@ function isRoadBackup(backup) {
 }
 
 function errorMessage(error) {
+  if (error.code === 'email_address_not_authorized' || error.deliveryFailed) {
+    return 'We couldn’t send the confirmation email. Try again later or continue as a guest.';
+  }
   if (error.code === 'email_not_confirmed') return 'Confirm your email, then sign in again.';
   if (error.code === 'invalid_credentials') return 'That email or password didn’t match.';
   if (error.code === 'weak_password') return 'Choose a stronger password and try again.';
@@ -76,6 +81,7 @@ export default function AccountGate({ children, backupActions }) {
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const writing = useRef(false);
 
   useEffect(() => {
@@ -118,6 +124,7 @@ export default function AccountGate({ children, backupActions }) {
     }
     writing.current = true;
     setBusy(true);
+    setNeedsConfirmation(false);
     setMessage('');
     try {
       const result = await authRequest(mode === 'create' ? 'signup' : 'token?grant_type=password', { email: address, password });
@@ -125,13 +132,31 @@ export default function AccountGate({ children, backupActions }) {
       if (!result?.refresh_token) {
         if (mode !== 'create') throw new Error('No active session');
         setMode('signIn');
-        setMessage('If registration succeeded, check your email to confirm your account, then sign in.');
+        setNeedsConfirmation(true);
+        setMessage('Check your inbox and spam folder for the confirmation email, then sign in.');
         return;
       }
       await SecureStore.setItemAsync(SESSION_KEY, result.refresh_token, secureOptions);
       setSession(result);
       setAccountOpen(false);
       setMode(null);
+    } catch (error) {
+      setNeedsConfirmation(error.code === 'email_not_confirmed');
+      setMessage(errorMessage(error));
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+
+  const resendConfirmation = async () => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      await authRequest('resend', { type: 'signup', email: email.trim() });
+      setMessage('If the account still needs confirmation, check your inbox and spam folder for a new email.');
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -211,7 +236,7 @@ export default function AccountGate({ children, backupActions }) {
   };
 
   const openAccount = () => { setMode(null); setMessage(''); setAccountOpen(true); };
-  const selectMode = (next) => { setMode(next); setMessage(''); setPassword(''); };
+  const selectMode = (next) => { setMode(next); setNeedsConfirmation(false); setMessage(''); setPassword(''); };
   const welcome = (
     <SafeAreaView style={styles.screen}>
       {!session && <DiscoveryBackdrop />}
@@ -235,13 +260,16 @@ export default function AccountGate({ children, backupActions }) {
               {!configured && <Text style={styles.detail}>Accounts are unavailable in this build. You can still explore as a guest.</Text>}
               {mode ? (
                 <>
-                  <TextInput accessibilityLabel="Email" placeholder="Email" value={email} onChangeText={setEmail}
+                  <TextInput accessibilityLabel="Email" placeholder="Email" value={email} onChangeText={(value) => { setEmail(value); setNeedsConfirmation(false); }}
                     editable={!busy} style={styles.input} placeholderTextColor="#a0a0a8" keyboardType="email-address"
                     autoCapitalize="none" autoCorrect={false} autoComplete="email" />
                   <TextInput accessibilityLabel="Password" placeholder="Password" value={password} onChangeText={setPassword}
                     editable={!busy} style={styles.input} placeholderTextColor="#a0a0a8" secureTextEntry
                     autoComplete={mode === 'create' ? 'new-password' : 'current-password'} />
                   <Action primary disabled={busy} label={busy ? 'Please wait…' : mode === 'create' ? 'Create free account' : 'Sign in'} onPress={submit} />
+                  {mode === 'signIn' && needsConfirmation && (
+                    <Action label="Resend confirmation email" disabled={busy} onPress={resendConfirmation} />
+                  )}
                   <Action label={mode === 'create' ? 'Already have an account? Sign in' : 'Create a free account'}
                     disabled={busy} onPress={() => selectMode(mode === 'create' ? 'signIn' : 'create')} />
                 </>
