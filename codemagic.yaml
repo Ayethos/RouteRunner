@@ -64,6 +64,7 @@ workflows:
         - signing
       vars:
         BUNDLE_ID: com.artism.unlockmap
+        EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
       node: 20
       xcode: latest
       cocoapods: default
