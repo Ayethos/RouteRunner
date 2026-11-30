@@ -59,9 +59,6 @@ workflows:
     max_build_duration: 60
     integrations:
       app_store_connect: codemagic-asc
-    cache:
-      cache_paths:
-        - ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
     environment:
       groups:
         - signing
@@ -97,10 +94,17 @@ workflows:
         script: |
           WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          xcode-project build-ipa --workspace "$WORKSPACE" --scheme "$SCHEME" \
-            --archive-xcargs "COMPILATION_CACHE_ENABLE_CACHING=True"
+          xcode-project build-ipa --workspace "$WORKSPACE" --scheme "$SCHEME" || {
+            archive_status=$?
+            for archive_log in /tmp/xcodebuild_logs/*.log; do
+              [ -f "$archive_log" ] || continue
+              grep -n -m 25 -E '(^|[[:space:]])(fatal error|error|SyntaxError|TypeError|ReferenceError):' "$archive_log" || true
+            done
+            exit "$archive_status"
+          }
     artifacts:
       - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:
         auth: integration
