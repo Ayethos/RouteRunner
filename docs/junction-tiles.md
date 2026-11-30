@@ -29,3 +29,20 @@ to the same persisted unlock records used by cloud backup and restore.
 The existing white trails and legacy road IDs are retained. Explore shows the
 verified junction count separately. Clearing the URL in a later build disables
 automatic matching while preserving previously saved data.
+
+## Australia-first TestFlight dataset
+
+Generate from a single [Geofabrik Australia PBF extract](https://download.geofabrik.de/australia-oceania/australia/)
+so junctions on state borders share a graph.
+
+```sh
+python -m pip install osmium==4.3.2
+python scripts/build-junction-pbf.py australia.osm.pbf australia-tiles
+```
+
+The **Build Australia junction tiles** GitHub workflow also produces an
+artifact containing the tiles. This workflow uses Linux and does not consume
+Codemagic minutes. Use an HTTPS object host for distribution. Set
+`EXPO_PUBLIC_JUNCTION_TILES_URL` in Codemagic after verifying the hosted tiles.
+Outside the published coverage, RouteRunner retains its existing discovery
+behavior and preserves saved white trails.

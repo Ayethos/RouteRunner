@@ -1,0 +1,43 @@
+name: Build Australia junction tiles
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/combined-onboarding
+    paths:
+      - scripts/build-junction-pbf.py
+      - .github/workflows/australia-junction-tiles.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PBF reader
+        run: python -m pip install osmium==4.3.2
+      - name: Download Australian roads
+        run: |
+          curl --fail --location --retry 3 --output australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia/australia-latest.osm.pbf
+      - name: Generate junction tiles
+        run: python scripts/build-junction-pbf.py australia.osm.pbf australia-tiles
+      - name: Add data attribution
+        run: |
+          cat > australia-tiles/LICENSE.txt <<'EOF'
+          © OpenStreetMap contributors, Open Database License (ODbL) 1.0.
+          https://www.openstreetmap.org/copyright
+          https://opendatacommons.org/licenses/odbl/1-0/
+          Source: https://download.geofabrik.de/australia-oceania/australia/
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: australia-junction-tiles
+          path: australia-tiles/
+          if-no-files-found: error
+          retention-days: 14
