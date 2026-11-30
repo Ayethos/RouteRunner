@@ -516,6 +516,9 @@ function RouteRunner({ openAccount, backupActions }) {
   // ride state
   const [riding, setRiding] = useState(false);
   const latestSpeed = useRef(null);
+  const [ridePeak, setRidePeak] = useState(null);
+  const [peakBadge, setPeakBadge] = useState(null);
+  const lastPeakBadgeAt = useRef(0);
   const [liveSpeed, setLiveSpeed] = useState(null);
   const ridingRef = useRef(false);
   const rideStartedAt = useRef(0);
@@ -951,9 +954,19 @@ function RouteRunner({ openAccount, backupActions }) {
       }
 
       if (ridingRef.current) {
-        const sp = loc.coords.speed > 0 ? loc.coords.speed : 0;
-        statsRef.current.speed = sp;
-        statsRef.current.top = Math.max(statsRef.current.top, sp);
+        const speed = Number.isFinite(loc.coords.speed) && loc.coords.speed > 0 ? loc.coords.speed : 0;
+        statsRef.current.speed = speed;
+        if (speed > statsRef.current.top) {
+          statsRef.current.top = speed;
+          statsRef.current.topPoint = pt;
+          setRidePeak(pt);
+          const now = Date.now();
+          if (!finishingRideRef.current && speed >= 15 / 3.6 &&
+              now - loc.timestamp <= LIVE_SPEED_MAX_AGE_MS && now - lastPeakBadgeAt.current >= 8000) {
+            lastPeakBadgeAt.current = now;
+            setPeakBadge({ speed });
+          }
+        }
       }
     },
     [flushSamples]
@@ -1096,6 +1109,12 @@ function RouteRunner({ openAccount, backupActions }) {
     return () => { clearInterval(timer); clearInterval(retry); };
   }, [trailLoaded, flushSamples, processMatches]);
 
+  useEffect(() => {
+    if (!peakBadge) return;
+    const timer = setTimeout(() => setPeakBadge(null), 2400);
+    return () => clearTimeout(timer);
+  }, [peakBadge]);
+
   const startRide = async () => {
     if (ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
@@ -1136,6 +1155,9 @@ function RouteRunner({ openAccount, backupActions }) {
     readLocationBatches.current = new Set();
     latestSpeed.current = null;
     setLiveSpeed(null);
+    setRidePeak(null);
+    setPeakBadge(null);
+    lastPeakBadgeAt.current = 0;
     rideUnlocks.current = new Map();
     appliedRideBatches.current = new Set();
     rideMatchingFailed.current = false;
@@ -1208,6 +1230,7 @@ function RouteRunner({ openAccount, backupActions }) {
     setScreenLockRecording(false);
     ridingRef.current = false;
     setRiding(false);
+    setPeakBadge(null);
     flushSamples();
     const date = Date.now();
     await matchQueue.current;
@@ -1730,6 +1753,7 @@ function RouteRunner({ openAccount, backupActions }) {
         >
           <MapLibreGL.CircleLayer id="draft-pins" style={{ circleColor: PINK, circleRadius: 5, circleStrokeColor: '#fff', circleStrokeWidth: 1.5 }} />
         </MapLibreGL.ShapeSource>
+        <RidePeakPin point={selectedRide?.topPoint ?? (riding ? ridePeak : null)} />
       </MapLibreGL.MapView>
 
       {/* Top row */}
@@ -1878,6 +1902,12 @@ function RouteRunner({ openAccount, backupActions }) {
         {riding && (drawing || (routePreview && !navigation)) && (
           <View style={styles.speedometerStandalone} pointerEvents="none">
             <RideSpeedometer speed={liveSpeed} />
+          </View>
+        )}
+        {riding && peakBadge && (
+          <View pointerEvents="none" style={styles.peakBadge} accessible accessibilityLabel={`Ride top speed ${formatSpeed(peakBadge.speed)}`}>
+            <Text style={styles.peakBadgeIcon}>★</Text>
+            <Text style={styles.peakBadgeText}>Ride top speed · {formatSpeed(peakBadge.speed)}</Text>
           </View>
         )}
         {/* Bottom controls */}
@@ -2580,6 +2610,21 @@ function speedometerArc(fill) {
   return `M ${point(angle)} A ${radius} ${radius} 0 ${sweep > Math.PI ? 1 : 0} 1 ${point(angle + sweep)}`;
 }
 
+function RidePeakPin({ point }) {
+  if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)) return null;
+  const shape = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Point', coordinates: point },
+  };
+  return (
+    <MapLibreGL.ShapeSource id="ride-peak" shape={shape}>
+      <MapLibreGL.CircleLayer id="ride-peak-pin" style={{ circleRadius: 10, circleColor: '#1c1920', circleStrokeColor: '#ffd36d', circleStrokeWidth: 2 }} />
+      <MapLibreGL.SymbolLayer id="ride-peak-star" style={{ textField: '★', textSize: 14, textColor: '#ffd36d', textAllowOverlap: true, textIgnorePlacement: true }} />
+    </MapLibreGL.ShapeSource>
+  );
+}
+
 function RideSpeedometer({ speed: metersPerSecond }) {
   const { speed, fill } = speedometerReading(metersPerSecond);
   const hasSpeed = metersPerSecond != null;
@@ -2619,6 +2664,9 @@ const styles = StyleSheet.create({
   startDirections: { alignSelf: 'center', marginBottom: 8 },
   mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 16, backgroundColor: PANEL, borderWidth: 1, borderColor: '#555' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
+  peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
+  peakBadgeIcon: { color: '#ffd36d', fontSize: 15 },
+  peakBadgeText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   speedometer: { width: SPEEDOMETER_SIZE, height: SPEEDOMETER_SIZE, borderRadius: SPEEDOMETER_SIZE / 2, backgroundColor: '#17141b', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, flexShrink: 0 },
   speedometerDial: { position: 'absolute', top: 0, left: 0, width: SPEEDOMETER_SIZE, height: SPEEDOMETER_SIZE },
   speedometerValue: { color: '#fff', fontSize: 41, fontWeight: '800', lineHeight: 47, fontVariant: ['tabular-nums'] },
