@@ -49,6 +49,26 @@ const TRAIL_KEY = 'trail:matched:v1';
 const MATCH_INTERVAL_MS = 30_000;
 const LIVE_SPEED_MAX_AGE_MS = 3000;
 
+function stoppedRidePrompt(stop, reading, now, arrived, navigating) {
+  if (now - stop.checkedAt > LIVE_SPEED_MAX_AGE_MS) stop.since = null;
+  stop.checkedAt = now;
+  if (!reading || now - reading.timestamp > LIVE_SPEED_MAX_AGE_MS) {
+    stop.since = null;
+    return null;
+  }
+  if (reading.speed > 1) {
+    stop.since = null;
+    if (reading.speed >= 2) stop.dismissed = false;
+    return null;
+  }
+  stop.since ??= now;
+  if (stop.dismissed) return null;
+  const elapsed = now - stop.since;
+  if (arrived && elapsed >= 5000) return 'arrival';
+  if (!navigating && elapsed >= 300_000) return 'stationary';
+  return null;
+}
+
 function liveSpeedSample(location, rideStart, now) {
   const { speed, accuracy } = location.coords;
   if (!Number.isFinite(speed) || speed < 0 || !(accuracy > 0 && accuracy <= 30) ||
@@ -558,6 +578,8 @@ function RouteRunner({ openAccount, backupActions }) {
   // ride state
   const [riding, setRiding] = useState(false);
   const latestSpeed = useRef(null);
+  const [rideEndPrompt, setRideEndPrompt] = useState(null);
+  const rideStop = useRef({ since: null, checkedAt: 0, dismissed: false });
   const [ridePeak, setRidePeak] = useState(null);
   const [peakBadge, setPeakBadge] = useState(null);
   const lastPeakBadgeAt = useRef(0);
@@ -1070,6 +1092,11 @@ function RouteRunner({ openAccount, backupActions }) {
               if (reading && reading.timestamp > (latestSpeed.current?.timestamp ?? 0)) {
                 latestSpeed.current = reading;
                 setLiveSpeed(reading.speed);
+                if (reading.speed > 1) {
+                  rideStop.current.since = null;
+                  if (reading.speed >= 2) rideStop.current.dismissed = false;
+                  setRideEndPrompt(null);
+                }
               }
             }
             if (!backgroundRideRef.current) onLocation(location);
@@ -1129,6 +1156,14 @@ function RouteRunner({ openAccount, backupActions }) {
       await drainBackground();
     })().catch(() => {});
   }, [trailLoaded, drainBackground]);
+
+  useEffect(() => {
+    if (!riding) return;
+    const timer = setInterval(() => {
+      setRideEndPrompt(stoppedRidePrompt(rideStop.current, latestSpeed.current, Date.now(), arrived, navigating));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [riding, arrived, navigating]);
 
   // ride timer
   useEffect(() => {
@@ -1199,6 +1234,8 @@ function RouteRunner({ openAccount, backupActions }) {
     lastRecordedTime.current = 0;
     readLocationBatches.current = new Set();
     latestSpeed.current = null;
+    rideStop.current = { since: null, checkedAt: 0, dismissed: false };
+    setRideEndPrompt(null);
     setLiveSpeed(null);
     setRidePeak(null);
     setPeakBadge(null);
@@ -1275,6 +1312,7 @@ function RouteRunner({ openAccount, backupActions }) {
     setScreenLockRecording(false);
     ridingRef.current = false;
     setRiding(false);
+    setRideEndPrompt(null);
     setPeakBadge(null);
     flushSamples();
     const date = Date.now();
@@ -1954,13 +1992,13 @@ function RouteRunner({ openAccount, backupActions }) {
               onPress={() => startDirections(routePreview)} />
           </View>
         )}
-        {!drawing && !routePreview && !navigation && (
+        {!rideEndPrompt && !drawing && !routePreview && !navigation && (
           <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
             style={styles.mapSearch} onPress={openPlanner}>
             <Text style={styles.mapSearchText}>⌕   Where to?</Text>
           </Pressable>
         )}
-        {riding && (drawing || (routePreview && !navigation)) && (
+        {riding && !rideEndPrompt && (drawing || (routePreview && !navigation)) && (
           <View style={styles.speedometerStandalone} pointerEvents="none">
             <RideSpeedometer speed={liveSpeed} />
           </View>
@@ -1973,7 +2011,23 @@ function RouteRunner({ openAccount, backupActions }) {
         )}
         {/* Bottom controls */}
         <View style={styles.bottomRow} pointerEvents="box-none">
-          {routePreview && !navigation ? (
+          {riding && rideEndPrompt ? (
+            <View style={styles.rideEndCard}>
+              <View style={styles.rideEndHeader}>
+                <Text style={styles.rowTitle}>{rideEndPrompt === 'arrival' ? 'Destination reached' : 'Still riding?'}</Text>
+                <Text style={styles.rideEndSpeed}>{liveSpeed == null ? '–' : formatSpeed(liveSpeed)}</Text>
+              </View>
+              <Pressable accessibilityRole="button" style={styles.rideEndSave} onPress={endRide}>
+                <Text style={styles.rideEndSaveText}>End &amp; save ride</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.rideEndKeep} onPress={() => {
+                rideStop.current.dismissed = true;
+                setRideEndPrompt(null);
+              }}>
+                <Text style={styles.rideEndKeepText}>Keep recording</Text>
+              </Pressable>
+            </View>
+          ) : routePreview && !navigation ? (
             <>
               {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : openPlanner} />}
               <Pill label="Close" disabled={savingRoute} onPress={() => setRoutePreview(null)} />
@@ -2729,6 +2783,13 @@ const styles = StyleSheet.create({
   peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
   peakBadgeIcon: { color: '#ffd36d', fontSize: 15 },
   peakBadgeText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  rideEndCard: { flex: 1, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: '#45404b', backgroundColor: '#17141b', gap: 8 },
+  rideEndHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  rideEndSpeed: { color: '#ded3df', fontSize: 14, fontWeight: '700' },
+  rideEndSave: { minHeight: 54, alignItems: 'center', justifyContent: 'center', backgroundColor: '#b51b66', borderRadius: 14 },
+  rideEndSaveText: { color: '#fff', fontSize: 19, fontWeight: '800' },
+  rideEndKeep: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  rideEndKeepText: { color: '#f2eaf2', fontSize: 15, fontWeight: '700' },
   speedometer: { width: SPEEDOMETER_SIZE, height: SPEEDOMETER_SIZE, borderRadius: SPEEDOMETER_SIZE / 2, backgroundColor: '#17141b', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, flexShrink: 0 },
   speedometerDial: { position: 'absolute', top: 0, left: 0, width: SPEEDOMETER_SIZE, height: SPEEDOMETER_SIZE },
   speedometerValue: { color: '#fff', fontSize: 41, fontWeight: '800', lineHeight: 47, fontVariant: ['tabular-nums'] },
