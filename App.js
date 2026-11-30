@@ -243,10 +243,10 @@ function locateOnRoute(point, lines, offsets, previous, windowMeters = 180) {
   return nearest;
 }
 
-async function planRoadRoute(points, includeSurfaces = false, throughStops = false) {
+async function planRoadRoute(points, includeSurfaces = false, throughStops = false, avoidTolls = false) {
   // The Routing API takes latitude first. The response uses GeoJSON order.
   const waypoints = points.map(([lon, lat]) => `${lat},${lon}`).join('|');
-  const query = `waypoints=${encodeURIComponent(waypoints)}&mode=drive&traffic=approximated&format=geojson&details=instruction_details${includeSurfaces ? ',route_details' : ''}${throughStops && points.length > 2 ? '&intermediate_waypoint_mode=through_stop' : ''}&apiKey=${encodeURIComponent(GEOAPIFY_TEST_KEY)}`;
+  const query = `waypoints=${encodeURIComponent(waypoints)}&mode=drive&traffic=approximated&format=geojson&details=instruction_details${includeSurfaces ? ',route_details' : ''}${throughStops && points.length > 2 ? '&intermediate_waypoint_mode=through_stop' : ''}${avoidTolls ? '&avoid=tolls%3A1' : ''}&apiKey=${encodeURIComponent(GEOAPIFY_TEST_KEY)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
@@ -307,8 +307,9 @@ function remainingTravelSeconds({ timing, seconds, totalMeters, progress }) {
   return remaining * seconds / scheduled;
 }
 
-async function buildDirections(here, remaining, plannedRoute, throughStops = false) {
-  const { lines, steps: instructions, seconds, legs } = plannedRoute ?? await planRoadRoute([here, ...remaining], false, throughStops);
+async function buildDirections(here, remaining, plannedRoute, throughStops = false, preferences) {
+  const { lines, steps: instructions, seconds, legs } = plannedRoute ??
+    await planDirectionsRoute(here, remaining, throughStops, preferences);
   const steps = [...instructions];
   if (!lines.length || !steps.length) return null;
   const offsets = routeOffsets(lines);
@@ -318,7 +319,7 @@ async function buildDirections(here, remaining, plannedRoute, throughStops = fal
     steps.push({ point: end, meters: totalMeters, type: 'DestinationReached', text: 'Continue to your destination' });
   }
   return {
-    lines, steps, remaining, offsets, totalMeters, seconds, timing: routeTiming(offsets, legs), progress: 0, throughStops,
+    lines, steps, remaining, offsets, totalMeters, seconds, timing: routeTiming(offsets, legs), progress: 0, throughStops, preferences,
     index: steps.length > 1 && distM(here, steps[0].point) <= 35 ? 1 : 0,
   };
 }
@@ -350,6 +351,47 @@ function trailCells(lines) {
     }
   }
   return cells;
+}
+
+async function planDirectionsRoute(here, remaining, throughStops, preferences) {
+  const avoidTolls = preferences?.avoidTolls ?? false;
+  const direct = await planRoadRoute([here, ...remaining], false, throughStops, avoidTolls);
+  if (preferences?.mode !== 'explore' || !direct.lines.length || !direct.steps.length || !Number.isFinite(direct.seconds)) return direct;
+
+  const offsets = routeOffsets(direct.lines);
+  const distance = offsets.at(-1).at(-1);
+  if (distance < 1500) return direct;
+  const middle = remainingRouteLines(direct.lines, offsets, distance / 2)[0]?.[0];
+  const destination = remaining.at(-1);
+  if (!middle || !destination) return direct;
+  const deltaLon = ((destination[0] - here[0] + 540) % 360) - 180;
+  const bearing = Math.atan2(deltaLon * Math.cos(toRad(middle[1])), destination[1] - here[1]) * 180 / Math.PI;
+  const offset = Math.min(2500, distance * 0.09);
+  const candidates = await Promise.allSettled([-90, 90].map((side) => {
+    const via = offsetPoint(middle, bearing + side, offset);
+    return planRoadRoute([here, via, destination], false, true, avoidTolls);
+  }));
+  const unlocked = trailCells(preferences.unlockedLines);
+  const novelty = (route) => {
+    const cells = trailCells(route.lines);
+    return [...cells].filter((cell) => !unlocked.has(cell)).length / cells.size;
+  };
+  const maxSeconds = direct.seconds + Math.min(480, direct.seconds * 0.25);
+  let best = direct;
+  let bestNovelty = novelty(direct);
+  for (const candidate of candidates) {
+    if (candidate.status !== 'fulfilled') continue;
+    const route = candidate.value;
+    if (!route.lines.length || !route.steps.length || !(route.seconds <= maxSeconds)) continue;
+    const { reverses, repeatRatio } = loopBacktracking(route);
+    if (reverses || repeatRatio > 0.1) continue;
+    const share = novelty(route);
+    if (share > bestNovelty) {
+      best = route;
+      bestNovelty = share;
+    }
+  }
+  return best;
 }
 
 const LOOP_MODES = [
@@ -541,6 +583,8 @@ function RouteRunner({ openAccount, backupActions }) {
   const [originNeedsSelection, setOriginNeedsSelection] = useState(false);
   const [destination, setDestination] = useState(null);
   const [routePreview, setRoutePreview] = useState(null);
+  const [directionsMode, setDirectionsMode] = useState('direct');
+  const [avoidDirectionTolls, setAvoidDirectionTolls] = useState(false);
   const [quickPlaces, setQuickPlaces] = useState({});
   const [editingShortcut, setEditingShortcut] = useState(null);
   const shortcutWrite = useRef(false);
@@ -559,6 +603,7 @@ function RouteRunner({ openAccount, backupActions }) {
   const remainingStops = navigation?.remaining;
   const throughStops = navigation?.throughStops;
   const activeOffsets = navigation?.offsets;
+  const directionPreferences = navigation?.preferences;
   useEffect(() => {
     if (!activeLines || arrived) return;
     let active = true;
@@ -588,7 +633,7 @@ function RouteRunner({ openAccount, backupActions }) {
         rerouting = true;
         setRerouteStatus('Finding a new route…');
         try {
-          const updated = await buildDirections(point, remaining, undefined, throughStops);
+          const updated = await buildDirections(point, remaining, undefined, throughStops, directionPreferences);
           if (!active) return;
           if (!offRouteFixes) {
             setRerouteStatus(null);
@@ -623,7 +668,7 @@ function RouteRunner({ openAccount, backupActions }) {
       active = false;
       clearInterval(timer);
     };
-  }, [activeLines, activeOffsets, arrived, remainingStops, throughStops]);
+  }, [activeLines, activeOffsets, arrived, remainingStops, throughStops, directionPreferences]);
   const [savingRoute, setSavingRoute] = useState(false);
   const savingRouteRef = useRef(false);
 
@@ -1431,8 +1476,14 @@ function RouteRunner({ openAccount, backupActions }) {
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const planned = route.loop && route.waypoints && distM(here, route.waypoints[0]) <= 50 ? route.plannedRoute : undefined;
-      const directions = await buildDirections(here, remaining, planned, Boolean(route.loop));
+      const preferences = {
+        mode: !route.loop && remaining.length === 1 ? directionsMode : 'direct',
+        avoidTolls: avoidDirectionTolls,
+        unlockedLines: trailRef.current,
+      };
+      const planned = route.loop && !preferences.avoidTolls && route.waypoints && distM(here, route.waypoints[0]) <= 50
+        ? route.plannedRoute : undefined;
+      const directions = await buildDirections(here, remaining, planned, Boolean(route.loop), preferences);
       if (!directions) {
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
@@ -1889,6 +1940,16 @@ function RouteRunner({ openAccount, backupActions }) {
               <Text style={styles.loopEstimate} numberOfLines={2}>{routePreview.name}</Text>
             )}
             {routePreview.loop && <Text style={styles.loopEstimate}>{Math.round(routePreview.seconds / 60)} min estimated loop</Text>}
+            {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
+              <View style={styles.directionOptions}>
+                <Pill label="Direct" primary={directionsMode === 'direct'} disabled={savingRoute} onPress={() => setDirectionsMode('direct')} />
+                <Pill label="Explore" primary={directionsMode === 'explore'} disabled={savingRoute} onPress={() => setDirectionsMode('explore')} />
+              </View>
+            )}
+            <View style={styles.directionOptions}>
+              <Pill label="Allow tolls" primary={!avoidDirectionTolls} disabled={savingRoute} onPress={() => setAvoidDirectionTolls(false)} />
+              <Pill label="Avoid tolls" primary={avoidDirectionTolls} disabled={savingRoute} onPress={() => setAvoidDirectionTolls(true)} />
+            </View>
             <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
               onPress={() => startDirections(routePreview)} />
           </View>
@@ -2661,7 +2722,8 @@ const styles = StyleSheet.create({
   exploreMetric: { color: '#d2d2d8', fontSize: 12 },
   exploreActions: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
-  startDirections: { alignSelf: 'center', marginBottom: 8 },
+  startDirections: { alignSelf: 'center', marginBottom: 8, gap: 6 },
+  directionOptions: { flexDirection: 'row', justifyContent: 'center', gap: 6 },
   mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 16, backgroundColor: PANEL, borderWidth: 1, borderColor: '#555' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
   peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
