@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       R2_ENDPOINT: https://52828b4c49866f44f76ca188c60d3b61.r2.cloudflarestorage.com
       PUBLIC_BASE: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
@@ -43,6 +43,7 @@ jobs:
           run-id: 46326595803
           github-token: ${{ github.token }}
       - name: Upload Australian tiles
+        shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -50,7 +51,11 @@ jobs:
           test -s australia-tiles/v1/1250/6660.json
           test -s australia-tiles/LICENSE.txt
           aws configure set default.s3.max_concurrent_requests 24
-          aws s3 sync australia-tiles "$DESTINATION" --endpoint-url "$R2_ENDPOINT" --cache-control 'public, max-age=86400' --only-show-errors
+          # This versioned prefix always uses the same immutable artifact.
+          aws s3 sync australia-tiles "$DESTINATION" --endpoint-url "$R2_ENDPOINT" \
+            --cache-control 'public, max-age=86400' --size-only --no-progress |
+            awk '/^upload:/ { count++; if (count % 1000 == 0) { print count " objects uploaded this run"; fflush() } }
+                 END { print count+0 " objects uploaded this run" }'
       - name: Verify public tiles and attribution
         run: |
           for tile in 1250/6660 1122/6624 1043/6499 1160/5917; do
