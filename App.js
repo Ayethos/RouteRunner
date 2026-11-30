@@ -1872,8 +1872,11 @@ function RouteRunner({ openAccount, backupActions }) {
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
             <Text style={styles.rowTitle}>Explore loops</Text>
-            <Text style={styles.rowDetail}>{knownRoads.current.size - junctionCount} road sections unlocked</Text>
-            {junctionTilesEnabled && <Text style={styles.rowDetail}>{junctionCount} junction sections verified</Text>}
+            <Text style={styles.rowDetail}>
+              {junctionTilesEnabled
+                ? `${junctionCount} junction sections unlocked`
+                : `${knownRoads.current.size - junctionCount} road sections unlocked`}
+            </Text>
             <View style={styles.exploreCards}>
               {LOOP_MODES.map(({ minutes, color }) => {
                 const option = exploreLoops.find((loop) => loop.minutes === minutes);
