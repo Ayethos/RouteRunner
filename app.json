@@ -18,6 +18,7 @@
     },
     "plugins": [
       "expo-dev-client",
+      "./plugins/with-ios-scene",
       "@maplibre/maplibre-react-native",
       ["expo-image-picker", {
         "cameraPermission": "RouteRunner uses the camera when you take a photo for a ride share card.",
