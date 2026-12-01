@@ -295,7 +295,7 @@ export default function AccountGate({ children, backupActions }) {
   if (!guest && !session) return welcome;
   return (
     <>
-      {children(openAccount)}
+      {children(openAccount, session?.user?.id ?? null)}
       {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
     </>
   );

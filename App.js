@@ -585,12 +585,12 @@ const exploreShade = {
 // ---- App -----------------------------------------------------------------
 export default function App() {
   const backupActions = useRef(null);
-  return <AccountGate backupActions={backupActions}>{(openAccount) => (
-    <JoyRyde openAccount={openAccount} backupActions={backupActions} />
+  return <AccountGate backupActions={backupActions}>{(openAccount, accountId) => (
+    <JoyRyde accountId={accountId} openAccount={openAccount} backupActions={backupActions} />
   )}</AccountGate>;
 }
 
-function JoyRyde({ openAccount, backupActions }) {
+function JoyRyde({ openAccount, accountId, backupActions }) {
   const cameraRef = useRef(null);
   const startupCameraPending = useRef(true);
   const [startupLocation, setStartupLocation] = useState(null);
@@ -599,23 +599,27 @@ function JoyRyde({ openAccount, backupActions }) {
   const knownRoads = useRef(new Set());
   const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
   const [junctionCount, setJunctionCount] = useState(0);
-  const [profile, setProfile] = useState(null);
+  const [profileRecord, setProfile] = useState(null);
+  const profileKey = accountId ? `${PROFILE_KEY}:${accountId}` : null;
+  const profile = profileKey && profileRecord?.key === profileKey ? profileRecord : null;
   const profileWrite = useRef(false);
 
   useEffect(() => {
     let active = true;
-    AsyncStorage.getItem(PROFILE_KEY).then((raw) => {
+    if (!profileKey) { setProfile(null); return; }
+    AsyncStorage.getItem(profileKey).then((raw) => {
       const stored = raw ? JSON.parse(raw) : null;
       if (active) setProfile({
+        key: profileKey,
         name: typeof stored?.name === 'string' ? stored.name.slice(0, 32) : '',
         photo: profilePhotoUri(stored?.photo) ? stored.photo : null,
       });
-    }).catch(() => { if (active) setProfile({ name: '', photo: null }); });
+    }).catch(() => { if (active) setProfile({ key: profileKey, name: '', photo: null }); });
     return () => { active = false; };
-  }, []);
+  }, [profileKey]);
 
   const saveProfile = async (name, asset, removePhoto) => {
-    if (!profile || profileWrite.current) return false;
+    if (!profileKey || !profile || profileWrite.current) return false;
     profileWrite.current = true;
     let copiedUri;
     try {
@@ -628,8 +632,8 @@ function JoyRyde({ openAccount, backupActions }) {
         await FileSystem.copyAsync({ from: asset.uri, to: copiedUri });
       }
       const next = { name: name.trim().slice(0, 32), photo };
-      await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(next));
-      setProfile(next);
+      await AsyncStorage.setItem(profileKey, JSON.stringify(next));
+      setProfile({ ...next, key: profileKey });
       const previous = profilePhotoUri(profile.photo);
       if (previous && profile.photo !== photo) {
         await FileSystem.deleteAsync(previous, { idempotent: true }).catch(() => {});
@@ -2394,26 +2398,26 @@ function JoyRyde({ openAccount, backupActions }) {
                   </Pressable>
                 ))}
               </ScrollView>
-              <View style={styles.drawerFooter}>
+              {accountId && <View style={styles.drawerFooter}>
                 <Pressable accessibilityRole="button" style={styles.drawerItem} onPress={() => setLibraryView('profile')}>
                   <ProfileAvatar profile={profile} small />
                   <Text style={[styles.rowTitle, styles.profileMenuLabel]}>Profile</Text>
                   <Text style={styles.rowDetail}>›</Text>
                 </Pressable>
-              </View>
+              </View>}
             </SafeAreaView>
           </View>
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
-          ) : libraryView === 'profile' ? (
-            <RiderProfile profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
+          ) : accountId && libraryView === 'profile' ? (
+            <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
           ) : recapRide ? (
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} />
           ) : (
