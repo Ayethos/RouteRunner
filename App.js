@@ -3,8 +3,9 @@ import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunct
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as TaskManager from 'expo-task-manager';
@@ -2068,64 +2069,71 @@ function RouteRunner({ openAccount, backupActions }) {
           <Text style={styles.hint}>{draft.length ? `${draft.length}/12 waypoints` : 'Tap the map to add at least two waypoints'}</Text>
         )}
       </SafeAreaView>
-      <Modal visible={addressPlanner} animationType="slide" onRequestClose={() => {
+      <Modal visible={addressPlanner} transparent animationType="slide" onRequestClose={() => {
         if (!savingRoute && !savingShortcut) { setEditingShortcut(null); setAddressPlanner(false); }
       }}>
-        <SafeAreaView style={styles.root}>
-          <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>Plan a route</Text>
-            <Pill label={editingShortcut ? "Back" : "Close"} disabled={savingRoute || savingShortcut} onPress={() => {
-              if (editingShortcut) setEditingShortcut(null);
-              else setAddressPlanner(false);
-            }} />
+        <KeyboardAvoidingView style={styles.plannerOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View pointerEvents="none" style={styles.plannerScrim} />
+          <View style={styles.plannerSheet} accessibilityViewIsModal>
+            <PlannerBackdrop />
+            <SafeAreaView style={styles.plannerSafeArea}>
+              <View style={styles.plannerHeader}>
+                <Text accessibilityRole="header" style={styles.plannerTitle}>{editingShortcut ? `Set ${editingShortcut}` : 'Plan a route'}</Text>
+                <Pill label={editingShortcut ? "Back" : "Close"} disabled={savingRoute || savingShortcut} onPress={() => {
+                  if (editingShortcut) setEditingShortcut(null);
+                  else setAddressPlanner(false);
+                }} />
+              </View>
+              <ScrollView style={styles.plannerScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+                contentContainerStyle={styles.plannerList}>
+                {editingShortcut ? (
+                  <>
+                    <PlaceSearch key={editingShortcut} autoFocus nearbyFirst near={searchNear}
+                      title="Address" placeholder="Search address or place"
+                      selected={null} disabled={savingShortcut} onSelect={saveShortcut} />
+                    {quickPlaces[editingShortcut] && <Pill label={`Remove ${editingShortcut}`}
+                      disabled={savingShortcut} onPress={() => saveShortcut(null)} />}
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.quickPlaces}>
+                      {['Home', 'Work'].map((label) => {
+                        const place = quickPlaces[label];
+                        return (
+                          <View key={label} style={[styles.plannerField, styles.quickPlace]}>
+                            <Pressable accessibilityRole="button" disabled={savingRoute}
+                              onPress={() => place ? previewAddressRoute(place, true) : setEditingShortcut(label)}>
+                              <Text style={styles.rowTitle}>{place ? label : `Set ${label}`}</Text>
+                              {place && <Text numberOfLines={1} style={styles.rowDetail}>{place.label}</Text>}
+                            </Pressable>
+                            {place && <Pressable accessibilityRole="button" accessibilityLabel={`Change ${label}`}
+                              disabled={savingRoute} onPress={() => setEditingShortcut(label)} style={styles.retryButton}>
+                              <Text style={styles.retryText}>Change</Text>
+                            </Pressable>}
+                          </View>
+                        );
+                      })}
+                    </View>
+                <PlaceSearch key={originReset} near={searchNear} title="From" placeholder="Current location" selected={origin}
+                  onSelect={(place) => { setOrigin(place); setOriginNeedsSelection(false); }}
+                  onEdit={(value) => setOriginNeedsSelection(Boolean(value.trim()))} disabled={savingRoute} />
+                {(origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
+                <PlaceSearch nearbyFirst near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
+                  onSelect={setDestination} disabled={savingRoute} />
+                <Pill label={savingRoute ? "Finding roads…" : "Show route"} primary
+                  disabled={!destination || originNeedsSelection || savingRoute} onPress={() => previewAddressRoute()} />
+                <Pill label="Pick points on map" disabled={savingRoute} onPress={() => {
+                  setAddressPlanner(false);
+                  setRoutePreview(null);
+                  setDrawing(true);
+                  setFollow(false);
+                }} />
+                  </>
+                )}
+              </ScrollView>
+            </SafeAreaView>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
-            {editingShortcut ? (
-              <>
-                <PlaceSearch key={editingShortcut} autoFocus nearbyFirst near={searchNear}
-                  title={`Set ${editingShortcut}`} placeholder="Search address or place"
-                  selected={null} disabled={savingShortcut} onSelect={saveShortcut} />
-                {quickPlaces[editingShortcut] && <Pill label={`Remove ${editingShortcut}`}
-                  disabled={savingShortcut} onPress={() => saveShortcut(null)} />}
-              </>
-            ) : (
-              <>
-                <View style={styles.quickPlaces}>
-                  {['Home', 'Work'].map((label) => {
-                    const place = quickPlaces[label];
-                    return (
-                      <View key={label} style={[styles.libraryRow, styles.quickPlace]}>
-                        <Pressable accessibilityRole="button" disabled={savingRoute}
-                          onPress={() => place ? previewAddressRoute(place, true) : setEditingShortcut(label)}>
-                          <Text style={styles.rowTitle}>{place ? label : `Set ${label}`}</Text>
-                          {place && <Text numberOfLines={1} style={styles.rowDetail}>{place.label}</Text>}
-                        </Pressable>
-                        {place && <Pressable accessibilityRole="button" accessibilityLabel={`Change ${label}`}
-                          disabled={savingRoute} onPress={() => setEditingShortcut(label)} style={styles.retryButton}>
-                          <Text style={styles.retryText}>Change</Text>
-                        </Pressable>}
-                      </View>
-                    );
-                  })}
-                </View>
-            <PlaceSearch key={originReset} near={searchNear} title="From" placeholder="Current location" selected={origin}
-              onSelect={(place) => { setOrigin(place); setOriginNeedsSelection(false); }}
-              onEdit={(value) => setOriginNeedsSelection(Boolean(value.trim()))} disabled={savingRoute} />
-            {(origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
-            <PlaceSearch autoFocus nearbyFirst near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
-              onSelect={setDestination} disabled={savingRoute} />
-            <Pill label={savingRoute ? "Finding roads…" : "Show route"} primary
-              disabled={!destination || originNeedsSelection || savingRoute} onPress={() => previewAddressRoute()} />
-            <Pill label="Pick points on map" disabled={savingRoute} onPress={() => {
-              setAddressPlanner(false);
-              setRoutePreview(null);
-              setDrawing(true);
-              setFollow(false);
-            }} />
-              </>
-            )}
-          </ScrollView>
-        </SafeAreaView>
+        </KeyboardAvoidingView>
       </Modal>
       <Modal visible={libraryView !== null} transparent animationType="fade" onRequestClose={closeLibrary}>
         {libraryView === 'menu' ? (
@@ -2335,6 +2343,32 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
   return fetchPlaces();
 }
 
+function PlannerBackdrop() {
+  const [reduceTransparency, setReduceTransparency] = useState(true);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    let active = true;
+    const subscription = AccessibilityInfo.addEventListener('reduceTransparencyChanged', setReduceTransparency);
+    AccessibilityInfo.isReduceTransparencyEnabled()
+      .then((value) => { if (active) setReduceTransparency(value); })
+      .catch(() => {});
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {Platform.OS === 'ios' && !reduceTransparency && (
+        <BlurView tint="dark" intensity={45} style={StyleSheet.absoluteFill} />
+      )}
+      <View style={[StyleSheet.absoluteFill, reduceTransparency ? styles.plannerSolid : styles.plannerTint]} />
+    </View>
+  );
+}
+
 function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled }) {
   const [query, setQuery] = useState(selected?.label ?? '');
   const [searchFarther, setSearchFarther] = useState(false);
@@ -2371,7 +2405,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
   }, [query, selected, disabled, near, nearbyFirst, searchFarther]);
 
   return (
-    <View style={styles.libraryRow}>
+    <View style={styles.plannerField}>
       <Text style={styles.rowTitle}>{title}</Text>
       <TextInput accessibilityLabel={title} style={styles.placeInput} value={query}
         placeholder={placeholder} placeholderTextColor="#aaa" editable={!disabled}
@@ -2782,7 +2816,21 @@ const styles = StyleSheet.create({
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
   startDirections: { alignSelf: 'center', marginBottom: 8, gap: 6 },
   directionOptions: { flexDirection: 'row', justifyContent: 'center', gap: 6 },
-  mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 16, backgroundColor: PANEL, borderWidth: 1, borderColor: '#555' },
+  plannerOverlay: { flex: 1, justifyContent: 'flex-end' },
+  plannerScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(9,8,12,0.24)' },
+  plannerSheet: {
+    width: '100%', maxWidth: 680, maxHeight: '86%', alignSelf: 'center', flexShrink: 1,
+    overflow: 'hidden', borderTopLeftRadius: 28, borderTopRightRadius: 28, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)',
+  },
+  plannerSafeArea: { flexShrink: 1 },
+  plannerTint: { backgroundColor: 'rgba(18,16,24,0.7)' },
+  plannerSolid: { backgroundColor: '#19171f' },
+  plannerHeader: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  plannerTitle: { color: '#fff', fontSize: 25, fontWeight: '800', flexShrink: 1 },
+  plannerScroll: { flexGrow: 0, flexShrink: 1 },
+  plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
+  plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
+  mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 20, backgroundColor: '#201b27f2', borderWidth: 1, borderColor: '#53495b' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
   peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
   peakBadgeIcon: { color: '#ffd36d', fontSize: 15 },
@@ -2890,7 +2938,7 @@ const styles = StyleSheet.create({
   savedRouteAddress: { color: '#fff', fontSize: 19, fontWeight: '700' },
   savedRouteChevron: { color: '#FF80BE', fontSize: 29, fontWeight: '600' },
   libraryRow: { padding: 16, borderRadius: 14, backgroundColor: PANEL, gap: 5 },
-  navigationPanel: { margin: 12, paddingHorizontal: 16, paddingTop: 12, backgroundColor: '#141416', borderRadius: 20 },
+  navigationPanel: { margin: 12, paddingHorizontal: 16, paddingTop: 12, backgroundColor: '#1d1923', borderRadius: 22, borderWidth: 1, borderColor: '#494050' },
   navigationMain: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   maneuverArrow: { color: '#fff', fontSize: 62, lineHeight: 72, fontWeight: '700', minWidth: 66, textAlign: 'center' },
   maneuverDetails: { flex: 1 },
