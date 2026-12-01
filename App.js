@@ -19,7 +19,6 @@ import MapLibreGL from '@maplibre/maplibre-react-native';
 
 // ---- Design tokens -------------------------------------------------------
 const PINK = '#FF2D95';
-const ROAD_WHITE = '#FFFFFF';
 const PANEL = 'rgba(20,20,22,0.92)';
 
 const MAP_STYLES = {
@@ -29,15 +28,17 @@ const MAP_STYLES = {
 const MAP_THEME_KEY = 'map-theme:v1';
 const SIMPLIFIED_MAP_KEY = 'simplified-map:v1';
 
-function styleLightMap(style) {
+function styleBasemap(style, dark) {
   if (style?.version !== 8 || !style.sources || !Array.isArray(style.layers)) throw new Error('Invalid map style');
-  const fills = { water: '#808b96', park: '#abadb0', landcover: '#a8acaf', landuse: '#a8acaf', building: '#92979d' };
+  const fills = dark
+    ? { water: '#373f4b', park: '#50545a', landcover: '#4c5056', landuse: '#484c52', building: '#565b63' }
+    : { water: '#808b96', park: '#abadb0', landcover: '#a8acaf', landuse: '#a8acaf', building: '#92979d' };
   return {
     ...style,
     layers: style.layers.flatMap((layer) => {
       const source = layer['source-layer'];
       const paint = { ...layer.paint };
-      if (layer.type === 'background') paint['background-color'] = '#a1a5aa';
+      if (layer.type === 'background') paint['background-color'] = dark ? '#45484f' : '#a1a5aa';
       if (layer.type === 'fill' && fills[source]) paint['fill-color'] = fills[source];
       if (layer.type === 'line' && source === 'waterway') paint['line-color'] = fills.water;
       if (layer.type === 'symbol' && source === 'transportation_name' && layer.layout?.['text-field']) {
@@ -593,11 +594,10 @@ function JoyRyde({ openAccount, backupActions }) {
   const [simplifiedMap, setSimplifiedMap] = useState(null);
   const [mapTheme, setMapTheme] = useState(null);
   const [savingMapTheme, setSavingMapTheme] = useState(false);
-  const [simplifiedStyles, setSimplifiedStyles] = useState({});
-  const [lightStyle, setLightStyle] = useState(null);
+  const [mapStyles, setMapStyles] = useState(null);
   const theme = mapTheme ?? 'light';
   const lightMap = theme === 'light';
-  const simplifiedStyle = simplifiedStyles[theme];
+  const themedStyle = mapStyles?.[theme];
   const [simplifiedStyleFailed, setSimplifiedStyleFailed] = useState(false);
   const [styleAttempt, setStyleAttempt] = useState(0);
   const [rideMenu, setRideMenu] = useState(null);
@@ -1723,19 +1723,20 @@ function JoyRyde({ openAccount, backupActions }) {
   }, []);
 
   useEffect(() => {
-    if (lightMap ? lightStyle : !simplifiedMap || simplifiedStyle) return;
+    if (mapStyles) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     let active = true;
     setSimplifiedStyleFailed(false);
-    fetch(MAP_STYLES[theme], { signal: controller.signal }).then(async (response) => {
+    fetch(MAP_STYLES.light, { signal: controller.signal }).then(async (response) => {
       if (!response.ok) throw new Error('Map style unavailable');
       const source = await response.json();
-      const style = lightMap ? styleLightMap(source) : source;
-      const simplified = simplifyMapStyle(style);
-      if (!active) return;
-      if (lightMap) setLightStyle(style);
-      setSimplifiedStyles((current) => ({ ...current, [theme]: simplified }));
+      const light = styleBasemap(source, false);
+      const dark = styleBasemap(source, true);
+      if (active) setMapStyles({
+        light: { full: light, simplified: simplifyMapStyle(light) },
+        dark: { full: dark, simplified: simplifyMapStyle(dark) },
+      });
     }).catch(() => { if (active) setSimplifiedStyleFailed(true); })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -1743,7 +1744,7 @@ function JoyRyde({ openAccount, backupActions }) {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [theme, lightMap, lightStyle, simplifiedMap, simplifiedStyle, styleAttempt]);
+  }, [mapStyles, styleAttempt]);
 
   const toggleDarkMap = async () => {
     if (!mapTheme || savingMapTheme) return;
@@ -1797,8 +1798,8 @@ function JoyRyde({ openAccount, backupActions }) {
 
   const directionStyle = {
     ...pinkLayerStyle.core,
-    lineColor: lightMap ? '#69ccff' : pinkLayerStyle.core.lineColor,
-    lineWidth: lightMap ? ['interpolate', ['linear'], ['zoom'], 10, 3, 16, 10] : 6,
+    lineColor: '#69ccff',
+    lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 3, 16, 10],
   };
   const directionOutline = {
     ...directionStyle,
@@ -1806,7 +1807,7 @@ function JoyRyde({ openAccount, backupActions }) {
     lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 14],
   };
 
-  const basemapStyle = (simplifiedMap && simplifiedStyle) || (lightMap && lightStyle) || MAP_STYLES[theme];
+  const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
@@ -1856,27 +1857,16 @@ function JoyRyde({ openAccount, backupActions }) {
           </MapLibreGL.ShapeSource>
         )}
         <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
-          <MapLibreGL.LineLayer id="trail-light-outline"
+          <MapLibreGL.LineLayer id="trail-outline"
             style={{
-              lineColor: '#ffffff', lineOpacity: lightMap ? 0.95 : 0,
+              lineColor: '#ffffff', lineOpacity: 0.95,
               lineCap: 'round', lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 4, 16, 13],
             }} />
           <MapLibreGL.LineLayer
-            id="trail-glow"
-            style={{
-              lineColor: ROAD_WHITE,
-              lineOpacity: lightMap ? 0 : explore ? 0.5 : 0.25,
-              lineBlur: 6,
-              lineCap: 'round',
-              lineJoin: 'round',
-              lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 22],
-            }}
-          />
-          <MapLibreGL.LineLayer
             id="trail-core"
             style={{
-              lineColor: lightMap ? '#ff0a87' : ROAD_WHITE,
+              lineColor: '#ff0a87',
               lineCap: 'round',
               lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 9],
@@ -1902,15 +1892,15 @@ function JoyRyde({ openAccount, backupActions }) {
         {navigation && !navigation.arrived && (
           <MapLibreGL.ShapeSource id="navigation-route"
             shape={fc(remainingRouteLines(navigation.lines, navigation.offsets, navigation.progress))}>
-            {lightMap && <MapLibreGL.LineLayer id="navigation-outline" style={directionOutline} />}
+            <MapLibreGL.LineLayer id="navigation-outline" style={directionOutline} />
             <MapLibreGL.LineLayer id="navigation-core" style={directionStyle} />
           </MapLibreGL.ShapeSource>
         )}
         {routePreview && !navigation && (
           <MapLibreGL.ShapeSource id="address-preview" shape={fc(routePreview.lines)}>
-            {lightMap && !routePreview.loop && <MapLibreGL.LineLayer id="address-preview-outline" style={directionOutline} />}
+            {!routePreview.loop && <MapLibreGL.LineLayer id="address-preview-outline" style={directionOutline} />}
             <MapLibreGL.LineLayer id="address-preview-core"
-              style={lightMap && !routePreview.loop ? directionStyle : { ...pinkLayerStyle.core, lineColor: routePreview.color ?? pinkLayerStyle.core.lineColor }} />
+              style={!routePreview.loop ? directionStyle : { ...pinkLayerStyle.core, lineColor: routePreview.color ?? pinkLayerStyle.core.lineColor }} />
           </MapLibreGL.ShapeSource>
         )}
 
@@ -2319,14 +2309,14 @@ function JoyRyde({ openAccount, backupActions }) {
                 <Pressable accessibilityRole="switch" accessibilityState={{ checked: !lightMap, disabled: !mapTheme || savingMapTheme }}
                   disabled={!mapTheme || savingMapTheme} style={styles.libraryRow} onPress={toggleDarkMap}>
                   <Text style={styles.rowTitle}>Dark map · {lightMap ? 'Off' : 'On'}</Text>
-                  <Text style={styles.rowDetail}>Switch to the dark basemap.</Text>
+                  <Text style={styles.rowDetail}>Use a darker grey basemap.</Text>
                 </Pressable>
                 <Pressable accessibilityRole="switch" accessibilityState={{ checked: simplifiedMap === true }}
                   disabled={simplifiedMap === null} style={styles.libraryRow} onPress={toggleSimplifiedMap}>
                   <Text style={styles.rowTitle}>Simplified map · {simplifiedMap ? 'On' : 'Off'}</Text>
                   <Text style={styles.rowDetail}>Keep streets and road names. Hide car park lanes, paths and building outlines.</Text>
                 </Pressable>
-                {((lightMap && !lightStyle) || (simplifiedMap && !simplifiedStyle)) && (
+                {!themedStyle && (
                   simplifiedStyleFailed
                     ? <Pill label="Retry loading map style" onPress={() => setStyleAttempt((value) => value + 1)} />
                     : <Text style={styles.rowDetail}>Loading map style…</Text>
