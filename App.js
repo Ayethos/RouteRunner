@@ -512,7 +512,7 @@ const exploreShade = {
 export default function App() {
   const backupActions = useRef(null);
   return <AccountGate backupActions={backupActions}>{(openAccount) => (
-    <JoyRyde openAccount={openAccount} backupActions={backupActions} />
+    <JOYRYDE openAccount={openAccount} backupActions={backupActions} />
   )}</AccountGate>;
 }
 
@@ -864,7 +864,7 @@ function JoyRyde({ openAccount, backupActions }) {
 
   const askDiscoveryPermission = useCallback(() => {
     Alert.alert('Turn on road discovery?',
-      'JoyRyde sends GPS points to Geoapify to identify the roads you travel and unlock them on your map. This can happen while the map is open, even before you start a ride.',
+      'JOYRYDE sends GPS points to Geoapify to identify the roads you travel and unlock them on your map. This can happen while the map is open, even before you start a ride.',
       [
         { text: 'Not now', style: 'cancel', onPress: () => { void saveDiscoveryChoice(false); } },
         { text: 'Allow road discovery', onPress: () => { void saveDiscoveryChoice(true); } },
@@ -1200,7 +1200,7 @@ function JoyRyde({ openAccount, backupActions }) {
   const startRide = async () => {
     if (ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
-      Alert.alert('GPS unavailable', 'Check that Location Services are enabled, then reopen JoyRyde.');
+      Alert.alert('GPS unavailable', 'Check that Location Services are enabled, then reopen JOYRYDE.');
       return;
     }
     if (permission !== 'granted') {
@@ -1968,7 +1968,7 @@ function JoyRyde({ openAccount, backupActions }) {
 
         {riding && !screenLockRecording && (
           <View style={styles.banner}>
-            <Text style={styles.bannerText}>Keep JoyRyde open to record this ride.</Text>
+            <Text style={styles.bannerText}>Keep JOYRYDE open to record this ride.</Text>
           </View>
         )}
         {riding && (
@@ -2147,7 +2147,7 @@ function JoyRyde({ openAccount, backupActions }) {
               style={StyleSheet.absoluteFill} onPress={() => setLibraryView(null)} />
             <SafeAreaView style={styles.drawer}>
               <View style={styles.libraryHeader}>
-                <Text style={styles.libraryTitle}>JoyRyde</Text>
+                <Text style={styles.libraryTitle}>JOYRYDE</Text>
               </View>
               <View style={styles.libraryList}>
                 {[['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
@@ -2225,7 +2225,7 @@ function JoyRyde({ openAccount, backupActions }) {
             ) : libraryView === 'privacy' ? (
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
-                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JoyRyde stores unlocked roads and ride history on this device. If you choose Cloud backup in Account, your unlocked road shapes and IDs are also stored in Supabase for restore.</Text>
+                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE stores unlocked roads and ride history on this device. If you choose Cloud backup in Account, your unlocked road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 {GEOAPIFY_TEST_KEY && (

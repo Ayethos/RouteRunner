@@ -1,6 +1,6 @@
 workflows:
   ios-simulator:
-    name: JoyRyde iOS Simulator build
+    name: JOYRYDE iOS Simulator build
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -54,7 +54,7 @@ workflows:
           echo "----------"
 
   ios-testflight:
-    name: JoyRyde iOS TestFlight (real iPhone)
+    name: JOYRYDE iOS TestFlight (real iPhone)
     instance_type: mac_mini_m2
     max_build_duration: 60
     integrations:

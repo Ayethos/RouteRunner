@@ -243,7 +243,7 @@ export default function AccountGate({ children, backupActions }) {
       <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Image source={require('./icon.png')} style={[styles.icon, !session && !mode && styles.heroIcon]} />
-          <Text accessibilityRole="header" style={styles.title}>{session ? 'Your account' : 'Welcome to JoyRyde'}</Text>
+          <Text accessibilityRole="header" style={styles.title}>{session ? 'Your account' : 'Welcome to JOYRYDE'}</Text>
           {session ? (
             <>
               <Text style={styles.detail}>{session.user?.email ?? 'Signed in'}</Text>
@@ -291,7 +291,7 @@ export default function AccountGate({ children, backupActions }) {
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
-  if (!ready) return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JoyRyde" /></SafeAreaView>;
+  if (!ready) return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
   if (!guest && !session) return welcome;
   return (
     <>

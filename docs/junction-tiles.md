@@ -44,5 +44,5 @@ The **Build Australia junction tiles** GitHub workflow also produces an
 artifact containing the tiles. This workflow uses Linux and does not consume
 Codemagic minutes. Use an HTTPS object host for distribution. Set
 `EXPO_PUBLIC_JUNCTION_TILES_URL` in Codemagic after verifying the hosted tiles.
-Outside the published coverage, JoyRyde retains its existing discovery
+Outside the published coverage, JOYRYDE retains its existing discovery
 behavior and preserves saved white trails.
