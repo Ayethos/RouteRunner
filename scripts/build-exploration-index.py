@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from shapely import STRtree
+from shapely import STRtree, intersects_xy, prepare
 from shapely.geometry import LineString, mapping, shape
 from shapely.ops import unary_union
 
@@ -40,6 +40,7 @@ def build_index(boundaries, tiles):
     regions = []
     for key, name, parts in groups:
         geometry = unary_union([features[part] for part in parts])
+        prepare(geometry)
         regions.append((key, name, geometry, geometry.representative_point(), set()))
 
     tree = STRtree([region[2] for region in regions])
@@ -51,9 +52,10 @@ def build_index(boundaries, tiles):
                 continue
             seen.add(segment_id)
             midpoint = LineString(section["line"]).interpolate(0.5, normalized=True)
-            targets = tree.query(midpoint, predicate="intersects")
-            if targets.size:
-                regions[min(targets)][4].add(segment_id.removeprefix("junction-v1:"))
+            for index in sorted(tree.query(midpoint)):
+                if intersects_xy(regions[index][2], midpoint.x, midpoint.y):
+                    regions[index][4].add(segment_id.removeprefix("junction-v1:"))
+                    break
 
     output = [
         {
