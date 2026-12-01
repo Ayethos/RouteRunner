@@ -26,11 +26,11 @@ const sceneSetup = `
 `;
 
 const sceneDelegate = `
-@interface RouteRunnerSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@interface JoyRydeSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
 
-@implementation RouteRunnerSceneDelegate
+@implementation JoyRydeSceneDelegate
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
@@ -70,7 +70,7 @@ module.exports = function withIOSScene(config) {
       UISceneConfigurations: {
         UIWindowSceneSessionRoleApplication: [{
           UISceneConfigurationName: 'Default Configuration',
-          UISceneDelegateClassName: 'RouteRunnerSceneDelegate',
+          UISceneDelegateClassName: 'JoyRydeSceneDelegate',
         }],
       },
     };
@@ -79,7 +79,7 @@ module.exports = function withIOSScene(config) {
 
   return withAppDelegate(config, (mod) => {
     const source = mod.modResults.contents;
-    if (source.includes('@implementation RouteRunnerSceneDelegate')) return mod;
+    if (source.includes('@implementation JoyRydeSceneDelegate')) return mod;
     if (mod.modResults.language !== 'objcpp' ||
         !source.includes('@implementation AppDelegate') ||
         !source.includes('  self.moduleName = @"main";')) {

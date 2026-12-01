@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Unlock Map",
-    "slug": "unlock-map",
+    "name": "JoyRyde",
+    "slug": "joyryde",
     "version": "0.1.0",
     "icon": "./icon.png",
     "orientation": "portrait",
@@ -21,14 +21,14 @@
       "./plugins/with-ios-scene",
       "@maplibre/maplibre-react-native",
       ["expo-image-picker", {
-        "cameraPermission": "RouteRunner uses the camera when you take a photo for a ride share card.",
+        "cameraPermission": "JoyRyde uses the camera when you take a photo for a ride share card.",
         "microphonePermission": false,
         "photosPermission": false
       }],
       ["expo-location", {
         "isIosBackgroundLocationEnabled": true,
-        "locationAlwaysAndWhenInUsePermission": "RouteRunner records your GPS path during a ride you start, even while your screen is locked.",
-        "locationWhenInUsePermission": "Unlock Map uses your location to show you on the map and reveal the roads you ride."
+        "locationAlwaysAndWhenInUsePermission": "JoyRyde records your GPS path during a ride you start, even while your screen is locked.",
+        "locationWhenInUsePermission": "JoyRyde uses your location to show you on the map and reveal the roads you ride."
       }]
     ]
   }

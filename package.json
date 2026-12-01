@@ -1,5 +1,5 @@
 {
-  "name": "unlock-map",
+  "name": "joyryde",
   "version": "0.1.0",
   "main": "expo/AppEntry.js",
   "scripts": { "start": "expo start --dev-client" },
