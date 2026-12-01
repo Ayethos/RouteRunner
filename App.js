@@ -1909,9 +1909,9 @@ function JoyRyde({ openAccount, backupActions }) {
             const region = regionProgress.find(({ id }) => id === features?.[0]?.properties?.id);
             if (region) selectRegion(region);
           }}>
-            <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: '#121923', fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.42, 0.56] }} />
-            <MapLibreGL.LineLayer id="region-outline-casing" style={{ lineColor: '#292600', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 7, 4] }} />
-            <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#f4ff32', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
+            <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: '#121923', fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.22, 0.13] }} />
+            <MapLibreGL.LineLayer id="region-outline-casing" style={{ lineColor: '#233647', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 7, 4] }} />
+            <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#a0c6e4', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
           </MapLibreGL.ShapeSource>
         )}
         <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
@@ -1994,7 +1994,7 @@ function JoyRyde({ openAccount, backupActions }) {
             if (region) selectRegion(region);
           }}>
             <MapLibreGL.SymbolLayer id="region-progress-labels" style={{
-              textField: ['get', 'text'], textFont: ['Noto Sans Regular'], textSize: 18, textColor: '#f4ff32',
+              textField: ['get', 'text'], textFont: ['Noto Sans Regular'], textSize: 15, textColor: '#ffffff',
               textHaloColor: '#201724', textHaloWidth: 2, textMaxWidth: 12,
             }} />
           </MapLibreGL.ShapeSource>
@@ -2025,11 +2025,6 @@ function JoyRyde({ openAccount, backupActions }) {
           </View>
         )}
 
-        {exploration && !navigation && (
-          <DiscoveryPanel regions={regionProgress} region={selectedRegion} status={regionStatus}
-            onSelect={selectRegion} onOverview={() => setExploration('overview')} onRetry={openExploration}
-            onClose={() => { setExploration(null); setFollow(true); }} />
-        )}
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
             <FrostedBackdrop />
@@ -2157,7 +2152,12 @@ function JoyRyde({ openAccount, backupActions }) {
               onPress={() => startDirections(routePreview)} />
           </View>
         )}
-        {!rideEndPrompt && !drawing && !routePreview && !navigation && (
+        {exploration && !navigation && (
+          <DiscoveryPanel regions={regionProgress} region={selectedRegion} status={regionStatus}
+            onSelect={selectRegion} onOverview={() => setExploration('overview')} onRetry={openExploration}
+            onClose={() => { setExploration(null); setFollow(true); }} />
+        )}
+        {!exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
           <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
             style={styles.mapSearch} onPress={openPlanner}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
@@ -2537,7 +2537,7 @@ function RouteSegments({ label, options, selected, onChange, disabled }) {
 function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry, onClose }) {
   const { height } = useWindowDimensions();
   const [query, setQuery] = useState('');
-  const [showList, setShowList] = useState(true);
+  const [showList, setShowList] = useState(false);
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
     return regions.filter(({ name }) => name.toLowerCase().includes(term))
@@ -2546,6 +2546,7 @@ function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry
 
   return (
     <View style={styles.discoveryPanel}>
+      <FrostedBackdrop />
       <View style={styles.discoveryHeader}>
         <View style={styles.discoveryHeading}>
           <Text accessibilityRole="header" style={styles.discoveryTitle}>{region?.name ?? 'Discovery'}</Text>
@@ -2562,7 +2563,7 @@ function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry
             <Text style={styles.rowDetail}>{region.unlocked.toLocaleString()} of {region.roads.length.toLocaleString()} sections unlocked</Text>
           </View>
           <DiscoveryProgress percent={region.percent} />
-          <Pressable accessibilityRole="button" style={styles.discoveryLink} onPress={() => { setShowList(true); onOverview(); }}>
+          <Pressable accessibilityRole="button" style={styles.discoveryLink} onPress={() => { setShowList(false); onOverview(); }}>
             <Text style={styles.discoveryLinkText}>‹ All regions</Text>
           </Pressable>
         </>
@@ -2578,19 +2579,19 @@ function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry
       ) : (
         <>
           <Pressable accessibilityRole="button" accessibilityState={{ expanded: showList }}
-            style={styles.discoveryLink} onPress={() => setShowList((visible) => !visible)}>
-            <Text style={styles.discoveryLinkText}>{showList ? 'Hide region list' : 'Browse all regions'}</Text>
+            style={styles.discoveryLink} onPress={() => { if (showList) Keyboard.dismiss(); setShowList(!showList); }}>
+            <Text style={styles.discoveryLinkText}>{showList ? 'Hide region list' : 'Browse regions'}</Text>
           </Pressable>
           {showList && (
             <>
               <TextInput accessibilityLabel="Search regions" placeholder="Search regions" placeholderTextColor="#b1afbc"
                 value={query} onChangeText={setQuery} autoCorrect={false} clearButtonMode="while-editing" style={styles.discoverySearch} />
-              <ScrollView style={{ maxHeight: Math.min(250, height * 0.28) }}
+              <ScrollView style={{ maxHeight: Math.min(190, height * 0.23) }}
                 contentContainerStyle={styles.discoveryList} showsVerticalScrollIndicator
                 keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
                 {results.length ? results.map((item) => (
                   <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.percent}% explored`}
-                    accessibilityHint="Zooms to this region on the map" onPress={() => { Keyboard.dismiss(); onSelect(item); }}
+                    accessibilityHint="Zooms to this region on the map" onPress={() => { Keyboard.dismiss(); setShowList(false); onSelect(item); }}
                     style={({ pressed }) => [styles.discoveryRegion, pressed && styles.discoveryPressed]}>
                     <View style={styles.discoveryHeading}>
                       <Text style={styles.discoveryRegionName}>{item.name}</Text>
@@ -3127,25 +3128,25 @@ function Stat({ label, value }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
-  discoveryPanel: { marginHorizontal: 12, marginTop: 8, padding: 14, gap: 9, borderRadius: 22, backgroundColor: '#191922', borderWidth: 1, borderColor: '#484650' },
+  discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   discoveryHeading: { flex: 1, minWidth: 0, gap: 5 },
   discoveryTitle: { color: '#fff', fontSize: 23, fontWeight: '800', flexShrink: 1 },
   discoveryClose: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2c2b36' },
   discoveryCloseText: { color: '#fff', fontSize: 24 },
   discoveryLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, paddingHorizontal: 6 },
-  discoveryLinkText: { color: '#f4ff32', fontWeight: '700', fontSize: 14 },
+  discoveryLinkText: { color: '#eaf5ff', fontWeight: '700', fontSize: 14 },
   discoverySearch: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: '#4a4855', color: '#fff', backgroundColor: '#25242e', paddingHorizontal: 12, fontSize: 16 },
   discoveryList: { gap: 6, paddingRight: 4, paddingBottom: 2 },
   discoveryRegion: { minHeight: 52, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 8, borderRadius: 12, backgroundColor: '#282731' },
   discoveryPressed: { backgroundColor: '#3b3946' },
   discoveryRegionName: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  discoveryRegionPercent: { color: '#f4ff32', fontSize: 15, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  discoveryRegionPercent: { color: '#eaf5ff', fontSize: 15, fontWeight: '800', fontVariant: ['tabular-nums'] },
   discoveryChevron: { color: '#d5d2dd', fontSize: 22 },
   discoveryProgressHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  discoveryPercent: { color: '#f4ff32', fontSize: 34, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  discoveryPercent: { color: '#eaf5ff', fontSize: 27, fontWeight: '800', fontVariant: ['tabular-nums'] },
   discoveryTrack: { height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: '#514e5b' },
-  discoveryFill: { height: '100%', backgroundColor: '#f4ff32' },
+  discoveryFill: { height: '100%', backgroundColor: '#a0c6e4' },
   discoveryAttribution: { color: '#b1afbc', fontSize: 10 },
   explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, overflow: 'hidden', borderWidth: 1, borderColor: '#494050' },
   exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
