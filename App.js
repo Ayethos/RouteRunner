@@ -1,6 +1,6 @@
 import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
-import { loadExplorationRegions, pointsInRegion } from './explorationRegions';
+import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AccessibilityInfo, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
@@ -563,10 +563,16 @@ function JoyRyde({ openAccount, backupActions }) {
   const [exploration, setExploration] = useState(null);
   const [regions, setRegions] = useState([]);
   const [regionStatus, setRegionStatus] = useState(null);
-  const regionProgress = useMemo(() => regions.map((region) => {
-    const unlocked = region.roads.reduce((count, id) => count + Number(knownRoads.current.has(id)), 0);
-    return { ...region, unlocked, percent: Math.floor(100 * unlocked / region.roads.length) };
-  }), [regions, junctionCount]);
+  const regionProgress = useMemo(() => {
+    if (!regions.length) return [];
+    const unlockedIds = [...knownRoads.current]
+      .filter((id) => id.startsWith(JUNCTION_ID_PREFIX))
+      .map((id) => id.slice(JUNCTION_ID_PREFIX.length));
+    return regions.map((region) => {
+      const unlocked = countRegionRoads(region.roads, unlockedIds);
+      return { ...region, unlocked, percent: Math.floor(100 * unlocked / region.roads.length) };
+    });
+  }, [regions, junctionCount]);
   const rideUnlocks = useRef(new Map());
   const rideMatchingFailed = useRef(false);
   const trailRef = useRef([]); // array of line segments
@@ -1852,8 +1858,9 @@ function JoyRyde({ openAccount, backupActions }) {
             const region = regionProgress.find(({ id }) => id === features?.[0]?.properties?.id);
             if (region) selectRegion(region);
           }}>
-            <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: PINK, fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.18, 0.07] }} />
-            <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: PINK, lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 1.5] }} />
+            <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: '#121923', fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.42, 0.56] }} />
+            <MapLibreGL.LineLayer id="region-outline-casing" style={{ lineColor: '#292600', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 7, 4] }} />
+            <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#f4ff32', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
           </MapLibreGL.ShapeSource>
         )}
         <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
@@ -1934,7 +1941,7 @@ function JoyRyde({ openAccount, backupActions }) {
             if (region) selectRegion(region);
           }}>
             <MapLibreGL.SymbolLayer id="region-progress-labels" style={{
-              textField: ['get', 'text'], textFont: ['Noto Sans Regular'], textSize: 16, textColor: '#fff',
+              textField: ['get', 'text'], textFont: ['Noto Sans Regular'], textSize: 18, textColor: '#f4ff32',
               textHaloColor: '#201724', textHaloWidth: 2, textMaxWidth: 12,
             }} />
           </MapLibreGL.ShapeSource>
@@ -1970,7 +1977,7 @@ function JoyRyde({ openAccount, backupActions }) {
             <Text accessibilityRole="header" style={styles.exploreTitle}>{selectedRegion?.name ?? 'Discovery'}</Text>
             {selectedRegion && (
               <>
-                <Text style={[styles.exploreTitle, { color: PINK, fontSize: 28 }]}>{selectedRegion.percent}% explored</Text>
+                <Text style={[styles.exploreTitle, { color: '#f4ff32', fontSize: 28 }]}>{selectedRegion.percent}% explored</Text>
                 <Text style={styles.rowDetail}>{selectedRegion.unlocked} of {selectedRegion.roads.length} junction sections</Text>
               </>
             )}

@@ -1,11 +1,10 @@
 """Index verified road segments by grouped ABS SA4 boundaries."""
 import argparse
 import json
-import math
 from pathlib import Path
 
-from shapely import contains_xy, prepare
-from shapely.geometry import LineString, box, mapping, shape
+from shapely import STRtree
+from shapely.geometry import LineString, mapping, shape
 from shapely.ops import unary_union
 
 GROUPS = [
@@ -21,47 +20,52 @@ GROUPS = [
 
 
 def build_index(boundaries, tiles):
-    features = {feature["properties"]["sa4_name_2021"]: shape(feature["geometry"]).buffer(0)
-                for feature in boundaries["features"] if feature["geometry"]}
-    regions = []
-    for key, name, parts in GROUPS:
-        geometry = unary_union([features[part] for part in parts])
-        label = geometry.representative_point()
-        prepare(geometry)
-        regions.append((key, name, geometry, label, set()))
+    features = {}
+    for feature in boundaries["features"]:
+        name = feature["properties"]["sa4_name_2021"]
+        if not feature["geometry"] or name.startswith(("Migratory", "No usual address", "Outside Australia")):
+            continue
+        geometry = shape(feature["geometry"]).buffer(0)
+        if not geometry.is_empty:
+            features[name] = geometry
+    if len(features) < 80:
+        raise ValueError("Expected nationwide ABS boundaries")
 
-    min_lon, min_lat, max_lon, max_lat = unary_union([region[2] for region in regions]).bounds
+    groups = list(GROUPS)
+    grouped = {part for _, _, parts in groups for part in parts}
+    for name in sorted(features.keys() - grouped):
+        key = "-".join(name.lower().replace("&", "and").split())
+        groups.append((key, name, (name,)))
+
+    regions = []
+    for key, name, parts in groups:
+        geometry = unary_union([features[part] for part in parts])
+        regions.append((key, name, geometry, geometry.representative_point(), set()))
+
+    tree = STRtree([region[2] for region in regions])
     seen = set()
-    for row in range(math.floor((min_lat + 90) * 20), math.floor((max_lat + 90) * 20) + 1):
-        for column in range(math.floor((min_lon + 180) * 20), math.floor((max_lon + 180) * 20) + 1):
-            path = tiles / "v1" / str(row) / f"{column}.json"
-            if not path.is_file():
+    for path in (tiles / "v1").glob("*/*.json"):
+        for section in json.loads(path.read_bytes())["sections"]:
+            segment_id = section["id"]
+            if segment_id in seen:
                 continue
-            tile = box(column / 20 - 180, row / 20 - 90, (column + 1) / 20 - 180, (row + 1) / 20 - 90)
-            if not any(geometry.intersects(tile) for _, _, geometry, _, _ in regions):
-                continue
-            for section in json.loads(path.read_text())["sections"]:
-                segment_id = section["id"]
-                if segment_id in seen:
-                    continue
-                seen.add(segment_id)
-                midpoint = LineString(section["line"]).interpolate(0.5, normalized=True)
-                for _, _, geometry, _, members in regions:
-                    if contains_xy(geometry, midpoint.x, midpoint.y) or geometry.covers(midpoint):
-                        members.add(segment_id)
-                        break
+            seen.add(segment_id)
+            midpoint = LineString(section["line"]).interpolate(0.5, normalized=True)
+            targets = tree.query(midpoint, predicate="intersects")
+            if targets.size:
+                regions[min(targets)][4].add(segment_id.removeprefix("junction-v1:"))
 
     output = [
         {
-            "id": key, "name": name, "geometry": mapping(geometry.simplify(0.001, preserve_topology=True)),
+            "id": key, "name": name, "geometry": mapping(geometry.simplify(0.003, preserve_topology=True)),
             "label": [label.x, label.y], "bounds": geometry.bounds, "roads": sorted(members),
         }
-        for key, name, geometry, label, members in regions
+        for key, name, geometry, label, members in regions if members
     ]
-    if any(not region["roads"] for region in output):
-        raise ValueError("One or more Exploration regions have no junction data")
+    if len(output) < 70:
+        raise ValueError("Expected nationwide junction coverage")
     return {
-        "version": 1,
+        "version": 2,
         "attribution": "Boundaries adapted from Australian Bureau of Statistics ASGS Edition 3 (2021), CC BY 4.0. Road data © OpenStreetMap contributors, ODbL.",
         "regions": output,
     }

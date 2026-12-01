@@ -2,12 +2,12 @@ const endpoint = process.env.EXPO_PUBLIC_JUNCTION_TILES_URL?.trim().replace(/\/+
 
 export async function loadExplorationRegions() {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 60000);
   try {
-    const response = await fetch(`${endpoint}/exploration/seq-v1.json`, { signal: controller.signal });
+    const response = await fetch(`${endpoint}/exploration/au-v2.json`, { signal: controller.signal });
     if (!response.ok) throw new Error('Exploration index unavailable');
     const data = await response.json();
-    if (data.version !== 1 || !Array.isArray(data.regions) || !data.regions.length ||
+    if (data.version !== 2 || !Array.isArray(data.regions) || !data.regions.length ||
         data.regions.some(({ roads }) => !Array.isArray(roads) || !roads.length)) {
       throw new Error('Invalid Exploration index');
     }
@@ -34,4 +34,17 @@ export function pointsInRegion(lines, { bounds: [west, south, east, north], geom
     return lon >= west && lon <= east && lat >= south && lat <= north &&
       polygons.some(([outer, ...holes]) => inRing(point, outer) && !holes.some((hole) => inRing(point, hole)));
   }));
+}
+
+export function countRegionRoads(sortedRoads, unlockedIds) {
+  return unlockedIds.reduce((count, id) => {
+    let low = 0;
+    let high = sortedRoads.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (sortedRoads[middle] < id) low = middle + 1;
+      else high = middle;
+    }
+    return count + Number(sortedRoads[low] === id);
+  }, 0);
 }

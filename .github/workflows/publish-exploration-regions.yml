@@ -1,4 +1,4 @@
-name: Publish SE Queensland Exploration regions
+name: Publish Australian Discovery regions
 on:
   push:
     branches:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,8 +30,8 @@ jobs:
       - name: Build region index
         run: |
           python -m pip install shapely==2.2.0
-          curl -fsSLG --retry 3 --max-time 90 https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/SA4/MapServer/1/query \
-            --data-urlencode "where=state_code_2021='3'" \
+          curl -fsSLG --retry 3 --max-time 150 https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/SA4/MapServer/1/query \
+            --data "where=1%3D1" \
             --data 'outFields=sa4_name_2021&outSR=4326&returnGeometry=true&f=geojson' -o boundaries.json
           python scripts/build-exploration-index.py boundaries.json australia-tiles exploration.json
           gzip -c exploration.json > exploration.json.gz
@@ -41,9 +41,9 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
-          aws s3 cp exploration.json.gz s3://routerunner-junction-au/au-2026-11/exploration/seq-v1.json \
+          aws s3 cp exploration.json.gz s3://routerunner-junction-au/au-2026-11/exploration/au-v2.json \
             --endpoint-url https://52828b4c49866f44f76ca188c60d3b61.r2.cloudflarestorage.com \
             --content-type application/json --content-encoding gzip --cache-control 'public, max-age=3600'
           curl --compressed -fsSL --retry 3 --max-time 45 \
-            https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11/exploration/seq-v1.json |
-            jq -e '.version == 1 and (.regions | length == 8)' >/dev/null
+            https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11/exploration/au-v2.json |
+            jq -e '.version == 2 and (.regions | length >= 70)' >/dev/null
