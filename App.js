@@ -3,7 +3,7 @@ import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AccessibilityInfo, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
@@ -79,6 +79,29 @@ function simplifyMapStyle(style) {
         filter: layer.filter ? ['all', layer.filter, publicRoads] : publicRoads,
       }),
   };
+}
+
+const PROFILE_KEY = 'rider-profile:v1';
+const ROAD_RANKS = [
+  { name: 'Rookie', xp: 0, color: '#b6bacc' },
+  { name: 'Scout', xp: 250, color: '#70d4ff' },
+  { name: 'Explorer', xp: 1000, color: '#82ecb3' },
+  { name: 'Pathfinder', xp: 2500, color: '#ff85cb' },
+  { name: 'Road Legend', xp: 7500, color: '#ffd47e' },
+];
+
+function rideRank(roads) {
+  const xp = roads * 10;
+  const index = ROAD_RANKS.reduce((level, rank, position) => rank.xp <= xp ? position : level, 0);
+  const rank = ROAD_RANKS[index];
+  const next = ROAD_RANKS[index + 1];
+  const progress = next ? (xp - rank.xp) / (next.xp - rank.xp) : 1;
+  return { ...rank, xp, level: index + 1, next, progress };
+}
+
+function profilePhotoUri(file) {
+  return FileSystem.documentDirectory && /^rider-avatar-\d+\.(jpg|png|webp|heic)$/.test(file ?? '')
+    ? FileSystem.documentDirectory + file : null;
 }
 
 const TRAIL_KEY = 'trail:matched:v1';
@@ -576,6 +599,50 @@ function JoyRyde({ openAccount, backupActions }) {
   const knownRoads = useRef(new Set());
   const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
   const [junctionCount, setJunctionCount] = useState(0);
+  const [profile, setProfile] = useState(null);
+  const profileWrite = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(PROFILE_KEY).then((raw) => {
+      const stored = raw ? JSON.parse(raw) : null;
+      if (active) setProfile({
+        name: typeof stored?.name === 'string' ? stored.name.slice(0, 32) : '',
+        photo: profilePhotoUri(stored?.photo) ? stored.photo : null,
+      });
+    }).catch(() => { if (active) setProfile({ name: '', photo: null }); });
+    return () => { active = false; };
+  }, []);
+
+  const saveProfile = async (name, asset, removePhoto) => {
+    if (!profile || profileWrite.current) return false;
+    profileWrite.current = true;
+    let copiedUri;
+    try {
+      let photo = removePhoto ? null : profile.photo;
+      if (asset) {
+        const extension = ({ 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' })[asset.mimeType] ?? 'jpg';
+        photo = `rider-avatar-${Date.now()}.${extension}`;
+        copiedUri = profilePhotoUri(photo);
+        if (!copiedUri) throw new Error('Photo storage unavailable');
+        await FileSystem.copyAsync({ from: asset.uri, to: copiedUri });
+      }
+      const next = { name: name.trim().slice(0, 32), photo };
+      await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+      setProfile(next);
+      const previous = profilePhotoUri(profile.photo);
+      if (previous && profile.photo !== photo) {
+        await FileSystem.deleteAsync(previous, { idempotent: true }).catch(() => {});
+      }
+      return true;
+    } catch {
+      if (copiedUri) await FileSystem.deleteAsync(copiedUri, { idempotent: true }).catch(() => {});
+      Alert.alert('Could not save profile', 'Try again.');
+      return false;
+    } finally {
+      profileWrite.current = false;
+    }
+  };
   const [exploration, setExploration] = useState(null);
   const [regions, setRegions] = useState([]);
   const [regionStatus, setRegionStatus] = useState(null);
@@ -1864,6 +1931,8 @@ function JoyRyde({ openAccount, backupActions }) {
     lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 14],
   };
 
+  const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
+  const rank = rideRank(rankRoads);
   const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
   return (
     <View style={styles.root}>
@@ -2302,10 +2371,12 @@ function JoyRyde({ openAccount, backupActions }) {
             <Pressable accessibilityRole="button" accessibilityLabel="Close side menu"
               style={StyleSheet.absoluteFill} onPress={() => setLibraryView(null)} />
             <SafeAreaView style={styles.drawer}>
-              <View style={styles.libraryHeader}>
-                <Text style={styles.libraryTitle}>JOYRYDE</Text>
-              </View>
-              <View style={styles.libraryList}>
+              <ScrollView contentContainerStyle={styles.drawerContent} showsVerticalScrollIndicator={false}>
+                <View style={styles.drawerRank}>
+                  <RankBadge rank={rank} />
+                  <Text accessibilityRole="header" style={styles.rankTitle}>{rank.name}</Text>
+                  <RankProgress rank={rank} />
+                </View>
                 {[...(junctionTilesEnabled ? [['exploration', 'Discovery']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
@@ -2322,19 +2393,27 @@ function JoyRyde({ openAccount, backupActions }) {
                     <Text style={styles.rowDetail}>›</Text>
                   </Pressable>
                 ))}
-                <Pill label="Close menu" onPress={() => setLibraryView(null)} />
+              </ScrollView>
+              <View style={styles.drawerFooter}>
+                <Pressable accessibilityRole="button" style={styles.drawerItem} onPress={() => setLibraryView('profile')}>
+                  <ProfileAvatar profile={profile} small />
+                  <Text style={[styles.rowTitle, styles.profileMenuLabel]}>Profile</Text>
+                  <Text style={styles.rowDetail}>›</Text>
+                </Pressable>
               </View>
             </SafeAreaView>
           </View>
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
+          ) : libraryView === 'profile' ? (
+            <RiderProfile profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
           ) : recapRide ? (
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} />
           ) : (
@@ -2859,6 +2938,105 @@ function RecapMap({ lines, paths, mapStyle }) {
   );
 }
 
+function RankBadge({ rank }) {
+  return (
+    <View accessible accessibilityLabel={`Rank ${rank.name}, level ${rank.level}`} style={styles.rankBadge}>
+      <Svg width={76} height={84} viewBox="0 0 76 84" accessible={false}>
+        <Path d="M38 4 69 16v28c0 16-12 28-31 36C19 72 7 60 7 44V16Z"
+          fill="#292331" stroke={rank.color} strokeWidth={2} />
+        <Path d="M16 24 38 15l22 9M24 57l14 8 14-8" fill="none" stroke={rank.color} strokeWidth={2} opacity={0.6} />
+      </Svg>
+      <Text style={[styles.rankLevel, { color: rank.color }]}>{rank.level}</Text>
+    </View>
+  );
+}
+
+function RankProgress({ rank }) {
+  return (
+    <View style={styles.rankProgress}>
+      <View style={styles.rankProgressTrack}>
+        <View style={[styles.rankProgressFill, { width: `${rank.progress * 100}%`, backgroundColor: rank.color }]} />
+      </View>
+      <Text style={styles.rankProgressText}>
+        {rank.xp.toLocaleString()} XP{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} to ${rank.next.name}` : ' · Top rank'}
+      </Text>
+    </View>
+  );
+}
+
+function ProfileAvatar({ profile, small = false, photo }) {
+  const uri = photo ?? profilePhotoUri(profile?.photo);
+  const size = small ? 32 : 86;
+  const initial = Array.from(profile?.name || 'Rider')[0].toUpperCase();
+  return (
+    <View style={[styles.profileAvatar, { width: size, height: size, borderRadius: size / 2 }]}>
+      {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        : <Text style={[styles.rowTitle, { fontSize: small ? 14 : 32 }]}>{initial}</Text>}
+    </View>
+  );
+}
+
+function RiderProfile({ profile, rank, roads, onSave }) {
+  const [name, setName] = useState(null);
+  const [photo, setPhoto] = useState(null);
+  const [removePhoto, setRemovePhoto] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!profile) return <ActivityIndicator color={PINK} style={styles.libraryList} />;
+  const draftName = name ?? profile.name;
+  const changed = name !== null || photo !== null || removePhoto;
+
+  const choosePhoto = async () => {
+    setBusy(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.65 });
+      if (!result.canceled && result.assets[0]) {
+        setPhoto(result.assets[0]);
+        setRemovePhoto(false);
+      }
+    } catch {
+      Alert.alert('Could not open photos', 'Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (await onSave(draftName, photo, removePhoto)) {
+        Keyboard.dismiss();
+        setName(null);
+        setPhoto(null);
+        setRemovePhoto(false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
+      <View style={styles.profileHero}>
+        <View style={styles.profileIdentity}>
+          <ProfileAvatar profile={{ name: draftName, photo: removePhoto ? null : profile.photo }} photo={photo?.uri} />
+          <RankBadge rank={rank} />
+        </View>
+        <Text accessibilityRole="header" style={styles.rankTitle}>{draftName.trim() || 'Rider'}</Text>
+        <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
+        <RankProgress rank={rank} />
+      </View>
+      <Text style={styles.rowTitle}>Display name</Text>
+      <TextInput accessibilityLabel="Display name" value={draftName} onChangeText={setName} editable={!busy}
+        placeholder="Rider" placeholderTextColor="#aaa" maxLength={32} style={styles.profileInput} />
+      <Pill label={profile.photo || photo ? 'Change photo' : 'Choose photo'} disabled={busy} onPress={choosePhoto} />
+      {(profile.photo || photo) && !removePhoto && <Pill label="Remove photo" disabled={busy}
+        onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
+      <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
+      <Text style={styles.rowDetail}>Your name and photo are saved on this device.</Text>
+    </ScrollView>
+  );
+}
+
 function RideRecap({ ride, onReplay, onShare, onRename, mapStyle }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -3284,6 +3462,21 @@ const styles = StyleSheet.create({
   menuIcon: { color: '#fff', fontSize: 23, lineHeight: 29 },
   drawerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)' },
   drawer: { flex: 1, width: '78%', maxWidth: 340, backgroundColor: '#19191d', borderRightWidth: 1, borderColor: '#35353d' },
+  drawerContent: { padding: 16, gap: 10 },
+  drawerRank: { alignItems: 'center', gap: 8, padding: 14, marginBottom: 6, borderRadius: 20, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
+  drawerFooter: { paddingHorizontal: 16, paddingBottom: 12, paddingTop: 8 },
+  rankBadge: { width: 76, height: 84, alignItems: 'center', justifyContent: 'center' },
+  rankLevel: { position: 'absolute', fontSize: 27, fontWeight: '900' },
+  rankTitle: { color: '#fff', fontSize: 23, fontWeight: '800', textAlign: 'center' },
+  rankProgress: { alignSelf: 'stretch', gap: 6 },
+  rankProgressTrack: { height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: '#4a4254' },
+  rankProgressFill: { height: '100%' },
+  rankProgressText: { color: '#dbd5e0', fontSize: 13, textAlign: 'center' },
+  profileHero: { alignItems: 'center', padding: 18, gap: 10, borderRadius: 22, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
+  profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  profileAvatar: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#413448', borderWidth: 1, borderColor: '#6f5c77' },
+  profileMenuLabel: { flex: 1, marginLeft: 10 },
+  profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   libraryList: { padding: 16, gap: 10 },
   savedRouteCard: { minHeight: 76, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 12,
