@@ -512,7 +512,7 @@ const exploreShade = {
 export default function App() {
   const backupActions = useRef(null);
   return <AccountGate backupActions={backupActions}>{(openAccount) => (
-    <JOYRYDE openAccount={openAccount} backupActions={backupActions} />
+    <JoyRyde openAccount={openAccount} backupActions={backupActions} />
   )}</AccountGate>;
 }
 
