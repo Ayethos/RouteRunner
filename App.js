@@ -1806,6 +1806,7 @@ function JoyRyde({ openAccount, backupActions }) {
     lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 14],
   };
 
+  const basemapStyle = (simplifiedMap && simplifiedStyle) || (lightMap && lightStyle) || MAP_STYLES[theme];
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
@@ -1816,7 +1817,7 @@ function JoyRyde({ openAccount, backupActions }) {
         onDidFailLoadingMap={() => setMapFailed(true)}
         onDidFinishLoadingMap={() => setMapFailed(false)}
         style={StyleSheet.absoluteFill}
-        mapStyle={(simplifiedMap && simplifiedStyle) || (lightMap && lightStyle) || MAP_STYLES[theme]}
+        mapStyle={basemapStyle}
         logoEnabled={false}
         attributionPosition={{ bottom: 8, left: 8 }}
         compassEnabled={false}
@@ -2303,20 +2304,14 @@ function JoyRyde({ openAccount, backupActions }) {
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : rideMenu ? rideTitle(rideMenu) : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
-          ) : rideMenu ? (
-            <View style={styles.libraryList}>
-              <Pill label={rideMenu.pinned ? 'Unpin ride' : 'Pin ride'} onPress={() => pinRide(rideMenu)} />
-              <Pill label="Share ride" onPress={() => { setShareRide(rideMenu); setRideMenu(null); }} />
-              <Pill label="Delete ride" onPress={() => { deleteRide(rideMenu); setRideMenu(null); }} />
-            </View>
           ) : recapRide ? (
-            <RideRecap ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} />
+            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} />
           ) : (
           <ScrollView contentContainerStyle={styles.libraryList}>
             {libraryView === 'settings' ? (
@@ -2377,9 +2372,22 @@ function JoyRyde({ openAccount, backupActions }) {
                 );
               }) : <Text style={styles.rowDetail}>No saved routes yet. Use Where to? on the map to plan one.</Text>
             ) : (
-              <RideHistory rides={rides} onOpen={setRecapRide} onMenu={setRideMenu} />
+              <RideHistory rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu} />
             )}
           </ScrollView>
+          )}
+          {rideMenu && (
+            <View style={styles.rideOptionsOverlay} accessibilityViewIsModal>
+              <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button"
+                accessibilityLabel="Close ride options" onPress={() => setRideMenu(null)} />
+              <View style={styles.rideOptionsCard}>
+                <Text accessibilityRole="header" style={styles.libraryTitle} numberOfLines={2}>{rideTitle(rideMenu)}</Text>
+                <Pill label={rideMenu.pinned ? 'Unpin ride' : 'Pin ride'} onPress={() => pinRide(rideMenu)} />
+                <Pill label="Share ride" onPress={() => { setShareRide(rideMenu); setRideMenu(null); }} />
+                <Pill label="Delete ride" onPress={() => { setRideMenu(null); deleteRide(rideMenu); }} />
+                <Pill label="Cancel" onPress={() => setRideMenu(null)} />
+              </View>
+            </View>
           )}
         </SafeAreaView>
         )}
@@ -2660,7 +2668,51 @@ function RideLine({ paths, thumbnail = false, withPhoto = false, height = '66%' 
   );
 }
 
-function RideRecap({ ride, onReplay, onShare, onRename }) {
+function RecapMap({ lines, paths, mapStyle }) {
+  const { width } = useWindowDimensions();
+  const [failed, setFailed] = useState(false);
+  const diameter = Math.min(292, width - 80);
+  const inset = Math.round(diameter * 0.18);
+  const camera = React.useMemo(() => {
+    let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+    for (const line of lines) {
+      for (const [lon, lat] of line) {
+        west = Math.min(west, lon);
+        south = Math.min(south, lat);
+        east = Math.max(east, lon);
+        north = Math.max(north, lat);
+      }
+    }
+    if (west === east) { west -= 0.0005; east += 0.0005; }
+    if (south === north) { south -= 0.0005; north += 0.0005; }
+    return {
+      bounds: { ne: [east, north], sw: [west, south] },
+      padding: { paddingTop: inset, paddingBottom: inset, paddingLeft: inset, paddingRight: inset },
+      animationDuration: 0,
+    };
+  }, [lines, inset]);
+  return (
+    <View style={styles.recapMapContainer}>
+      <View style={[styles.recapTrace, { width: diameter, height: diameter, borderRadius: diameter / 2 }]}>
+        {failed ? <RideLine paths={paths} height="100%" /> : (
+          <MapLibreGL.MapView style={StyleSheet.absoluteFill} mapStyle={mapStyle}
+            scrollEnabled={false} zoomEnabled={false} pitchEnabled={false} rotateEnabled={false}
+            logoEnabled={false} compassEnabled={false} attributionPosition={{ bottom: 18, left: Math.round(diameter * 0.33) }}
+            onDidFailLoadingMap={() => setFailed(true)}>
+            <MapLibreGL.Camera defaultSettings={camera} />
+            <MapLibreGL.ShapeSource id="recap-path" shape={fc(lines)}>
+              <MapLibreGL.LineLayer id="recap-path-outline" style={{ lineColor: '#271d28', lineWidth: 6, lineCap: 'round', lineJoin: 'round' }} />
+              <MapLibreGL.LineLayer id="recap-path-core" style={{ lineColor: PINK, lineWidth: 3.5, lineCap: 'round', lineJoin: 'round' }} />
+            </MapLibreGL.ShapeSource>
+          </MapLibreGL.MapView>
+        )}
+      </View>
+      {failed && <Text style={styles.rowDetail}>Street map unavailable</Text>}
+    </View>
+  );
+}
+
+function RideRecap({ ride, onReplay, onShare, onRename, mapStyle }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -2678,6 +2730,7 @@ function RideRecap({ ride, onReplay, onShare, onRename }) {
     }
   };
   const paths = React.useMemo(() => rideArtwork(ride), [ride]);
+  const lines = React.useMemo(() => splitRecordedPath(ride.line), [ride.line]);
   const hasDistance = Number.isFinite(ride.meters);
   const hasDuration = Number.isFinite(ride.seconds);
   const top = Number.isFinite(ride.top) ? formatSpeed(ride.top) : 'Unavailable';
@@ -2699,7 +2752,7 @@ function RideRecap({ ride, onReplay, onShare, onRename }) {
           </Text>
         </View>
         {paths.length > 0 ? (
-          <View style={styles.recapTrace}><RideLine paths={paths} height="100%" /></View>
+          <RecapMap key={rideKey(ride)} lines={lines} paths={paths} mapStyle={mapStyle} />
         ) : <Text style={styles.rowDetail}>No connected GPS path was saved for this ride.</Text>}
       </View>
       <View style={styles.recapMetrics}>
@@ -2736,7 +2789,7 @@ function RideRecap({ ride, onReplay, onShare, onRename }) {
   );
 }
 
-function RideHistory({ rides, onOpen, onMenu }) {
+function RideHistory({ rides, selectedRide, onOpen, onMenu }) {
   if (!rides.length) return <Text style={styles.rowDetail}>No rides yet. Start a ride from the map.</Text>;
   return (
     <>
@@ -2750,7 +2803,7 @@ function RideHistory({ rides, onOpen, onMenu }) {
               accessibilityActions={[{ name: 'options', label: 'Ride options' }]}
               onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'options') onMenu(ride); }}
               onPress={() => onOpen(ride)} onLongPress={() => onMenu(ride)}
-              style={({ pressed }) => [styles.historyCard, pressed && { opacity: 0.75 }]}>
+              style={({ pressed }) => [styles.historyCard, (pressed || (selectedRide && rideKey(ride) === rideKey(selectedRide))) && styles.savedRoutePressed]}>
               <View style={styles.historyCardContent}>
                 <Text style={styles.rowTitle}>{rideTitle(ride)}</Text>
                 <Text style={styles.rowDetail}>{new Date(ride.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</Text>
@@ -3030,7 +3083,10 @@ const styles = StyleSheet.create({
   recapHero: { padding: 16, borderRadius: 20, borderWidth: 1, borderColor: '#4f2640', backgroundColor: '#20131e', gap: 8 },
   recapHeroHeader: { gap: 4 },
   recapTitle: { color: '#fff', fontWeight: '800', fontSize: 30 },
-  recapTrace: { height: 160, justifyContent: 'center' },
+  recapMapContainer: { alignItems: 'center', gap: 6, marginTop: 6 },
+  recapTrace: { overflow: 'hidden', justifyContent: 'center', backgroundColor: '#211b24', borderWidth: 1, borderColor: '#655263' },
+  rideOptionsOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0,0,0,0.65)' },
+  rideOptionsCard: { width: '100%', maxWidth: 420, alignSelf: 'center', padding: 16, gap: 8, borderRadius: 20, borderWidth: 1, borderColor: '#66505f', backgroundColor: '#211b24' },
   recapMetrics: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 9 },
   recapStat: { width: '48.5%', borderRadius: 15, backgroundColor: '#222227', padding: 14, gap: 5 },
   recapStatLabel: { color: '#b9b9c0', fontSize: 13, fontWeight: '700' },
@@ -3040,7 +3096,7 @@ const styles = StyleSheet.create({
   recapUnlockLabel: { flex: 1, gap: 4 },
   historySection: { gap: 9, marginTop: 8 },
   historyHeading: { color: '#e6e6ea', fontSize: 16, fontWeight: '800', marginTop: 4 },
-  historyCard: { padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 16, backgroundColor: '#222227' },
+  historyCard: { padding: 14, borderWidth: 1, borderColor: '#3e3542', flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 16, backgroundColor: '#222227' },
   historyCardContent: { flex: 1, gap: 4 },
   historyMetrics: { color: '#fff', fontWeight: '700', fontSize: 15 },
   sharePreview: { alignSelf: 'center', backgroundColor: '#484850', borderRadius: 16, overflow: 'hidden' },
