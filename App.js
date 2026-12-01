@@ -92,7 +92,7 @@ const ROAD_RANKS = [
   { name: 'Backroad Bandit', xp: 2800, color: '#a2ed8d' },
   { name: 'Twisties Goblin', xp: 4100, color: '#ffb283' },
   { name: 'Hinterland Hooligan', xp: 5800, color: '#84b2ff' },
-  { name: 'Bitumen Baron', xp: 8000, color: '#ff85cb' },
+  { name: 'Canyon Creature', xp: 8000, color: '#ff85cb' },
   { name: 'Road Lorekeeper', xp: 11000, color: '#f3c092' },
   { name: 'The Human UBD', xp: 15000, color: '#ffd47e' },
 ];
