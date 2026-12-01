@@ -1398,7 +1398,7 @@ function JoyRyde({ openAccount, backupActions }) {
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const { lines } = await planRoadRoute([start, place.point]);
+      const { lines } = await planRoadRoute([start, place.point], false, false, avoidDirectionTolls);
       if (!lines.length) {
         Alert.alert('No driving route found', 'Try a different start or destination.');
         return;
@@ -1591,6 +1591,35 @@ function JoyRyde({ openAccount, backupActions }) {
       plannedRoute: route,
     });
     showOnMap(route.lines);
+  };
+
+  const updateTollPreference = async (avoidTolls) => {
+    if (!routePreview || savingRouteRef.current) return;
+    const firstLine = (routePreview.lines ?? [routePreview.line])[0];
+    const lastLine = (routePreview.lines ?? [routePreview.line]).at(-1);
+    const points = routePreview.waypoints ?? [firstLine?.[0], lastLine?.at(-1)];
+    if (points.length < 2 || points.some((point) => !point)) return;
+
+    const preview = routePreview;
+    savingRouteRef.current = true;
+    setSavingRoute(true);
+    try {
+      const planned = await planRoadRoute(points, false, Boolean(preview.loop), avoidTolls);
+      if (!planned.lines.length) {
+        Alert.alert('No route found', 'Try another route or toll preference.');
+        return;
+      }
+      setAvoidDirectionTolls(avoidTolls);
+      setRoutePreview((current) => current === preview ? {
+        ...preview, lines: planned.lines, seconds: planned.seconds, plannedRoute: planned,
+      } : current);
+      showOnMap(planned.lines);
+    } catch {
+      Alert.alert('Could not update route', 'Check your connection and try again.');
+    } finally {
+      savingRouteRef.current = false;
+      setSavingRoute(false);
+    }
   };
 
   const startDirections = async (route) => {
@@ -2102,8 +2131,8 @@ function JoyRyde({ openAccount, backupActions }) {
               </View>
             )}
             <View style={styles.directionOptions}>
-              <Pill label="Allow tolls" primary={!avoidDirectionTolls} disabled={savingRoute} onPress={() => setAvoidDirectionTolls(false)} />
-              <Pill label="Avoid tolls" primary={avoidDirectionTolls} disabled={savingRoute} onPress={() => setAvoidDirectionTolls(true)} />
+              <Pill label="Allow tolls" primary={!avoidDirectionTolls} disabled={savingRoute} onPress={() => updateTollPreference(false)} />
+              <Pill label="Avoid tolls" primary={avoidDirectionTolls} disabled={savingRoute} onPress={() => updateTollPreference(true)} />
             </View>
             <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
               onPress={() => startDirections(routePreview)} />
