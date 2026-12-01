@@ -1786,7 +1786,7 @@ function RouteRunner({ openAccount, backupActions }) {
           <MapLibreGL.LineLayer
             id="trail-core"
             style={{
-              lineColor: lightMap ? '#5630ac' : ROAD_WHITE,
+              lineColor: lightMap ? '#272934' : ROAD_WHITE,
               lineCap: 'round',
               lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 9],
