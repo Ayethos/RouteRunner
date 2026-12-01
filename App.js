@@ -517,7 +517,7 @@ function loopBacktracking({ lines, legs, steps }) {
   return { reverses, repeatRatio: distance ? repeated / distance : 1 };
 }
 
-async function findExploreLoop(here, minutes, unlocked) {
+async function findExploreLoop(here, minutes, unlocked, rotation, accepts) {
   const radius = minutes * 190;
   const evaluate = async (heading, scale, spread) => {
     const reach = radius * scale;
@@ -535,7 +535,7 @@ async function findExploreLoop(here, minutes, unlocked) {
     return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio, scale };
   };
   const collect = async (headings, scales, spreads) => {
-    const attempts = await Promise.allSettled(headings.map((heading, index) => evaluate(heading, scales[index], spreads[index])));
+    const attempts = await Promise.allSettled(headings.map((heading, index) => evaluate(heading + rotation, scales[index], spreads[index])));
     return attempts.flatMap((attempt) => attempt.status === 'fulfilled' && attempt.value ? [attempt.value] : []);
   };
   const minMinutes = minutes === 90 ? 79 : minutes * 0.7;
@@ -553,30 +553,39 @@ async function findExploreLoop(here, minutes, unlocked) {
   };
 
   const first = await collect([0, 90, 180, 270], [0.85, 1.25, 0.85, 1.25], [65, 65, 65, 65]);
-  const firstInRange = withinRange(first);
+  const firstInRange = withinRange(first).filter(accepts);
   if (firstInRange.length) return firstInRange;
   const alternatives = await collect([45, 135, 225, 315],
     adjustedScales(first, [0.68, 0.95, 0.68, 0.95]), [80, 100, 80, 100]);
-  const alternativesInRange = withinRange(alternatives);
+  const alternativesInRange = withinRange(alternatives).filter(accepts);
   if (alternativesInRange.length) return alternativesInRange;
-  return withinRange(await collect([20, 110, 200, 290],
-    adjustedScales(alternatives.length ? alternatives : first, [0.48, 0.55, 0.48, 0.55]), [125, 135, 125, 135]));
+  const nearby = await collect([20, 110, 200, 290],
+    minutes === 30 ? [0.28, 0.4, 0.55, 0.7]
+      : adjustedScales(alternatives.length ? alternatives : first, [0.48, 0.55, 0.48, 0.55]),
+    [125, 135, 125, 135]);
+  const nearbyInRange = withinRange(nearby).filter(accepts);
+  if (nearbyInRange.length || minutes !== 30) return nearbyInRange;
+  // A shorter genuine circuit is better than stretching the ride with a U-turn.
+  return [...first, ...alternatives, ...nearby].filter((candidate) =>
+    candidate.route.seconds >= 8 * 60 && candidate.route.seconds < minMinutes * 60 && accepts(candidate));
 }
 
-async function findExploreOverview(here, unlockedLines) {
+function similarExploreLoops(a, b) {
+  const overlap = [...a].filter((cell) => b.has(cell)).length;
+  return overlap / Math.max(a.size, b.size) > 0.85;
+}
+
+async function findExploreOverview(here, unlockedLines, previous, rotation) {
   const unlocked = trailCells(unlockedLines);
   const options = [];
   for (const mode of LOOP_MODES) {
-    const candidates = await findExploreLoop(here, mode.minutes, unlocked);
-    const distinct = candidates.filter(({ cells }) => !options.some((option) => {
-      const overlap = [...cells].filter((cell) => option.cells.has(cell)).length;
-      return overlap / Math.max(cells.size, option.cells.size) > 0.9;
-    }));
-    const pool = distinct.length ? distinct : candidates;
+    const candidates = await findExploreLoop(here, mode.minutes, unlocked, rotation, ({ cells }) =>
+      ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells)));
     const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
       novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
-    const best = pool.sort((a, b) => score(b) - score(a))[0];
-    if (best) options.push({ ...mode, ...best });
+    const best = candidates.sort((a, b) => score(b) - score(a))[0];
+    const option = best ? { ...mode, ...best } : previous.find(({ minutes }) => minutes === mode.minutes);
+    if (option) options.push(option);
   }
   return options;
 }
@@ -706,6 +715,8 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   const [explore, setExplore] = useState(false);
   const [exploreLoops, setExploreLoops] = useState([]);
   const [findingLoops, setFindingLoops] = useState(false);
+  const [loopMessage, setLoopMessage] = useState('');
+  const loopSearchCount = useRef(0);
   const [selectedRide, setSelectedRide] = useState(null);
   const [follow, setFollow] = useState(true);
   const [permission, setPermission] = useState(null);
@@ -1648,7 +1659,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     setAddressPlanner(true);
   };
 
-  const generateLoops = async () => {
+  const generateLoops = async (tryDifferent = false) => {
     if (savingRouteRef.current) return;
     const here = currentPoint.current;
     if (!here || !GEOAPIFY_TEST_KEY) {
@@ -1657,14 +1668,19 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     }
     savingRouteRef.current = true;
     setFindingLoops(true);
+    setLoopMessage('');
     setRoutePreview(null);
     setSelectedRide(null);
     setDrawing(false);
     setDraft([]);
     try {
-      const options = await findExploreOverview(here, trailRef.current);
+      const previous = tryDifferent ? exploreLoops : [];
+      const rotation = (loopSearchCount.current++ * 37) % 360;
+      const options = await findExploreOverview(here, trailRef.current, previous, rotation);
       setExploreLoops(options);
-      if (options.length) showOnMap(options.flatMap(({ route }) => route.lines));
+      if (previous.length && options.every((option) => previous.includes(option))) {
+        setLoopMessage('No different loops found nearby. Your current loops are still available.');
+      } else if (options.length) showOnMap(options.flatMap(({ route }) => route.lines));
       else Alert.alert('No loops found', 'Try again from a different starting location.');
     } catch {
       Alert.alert('Could not plan loops', 'Check your connection and try again.');
@@ -2107,7 +2123,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
 
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
-            <FrostedBackdrop />
+            <FrostedBackdrop tintStyle={styles.exploreGlassTint} />
             <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
             <Text style={styles.rowDetail}>
               {junctionTilesEnabled
@@ -2137,9 +2153,10 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
               })}
             </View>
             {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*New roads estimated from your unlocked map.</Text>}
+            {!!loopMessage && <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{loopMessage}</Text>}
             <View style={styles.exploreActions}>
-              <Pressable accessibilityRole="button" disabled={findingLoops} onPress={() => generateLoops()}>
-                <Text style={styles.retryText}>{exploreLoops.length ? 'Refresh loops' : 'Find loops'}</Text>
+              <Pressable accessibilityRole="button" disabled={findingLoops} onPress={() => generateLoops(exploreLoops.length > 0)}>
+                <Text style={styles.retryText}>{findingLoops ? 'Finding loops…' : exploreLoops.length ? 'Try different loops' : 'Find loops'}</Text>
               </Pressable>
             </View>
           </View>
@@ -2715,7 +2732,7 @@ function DiscoveryProgress({ percent }) {
 }
 
 function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
-  const [reduceTransparency, setReduceTransparency] = useState(true);
+  const [reduceTransparency, setReduceTransparency] = useState(Platform.OS === 'ios');
 
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
@@ -3371,10 +3388,11 @@ const styles = StyleSheet.create({
   discoveryTrack: { height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: '#514e5b' },
   discoveryFill: { height: '100%', backgroundColor: '#a0c6e4' },
   discoveryAttribution: { color: '#b1afbc', fontSize: 10 },
+  exploreGlassTint: { backgroundColor: 'rgba(24,20,32,0.4)' },
   explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, overflow: 'hidden', borderWidth: 1, borderColor: '#494050' },
   exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   exploreCards: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  exploreCard: { flex: 1, minWidth: 84, padding: 9, borderRadius: 14, borderWidth: 1, borderTopWidth: 3, borderColor: '#44394c', gap: 3, backgroundColor: '#26202e' },
+  exploreCard: { flex: 1, minWidth: 84, padding: 9, borderRadius: 14, borderWidth: 1, borderTopWidth: 3, borderColor: '#44394c', gap: 3, backgroundColor: 'rgba(38,32,46,0.64)' },
   exploreCardPressed: { backgroundColor: '#3a3045' },
   exploreSize: { fontSize: 14, fontWeight: '800' },
   exploreTime: { color: '#fff', fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
