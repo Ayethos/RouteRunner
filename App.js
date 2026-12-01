@@ -1761,14 +1761,14 @@ function RouteRunner({ openAccount, backupActions }) {
         />
         <MapLibreGL.UserLocation visible renderMode="native" showsUserHeadingIndicator androidRenderMode="compass" />
 
-        {/* Unlocked roads: white trail that grows as you ride */}
+        {/* Unlocked roads use a contrasting trail color for each map theme. */}
         <MapLibreGL.ShapeSource id="explore-shade" shape={exploreShade}>
           <MapLibreGL.FillLayer id="explore-dim" style={{ fillColor: '#0b0b0d', fillOpacity: explore ? 0.48 : 0 }} />
         </MapLibreGL.ShapeSource>
         <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
           <MapLibreGL.LineLayer id="trail-light-outline"
             style={{
-              lineColor: '#535764', lineOpacity: lightMap ? 0.85 : 0,
+              lineColor: '#ffffff', lineOpacity: lightMap ? 0.95 : 0,
               lineCap: 'round', lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 4, 16, 13],
             }} />
@@ -1786,7 +1786,7 @@ function RouteRunner({ openAccount, backupActions }) {
           <MapLibreGL.LineLayer
             id="trail-core"
             style={{
-              lineColor: ROAD_WHITE,
+              lineColor: lightMap ? '#5630ac' : ROAD_WHITE,
               lineCap: 'round',
               lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 9],
