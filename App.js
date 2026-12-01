@@ -47,7 +47,7 @@ function styleBasemap(style, dark) {
         paint['text-halo-width'] = 1.15;
       }
       if (layer.type === 'line' && source === 'transportation' && /^(highway_|tunnel_motorway_)/.test(layer.id)) {
-        paint['line-color'] = layer.id.endsWith('_casing') ? '#858a91' : '#ffffff';
+        paint['line-color'] = layer.id.endsWith('_casing') ? '#858a91' : dark ? '#c4c8ce' : '#ffffff';
       }
       const styled = { ...layer, paint };
       if (layer.id !== 'highway_minor') return [styled];
