@@ -2072,7 +2072,7 @@ function JoyRyde({ openAccount, backupActions }) {
           </View>
         )}
 
-        {pendingMatches > 0 && discoveryChoice === true && (
+        {!riding && !navigation && pendingMatches > 0 && discoveryChoice === true && (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>{matchingFailed ? 'Saved discoveries waiting to retry' : 'Matching saved discoveries…'}</Text>
           </View>
@@ -2089,7 +2089,7 @@ function JoyRyde({ openAccount, backupActions }) {
           </View>
         )}
 
-        {permission === 'granted' && (!GEOAPIFY_TEST_KEY || matchingFailed) && (
+        {!riding && !navigation && permission === 'granted' && (!GEOAPIFY_TEST_KEY || matchingFailed) && (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>
               {GEOAPIFY_TEST_KEY ? 'Road matching is temporarily unavailable.' : 'Road matching is unavailable in this build.'}
