@@ -1398,7 +1398,9 @@ function JoyRyde({ openAccount, backupActions }) {
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const { lines } = await planRoadRoute([start, place.point], false, false, avoidDirectionTolls);
+      const { lines, seconds } = await planDirectionsRoute(start, [place.point], false, {
+        mode: directionsMode, avoidTolls: avoidDirectionTolls, unlockedLines: trailRef.current,
+      });
       if (!lines.length) {
         Alert.alert('No driving route found', 'Try a different start or destination.');
         return;
@@ -1409,7 +1411,7 @@ function JoyRyde({ openAccount, backupActions }) {
         setOriginReset((value) => value + 1);
         setDestination(place);
       }
-      setRoutePreview({ name: place.label, lines, waypoints: [start, place.point] });
+      setRoutePreview({ name: place.label, lines, seconds, waypoints: [start, place.point] });
       setNavigation(null);
       setSelectedRide(null);
       setAddressPlanner(false);
@@ -1467,12 +1469,12 @@ function JoyRyde({ openAccount, backupActions }) {
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const { lines } = await planRoadRoute(draft);
+      const { lines, seconds } = await planRoadRoute(draft);
       if (!lines.length) {
         Alert.alert('No driving route found', 'Move a waypoint closer to a road and try again.');
         return;
       }
-      const next = [...routes, { id: String(Date.now()), name: `Route ${routes.length + 1}`, lines, waypoints: draft }];
+      const next = [...routes, { id: String(Date.now()), name: `Route ${routes.length + 1}`, lines, seconds, waypoints: draft }];
       await AsyncStorage.setItem(ROUTES_KEY, JSON.stringify(next));
       setRoutes(next);
       setDraft([]);
@@ -1593,7 +1595,7 @@ function JoyRyde({ openAccount, backupActions }) {
     showOnMap(route.lines);
   };
 
-  const updateTollPreference = async (avoidTolls) => {
+  const updateRoutePreferences = async (mode, avoidTolls) => {
     if (!routePreview || savingRouteRef.current) return;
     const firstLine = (routePreview.lines ?? [routePreview.line])[0];
     const lastLine = (routePreview.lines ?? [routePreview.line]).at(-1);
@@ -1604,11 +1606,16 @@ function JoyRyde({ openAccount, backupActions }) {
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const planned = await planRoadRoute(points, false, Boolean(preview.loop), avoidTolls);
+      const planned = await planDirectionsRoute(points[0], points.slice(1), Boolean(preview.loop), {
+        mode: !preview.loop && points.length === 2 ? mode : 'direct',
+        avoidTolls,
+        unlockedLines: trailRef.current,
+      });
       if (!planned.lines.length) {
         Alert.alert('No route found', 'Try another route or toll preference.');
         return;
       }
+      setDirectionsMode(mode);
       setAvoidDirectionTolls(avoidTolls);
       setRoutePreview((current) => current === preview ? {
         ...preview, lines: planned.lines, seconds: planned.seconds, plannedRoute: planned,
@@ -1940,6 +1947,8 @@ function JoyRyde({ openAccount, backupActions }) {
           </MapLibreGL.ShapeSource>
         )}
 
+        {routePreview && !navigation && <RouteEstimateMarker preview={routePreview} />}
+
         {selectedRide?.unlockLines?.length > 0 && (
           <MapLibreGL.ShapeSource id="ride-unlocks" shape={fc(selectedRide.unlockLines)}>
             <MapLibreGL.LineLayer id="ride-unlocks-line" style={{ lineColor: '#77F2AE', lineWidth: 5, lineCap: 'round' }} />
@@ -2125,15 +2134,13 @@ function JoyRyde({ openAccount, backupActions }) {
             )}
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min</Text>}
             {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
-              <View style={styles.directionOptions}>
-                <Pill label="Direct" primary={directionsMode === 'direct'} disabled={savingRoute} onPress={() => setDirectionsMode('direct')} />
-                <Pill label="Explore" primary={directionsMode === 'explore'} disabled={savingRoute} onPress={() => setDirectionsMode('explore')} />
-              </View>
+              <RouteSegments label="Route mode" selected={directionsMode} disabled={savingRoute}
+                options={[['direct', 'Direct'], ['explore', 'Explore']]}
+                onChange={(mode) => updateRoutePreferences(mode, avoidDirectionTolls)} />
             )}
-            <View style={styles.directionOptions}>
-              <Pill label="Allow tolls" primary={!avoidDirectionTolls} disabled={savingRoute} onPress={() => updateTollPreference(false)} />
-              <Pill label="Avoid tolls" primary={avoidDirectionTolls} disabled={savingRoute} onPress={() => updateTollPreference(true)} />
-            </View>
+            <RouteSegments label="Toll roads" selected={avoidDirectionTolls} disabled={savingRoute}
+              options={[[false, 'Allow tolls'], [true, 'Avoid tolls']]}
+              onChange={(avoidTolls) => updateRoutePreferences(directionsMode, avoidTolls)} />
             <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
               onPress={() => startDirections(routePreview)} />
           </View>
@@ -2476,6 +2483,43 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     if (results.length || chain) return results.slice(0, 8);
   }
   return fetchPlaces();
+}
+
+function RouteEstimateMarker({ preview }) {
+  const { lines, seconds } = preview;
+  const coordinate = useMemo(() => {
+    if (!lines?.length) return null;
+    const offsets = routeOffsets(lines);
+    const total = offsets.at(-1)?.at(-1);
+    return total > 0 ? remainingRouteLines(lines, offsets, total / 2)[0]?.[0] : null;
+  }, [lines]);
+  if (!coordinate || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  const eta = new Date(Date.now() + seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return (
+    <MapLibreGL.MarkerView coordinate={coordinate} anchor={{ x: 0.5, y: 1 }}>
+      <View style={styles.routeEstimateBadge} accessible accessibilityLabel={`About ${duration}. Arrive at ${eta}`}>
+        <Text style={styles.routeEstimateDuration}>~{duration}</Text>
+        <Text style={styles.routeEstimateTime}>{eta} ETA</Text>
+      </View>
+    </MapLibreGL.MarkerView>
+  );
+}
+
+function RouteSegments({ label, options, selected, onChange, disabled }) {
+  return (
+    <View style={styles.directionOptions}>
+      {options.map(([value, title]) => (
+        <Pressable key={title} accessibilityRole="radio" accessibilityLabel={`${label}: ${title}`}
+          accessibilityState={{ checked: selected === value, disabled }}
+          disabled={disabled} onPress={() => onChange(value)}
+          style={[styles.directionSegment, selected === value && styles.directionSegmentSelected]}>
+          <Text style={[styles.directionSegmentText, selected === value && styles.directionSegmentTextSelected]}>{title}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
 }
 
 function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry, onClose }) {
@@ -3101,8 +3145,15 @@ const styles = StyleSheet.create({
   exploreMetric: { color: '#d2d2d8', fontSize: 12 },
   exploreActions: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
-  startDirections: { alignSelf: 'center', marginBottom: 8, gap: 6 },
-  directionOptions: { flexDirection: 'row', justifyContent: 'center', gap: 6 },
+  startDirections: { alignSelf: 'center', width: '84%', maxWidth: 300, marginBottom: 8, gap: 6 },
+  directionOptions: { flexDirection: 'row', padding: 3, gap: 3, backgroundColor: '#201b27', borderWidth: 1, borderColor: '#53495b', borderRadius: 16 },
+  directionSegment: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 8, borderRadius: 12 },
+  directionSegmentSelected: { backgroundColor: '#69ccff' },
+  directionSegmentText: { color: '#e0dce6', fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  directionSegmentTextSelected: { color: '#101d2c' },
+  routeEstimateBadge: { alignItems: 'center', backgroundColor: '#19233a', borderRadius: 10, borderWidth: 1, borderColor: '#69ccff', paddingHorizontal: 9, paddingVertical: 5, marginBottom: 5 },
+  routeEstimateDuration: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  routeEstimateTime: { color: '#a8dfff', fontSize: 11, fontWeight: '700' },
   plannerOverlay: { flex: 1, justifyContent: 'flex-end' },
   plannerScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(9,8,12,0.24)' },
   plannerSheet: {
