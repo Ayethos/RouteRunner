@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import Svg, { Circle, Defs, LinearGradient, Path, Polyline, Rect, Stop } from 'react-native-svg';
 
@@ -11,12 +12,12 @@ const GUEST_KEY = 'welcome-guest:v1';
 const SESSION_KEY = 'routerunner.refresh.v1';
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
-async function authRequest(path, payload, token) {
+async function authRequest(path, payload, token, method = 'POST') {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
     const response = await fetch(`${AUTH_URL}/auth/v1/${path}`, {
-      method: 'POST',
+      method,
       headers: { apikey: AUTH_KEY, 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -79,6 +80,7 @@ export default function AccountGate({ children, backupActions }) {
   const [mode, setMode] = useState(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
@@ -143,6 +145,44 @@ export default function AccountGate({ children, backupActions }) {
     } catch (error) {
       setNeedsConfirmation(error.code === 'email_not_confirmed');
       setMessage(errorMessage(error));
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+
+  const recoverPassword = async () => {
+    if (writing.current || !configured) return;
+    const address = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+      setMessage('Enter your account email.');
+      return;
+    }
+    writing.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      if (mode === 'forgot') {
+        await authRequest('recover', { email: address });
+        setMode('reset');
+        setMessage('If an account exists, check your email for a reset code.');
+        return;
+      }
+      if (!/^\d{6,10}$/.test(recoveryCode.trim()) || password.length < 8) {
+        setMessage('Enter the email code and a new password of at least 8 characters.');
+        return;
+      }
+      const recovery = await authRequest('verify', { email: address, token: recoveryCode.trim(), type: 'recovery' });
+      if (!recovery?.access_token) throw new Error('No recovery session');
+      await authRequest('user', { password }, recovery.access_token, 'PUT');
+      await authRequest('logout?scope=global', {}, recovery.access_token).catch(() => {});
+      setPassword('');
+      setRecoveryCode('');
+      setMode('signIn');
+      setMessage('Password updated. Sign in with your new password.');
+    } catch (error) {
+      setMessage(error.code === 'otp_expired' || error.code === 'otp_disabled'
+        ? 'This code is invalid or expired. Request another code.' : errorMessage(error));
     } finally {
       writing.current = false;
       setBusy(false);
@@ -227,6 +267,51 @@ export default function AccountGate({ children, backupActions }) {
     }
   };
 
+  const confirmDelete = () => {
+    Alert.alert('Delete your JOYRYDE account?',
+      'This permanently deletes your account and cloud road backup. Rides and discovered roads saved on this phone will remain available as a guest.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete account', style: 'destructive', onPress: deleteAccount },
+      ]);
+  };
+
+  const deleteAccount = async () => {
+    if (writing.current || !session?.user?.id) return;
+    writing.current = true;
+    setBusy(true);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 18000);
+    try {
+      const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
+      if (!refresh) throw new Error('Session unavailable');
+      const refreshed = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
+      await SecureStore.setItemAsync(SESSION_KEY, refreshed.refresh_token, secureOptions);
+      setSession(refreshed);
+      const response = await fetch(`${AUTH_URL}/functions/v1/delete-account`, {
+        method: 'POST',
+        headers: { apikey: AUTH_KEY, Authorization: `Bearer ${refreshed.access_token}` },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('Deletion request failed');
+      setSession(null);
+      await SecureStore.deleteItemAsync(SESSION_KEY, secureOptions).catch(() => {});
+      const key = `rider-profile:v1:${session.user.id}`;
+      const record = await AsyncStorage.getItem(key).then(JSON.parse).catch(() => null);
+      await AsyncStorage.removeItem(key).catch(() => {});
+      if (FileSystem.documentDirectory && /^rider-avatar-\d+\.(jpg|png|webp|heic)$/.test(record?.photo ?? '')) {
+        await FileSystem.deleteAsync(FileSystem.documentDirectory + record.photo, { idempotent: true }).catch(() => {});
+      }
+      await enterGuestAfterSignOut();
+      Alert.alert('Account deleted', 'Your local rides and discoveries are still on this phone.');
+    } catch {
+      setMessage('Could not confirm account deletion. Try again or sign back in to check your account.');
+    } finally {
+      clearTimeout(timeout);
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+
   const enterGuestAfterSignOut = async () => {
     setGuest(true);
     setMode(null);
@@ -236,7 +321,7 @@ export default function AccountGate({ children, backupActions }) {
   };
 
   const openAccount = () => { setMode(null); setMessage(''); setAccountOpen(true); };
-  const selectMode = (next) => { setMode(next); setNeedsConfirmation(false); setMessage(''); setPassword(''); };
+  const selectMode = (next) => { setMode(next); setRecoveryCode(''); setNeedsConfirmation(false); setMessage(''); setPassword(''); };
   const welcome = (
     <SafeAreaView style={styles.screen}>
       {!session && <DiscoveryBackdrop />}
@@ -253,12 +338,32 @@ export default function AccountGate({ children, backupActions }) {
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
               <Text style={styles.detail}>Friends, messaging and shared routes are planned.</Text>
               <Action label={busy ? 'Signing out…' : 'Sign out'} disabled={busy} onPress={signOut} />
+              <Action label="Delete account" disabled={busy} onPress={confirmDelete} />
             </>
           ) : (
             <>
               <Text style={styles.detail}>Create a free account to back up your unlocked roads and get ready for future social features, including friends, messaging and shared routes with other riders.</Text>
               {!configured && <Text style={styles.detail}>Accounts are unavailable in this build. You can still explore as a guest.</Text>}
-              {mode ? (
+              {mode === 'forgot' || mode === 'reset' ? (
+                <>
+                  <Text style={styles.detail}>Reset your password</Text>
+                  <TextInput accessibilityLabel="Email" value={email} onChangeText={setEmail} editable={!busy && mode === 'forgot'}
+                    style={styles.input} placeholder="Email" placeholderTextColor="#a0a0a8" keyboardType="email-address"
+                    autoCapitalize="none" autoCorrect={false} autoComplete="email" />
+                  {mode === 'reset' && (
+                    <>
+                      <TextInput accessibilityLabel="Email reset code" placeholder="Email reset code" placeholderTextColor="#a0a0a8"
+                        value={recoveryCode} onChangeText={setRecoveryCode} editable={!busy} maxLength={10}
+                        keyboardType="number-pad" autoComplete="one-time-code" style={styles.input} />
+                      <TextInput accessibilityLabel="New password" placeholder="New password" placeholderTextColor="#a0a0a8"
+                        value={password} onChangeText={setPassword} editable={!busy} secureTextEntry autoComplete="new-password" style={styles.input} />
+                    </>
+                  )}
+                  <Action primary label={mode === 'forgot' ? 'Send reset code' : 'Update password'} disabled={busy} onPress={recoverPassword} />
+                  {mode === 'reset' && <Action label="Request another code" disabled={busy} onPress={() => selectMode('forgot')} />}
+                  <Action label="Back to sign in" disabled={busy} onPress={() => selectMode('signIn')} />
+                </>
+              ) : mode ? (
                 <>
                   <TextInput accessibilityLabel="Email" placeholder="Email" value={email} onChangeText={(value) => { setEmail(value); setNeedsConfirmation(false); }}
                     editable={!busy} style={styles.input} placeholderTextColor="#a0a0a8" keyboardType="email-address"
@@ -267,6 +372,7 @@ export default function AccountGate({ children, backupActions }) {
                     editable={!busy} style={styles.input} placeholderTextColor="#a0a0a8" secureTextEntry
                     autoComplete={mode === 'create' ? 'new-password' : 'current-password'} />
                   <Action primary disabled={busy} label={busy ? 'Please wait…' : mode === 'create' ? 'Create free account' : 'Sign in'} onPress={submit} />
+                  {mode === 'signIn' && <Action label="Forgot password?" disabled={busy} onPress={() => selectMode('forgot')} />}
                   {mode === 'signIn' && needsConfirmation && (
                     <Action label="Resend confirmation email" disabled={busy} onPress={resendConfirmation} />
                   )}
