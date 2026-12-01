@@ -1,7 +1,8 @@
 import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
+import { loadExplorationRegions, pointsInRegion } from './explorationRegions';
 import AccountGate from './AccountGate';
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AccessibilityInfo, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
@@ -558,6 +559,13 @@ function JoyRyde({ openAccount, backupActions }) {
   const knownRoads = useRef(new Set());
   const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
   const [junctionCount, setJunctionCount] = useState(0);
+  const [exploration, setExploration] = useState(null);
+  const [regions, setRegions] = useState([]);
+  const [regionStatus, setRegionStatus] = useState(null);
+  const regionProgress = useMemo(() => regions.map((region) => {
+    const unlocked = region.roads.reduce((count, id) => count + Number(knownRoads.current.has(id)), 0);
+    return { ...region, unlocked, percent: Math.floor(100 * unlocked / region.roads.length) };
+  }), [regions, junctionCount]);
   const rideUnlocks = useRef(new Map());
   const rideMatchingFailed = useRef(false);
   const trailRef = useRef([]); // array of line segments
@@ -1488,7 +1496,53 @@ function JoyRyde({ openAccount, backupActions }) {
     });
   };
 
+  const regionCorners = ({ bounds }) => [bounds.slice(0, 2), bounds.slice(2)];
+  const openExploration = async () => {
+    setExplore(false);
+    setRoutePreview(null);
+    setSelectedRide(null);
+    setDrawing(false);
+    setDraft([]);
+    setLibraryView(null);
+    setExploration('overview');
+    if (regionStatus === 'loading') return;
+    setRegionStatus('loading');
+    try {
+      const loaded = regions.length ? regions : await loadExplorationRegions();
+      setRegions(loaded);
+      setRegionStatus(null);
+    } catch {
+      setRegionStatus('error');
+    }
+  };
+
+  useEffect(() => {
+    if (exploration === 'overview' && regions.length) showOnMap(regions.flatMap((region) => [regionCorners(region)]));
+  }, [exploration, regions]);
+
+  const selectRegion = (region) => {
+    setExploration(region.id);
+    const points = pointsInRegion(trailRef.current, region);
+    const distinct = points.some(([lon, lat]) => lon !== points[0][0] || lat !== points[0][1]);
+    showOnMap(distinct ? points.map((point) => [point]) : regionCorners(region).map((point) => [point]));
+  };
+  const selectedRegion = regionProgress.find(({ id }) => id === exploration);
+  const regionAreas = {
+    type: 'FeatureCollection',
+    features: regionProgress.map(({ id, geometry }) => ({
+      type: 'Feature', properties: { id, selected: id === exploration }, geometry,
+    })),
+  };
+  const regionLabels = {
+    type: 'FeatureCollection',
+    features: regionProgress.map(({ id, label, name, percent }) => ({
+      type: 'Feature', properties: { id, text: `${percent}%\n${name}` },
+      geometry: { type: 'Point', coordinates: label },
+    })),
+  };
+
   const openPlanner = () => {
+    setExploration(null);
     setSearchNear(currentPoint.current);
     setAddressPlanner(true);
   };
@@ -1791,6 +1845,15 @@ function JoyRyde({ openAccount, backupActions }) {
         <MapLibreGL.ShapeSource id="explore-shade" shape={exploreShade}>
           <MapLibreGL.FillLayer id="explore-dim" style={{ fillColor: '#0b0b0d', fillOpacity: explore ? 0.48 : 0 }} />
         </MapLibreGL.ShapeSource>
+        {exploration && (
+          <MapLibreGL.ShapeSource id="exploration-areas" shape={regionAreas} onPress={({ features }) => {
+            const region = regionProgress.find(({ id }) => id === features?.[0]?.properties?.id);
+            if (region) selectRegion(region);
+          }}>
+            <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: PINK, fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.18, 0.07] }} />
+            <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: PINK, lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 1.5] }} />
+          </MapLibreGL.ShapeSource>
+        )}
         <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
           <MapLibreGL.LineLayer id="trail-light-outline"
             style={{
@@ -1874,6 +1937,17 @@ function JoyRyde({ openAccount, backupActions }) {
           <MapLibreGL.CircleLayer id="draft-pins" style={{ circleColor: PINK, circleRadius: 5, circleStrokeColor: '#fff', circleStrokeWidth: 1.5 }} />
         </MapLibreGL.ShapeSource>
         <RidePeakPin point={selectedRide?.topPoint ?? (riding ? ridePeak : null)} />
+        {exploration === 'overview' && (
+          <MapLibreGL.ShapeSource id="exploration-labels" shape={regionLabels} onPress={({ features }) => {
+            const region = regionProgress.find(({ id }) => id === features?.[0]?.properties?.id);
+            if (region) selectRegion(region);
+          }}>
+            <MapLibreGL.SymbolLayer id="region-progress-labels" style={{
+              textField: ['get', 'text'], textFont: ['Noto Sans Regular'], textSize: 16, textColor: '#fff',
+              textHaloColor: '#201724', textHaloWidth: 2, textMaxWidth: 12,
+            }} />
+          </MapLibreGL.ShapeSource>
+        )}
       </MapLibreGL.MapView>
 
       {/* Top row */}
@@ -1889,6 +1963,7 @@ function JoyRyde({ openAccount, backupActions }) {
             <View style={{ flex: 1 }} />
             <RoundBtn label="Explore" active={explore} onPress={() => {
               if (findingLoops) return;
+              setExploration(null);
               if (explore && routePreview?.loop) setRoutePreview(null);
               setExplore(!explore);
               if (!explore && !navigation && !routePreview) {
@@ -1899,6 +1974,32 @@ function JoyRyde({ openAccount, backupActions }) {
           </View>
         )}
 
+        {exploration && !navigation && (
+          <View style={styles.explorePanel}>
+            <Text accessibilityRole="header" style={styles.exploreTitle}>{selectedRegion?.name ?? 'Exploration'}</Text>
+            {selectedRegion && (
+              <>
+                <Text style={[styles.exploreTitle, { color: PINK, fontSize: 28 }]}>{selectedRegion.percent}% explored</Text>
+                <Text style={styles.rowDetail}>{selectedRegion.unlocked} of {selectedRegion.roads.length} junction sections</Text>
+              </>
+            )}
+            {!selectedRegion && regionProgress.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.exploreActions}>
+                {regionProgress.map((region) => (
+                  <Pill key={region.id} label={`${region.name} · ${region.percent}%`} onPress={() => selectRegion(region)} />
+                ))}
+              </ScrollView>
+            )}
+            {regionStatus === null && <Text style={styles.rowDetail}>Boundaries: Australian Bureau of Statistics (2021). Roads: OpenStreetMap.</Text>}
+            {regionStatus === 'loading' && <Text style={styles.rowDetail}>Loading regions…</Text>}
+            {regionStatus === 'error' && <Text style={styles.rowDetail}>Regions couldn’t load. Try again shortly.</Text>}
+            <View style={styles.exploreActions}>
+              {selectedRegion && <Pill label="All regions" onPress={() => setExploration('overview')} />}
+              {regionStatus === 'error' && <Pill label="Retry" onPress={openExploration} />}
+              <Pill label="Close" onPress={() => { setExploration(null); setFollow(true); }} />
+            </View>
+          </View>
+        )}
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
             <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
@@ -2179,10 +2280,12 @@ function JoyRyde({ openAccount, backupActions }) {
                 <Text style={styles.libraryTitle}>JOYRYDE</Text>
               </View>
               <View style={styles.libraryList}>
-                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
+                {[...(junctionTilesEnabled ? [['exploration', 'Exploration']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
-                      if (page === 'account') {
+                      if (page === 'exploration') {
+                        void openExploration();
+                      } else if (page === 'account') {
                         setLibraryView(null);
                         openAccount();
                       } else {
