@@ -84,14 +84,21 @@ function simplifyMapStyle(style) {
 const PROFILE_KEY = 'rider-profile:v1';
 const ROAD_RANKS = [
   { name: 'Rookie', xp: 0, color: '#b6bacc' },
-  { name: 'Scout', xp: 250, color: '#70d4ff' },
-  { name: 'Explorer', xp: 1000, color: '#82ecb3' },
-  { name: 'Pathfinder', xp: 2500, color: '#ff85cb' },
-  { name: 'Road Legend', xp: 7500, color: '#ffd47e' },
+  { name: 'Scout', xp: 15, color: '#70d4ff' },
+  { name: 'Explorer', xp: 60, color: '#82ecb3' },
+  { name: 'Pathfinder', xp: 160, color: '#ff85cb' },
+  { name: 'Trailblazer', xp: 350, color: '#c8a2ff' },
+  { name: 'Roadrunner', xp: 650, color: '#76dce4' },
+  { name: 'Wayfinder', xp: 1100, color: '#a2ed8d' },
+  { name: 'Navigator', xp: 1800, color: '#ffb283' },
+  { name: 'Pioneer', xp: 2800, color: '#84b2ff' },
+  { name: 'Road Captain', xp: 4200, color: '#ff85cb' },
+  { name: 'Road Master', xp: 6200, color: '#f3c092' },
+  { name: 'Road Legend', xp: 9000, color: '#ffd47e' },
 ];
 
 function rideRank(roads) {
-  const xp = roads * 10;
+  const xp = roads;
   const index = ROAD_RANKS.reduce((level, rank, position) => rank.xp <= xp ? position : level, 0);
   const rank = ROAD_RANKS[index];
   const next = ROAD_RANKS[index + 1];
@@ -2376,11 +2383,14 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
               style={StyleSheet.absoluteFill} onPress={() => setLibraryView(null)} />
             <SafeAreaView style={styles.drawer}>
               <ScrollView contentContainerStyle={styles.drawerContent} showsVerticalScrollIndicator={false}>
-                <View style={styles.drawerRank}>
+                <Pressable accessibilityRole="button" accessibilityHint="Shows all ranks and XP requirements"
+                  style={({ pressed }) => [styles.drawerRank, pressed && styles.rankPressed]}
+                  onPress={() => setLibraryView('ranks')}>
                   <RankBadge rank={rank} />
-                  <Text accessibilityRole="header" style={styles.rankTitle}>{rank.name}</Text>
+                  <Text style={styles.rankTitle}>{rank.name}</Text>
                   <RankProgress rank={rank} />
-                </View>
+                  <Text style={styles.rankLink}>View all ranks ›</Text>
+                </Pressable>
                 {[...(junctionTilesEnabled ? [['exploration', 'Discovery']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
@@ -2410,12 +2420,14 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'ranks' ? 'Ride ranks' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
+          ) : libraryView === 'ranks' ? (
+            <RankLadder rank={rank} />
           ) : accountId && libraryView === 'profile' ? (
             <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
           ) : recapRide ? (
@@ -2962,9 +2974,38 @@ function RankProgress({ rank }) {
         <View style={[styles.rankProgressFill, { width: `${rank.progress * 100}%`, backgroundColor: rank.color }]} />
       </View>
       <Text style={styles.rankProgressText}>
-        {rank.xp.toLocaleString()} XP{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} to ${rank.next.name}` : ' · Top rank'}
+        {rank.xp.toLocaleString()} XP{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} XP to ${rank.next.name}` : ' · Top rank'}
       </Text>
     </View>
+  );
+}
+
+function RankLadder({ rank }) {
+  return (
+    <ScrollView contentContainerStyle={styles.libraryList}>
+      <View style={styles.profileHero}>
+        <RankBadge rank={rank} />
+        <Text accessibilityRole="header" style={styles.rankTitle}>{rank.name}</Text>
+        <Text style={styles.rankProgressText}>Rank {rank.level} of {ROAD_RANKS.length}</Text>
+        <RankProgress rank={rank} />
+        <Text style={styles.rankProgressText}>Earn 1 XP for every new road section you discover.</Text>
+      </View>
+      {ROAD_RANKS.map(({ name, xp, color }, index) => {
+        const level = index + 1;
+        const current = level === rank.level;
+        const status = current ? 'Current rank' : level < rank.level ? 'Unlocked' : 'Locked';
+        return (
+          <View key={name} style={[styles.rankMilestone, current && { borderColor: color }]}>
+            <Text style={[styles.rankMilestoneNumber, { color }]}>{level}</Text>
+            <View style={styles.rankMilestoneLabel}>
+              <Text style={styles.rowTitle}>{name}</Text>
+              <Text style={styles.rowDetail}>{status}</Text>
+            </View>
+            <Text style={styles.rowDetail}>{xp.toLocaleString()} XP</Text>
+          </View>
+        );
+      })}
+    </ScrollView>
   );
 }
 
@@ -3469,6 +3510,11 @@ const styles = StyleSheet.create({
   drawerContent: { padding: 16, gap: 10 },
   drawerRank: { alignItems: 'center', gap: 8, padding: 14, marginBottom: 6, borderRadius: 20, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
   drawerFooter: { paddingHorizontal: 16, paddingBottom: 12, paddingTop: 8 },
+  rankPressed: { opacity: 0.75 },
+  rankLink: { color: '#c9b9f2', fontSize: 14, fontWeight: '700' },
+  rankMilestone: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: '#484052', backgroundColor: '#24202b' },
+  rankMilestoneNumber: { width: 30, textAlign: 'center', fontSize: 18, fontWeight: '800' },
+  rankMilestoneLabel: { flex: 1 },
   rankBadge: { width: 76, height: 84, alignItems: 'center', justifyContent: 'center' },
   rankLevel: { position: 'absolute', fontSize: 27, fontWeight: '900' },
   rankTitle: { color: '#fff', fontSize: 23, fontWeight: '800', textAlign: 'center' },
