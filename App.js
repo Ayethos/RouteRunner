@@ -487,7 +487,7 @@ function loopBacktracking({ lines, legs, steps }) {
   return { reverses, repeatRatio: distance ? repeated / distance : 1 };
 }
 
-async function findExploreLoop(here, minutes, preferSealed, unlocked) {
+async function findExploreLoop(here, minutes, unlocked) {
   const radius = minutes * 190;
   const evaluate = async (heading, scale, spread) => {
     const reach = radius * scale;
@@ -500,7 +500,7 @@ async function findExploreLoop(here, minutes, preferSealed, unlocked) {
     if (cells.size < 4) return null;
     const novel = [...cells].filter((cell) => !unlocked.has(cell)).length / cells.size;
     const minutesOff = Math.abs(route.seconds / 60 - minutes) / minutes;
-    const sealedPenalty = preferSealed ? Math.min(2, route.unsealed / 1000) : 0;
+    const sealedPenalty = Math.min(2, route.unsealed / 1000);
     const meters = routeOffsets(route.lines).at(-1).at(-1);
     return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio };
   };
@@ -515,11 +515,11 @@ async function findExploreLoop(here, minutes, preferSealed, unlocked) {
   return collect([20, 110, 200, 290], [0.48, 0.55, 0.48, 0.55], [125, 135, 125, 135]);
 }
 
-async function findExploreOverview(here, preferSealed, unlockedLines) {
+async function findExploreOverview(here, unlockedLines) {
   const unlocked = trailCells(unlockedLines);
   const options = [];
   for (const mode of LOOP_MODES) {
-    const candidates = await findExploreLoop(here, mode.minutes, preferSealed, unlocked);
+    const candidates = await findExploreLoop(here, mode.minutes, unlocked);
     const nearTarget = candidates.filter(({ minutesOff }) => minutesOff <= 0.3);
     const eligible = nearTarget.length ? nearTarget : candidates;
     const distinct = eligible.filter(({ cells }) => !options.some((option) => {
@@ -612,7 +612,6 @@ function JoyRyde({ openAccount, backupActions }) {
   const [explore, setExplore] = useState(false);
   const [exploreLoops, setExploreLoops] = useState([]);
   const [findingLoops, setFindingLoops] = useState(false);
-  const [preferSealed, setPreferSealed] = useState(true);
   const [selectedRide, setSelectedRide] = useState(null);
   const [follow, setFollow] = useState(true);
   const [permission, setPermission] = useState(null);
@@ -1555,7 +1554,7 @@ function JoyRyde({ openAccount, backupActions }) {
     setAddressPlanner(true);
   };
 
-  const generateLoops = async (sealed = preferSealed) => {
+  const generateLoops = async () => {
     if (savingRouteRef.current) return;
     const here = currentPoint.current;
     if (!here || !GEOAPIFY_TEST_KEY) {
@@ -1569,7 +1568,7 @@ function JoyRyde({ openAccount, backupActions }) {
     setDrawing(false);
     setDraft([]);
     try {
-      const options = await findExploreOverview(here, sealed, trailRef.current);
+      const options = await findExploreOverview(here, trailRef.current);
       setExploreLoops(options);
       if (options.length) showOnMap(options.flatMap(({ route }) => route.lines));
       else Alert.alert('No loops found', 'Try again from a different starting location.');
@@ -2017,6 +2016,7 @@ function JoyRyde({ openAccount, backupActions }) {
         )}
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
+            <FrostedBackdrop />
             <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
             <Text style={styles.rowDetail}>
               {junctionTilesEnabled
@@ -2047,10 +2047,6 @@ function JoyRyde({ openAccount, backupActions }) {
             </View>
             {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*New roads estimated from your unlocked map.</Text>}
             <View style={styles.exploreActions}>
-              <Pressable accessibilityRole="switch" accessibilityState={{ checked: preferSealed }} disabled={findingLoops}
-                onPress={() => { setPreferSealed(!preferSealed); if (exploreLoops.length) generateLoops(!preferSealed); }}>
-                <Text style={styles.retryText}>Prefer sealed {preferSealed ? '✓' : '○'}</Text>
-              </Pressable>
               <Pressable accessibilityRole="button" disabled={findingLoops} onPress={() => generateLoops()}>
                 <Text style={styles.retryText}>{exploreLoops.length ? 'Refresh loops' : 'Find loops'}</Text>
               </Pressable>
@@ -3135,7 +3131,7 @@ const styles = StyleSheet.create({
   discoveryTrack: { height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: '#514e5b' },
   discoveryFill: { height: '100%', backgroundColor: '#f4ff32' },
   discoveryAttribution: { color: '#b1afbc', fontSize: 10 },
-  explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, backgroundColor: '#1d1923f5', borderWidth: 1, borderColor: '#494050' },
+  explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, overflow: 'hidden', borderWidth: 1, borderColor: '#494050' },
   exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   exploreCards: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   exploreCard: { flex: 1, minWidth: 84, padding: 9, borderRadius: 14, borderWidth: 1, borderTopWidth: 3, borderColor: '#44394c', gap: 3, backgroundColor: '#26202e' },
