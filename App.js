@@ -1,4 +1,3 @@
-import { junctionPreviewBounds, loadJunctionPreview, previewJunctionTrails } from './junctionPreview';
 import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import AccountGate from './AccountGate';
@@ -583,10 +582,6 @@ function JoyRyde({ openAccount, backupActions }) {
   const [rides, setRides] = useState([]);
   const rideWrites = useRef(Promise.resolve());
   const [libraryView, setLibraryView] = useState(null);
-  const [junctionPreview, setJunctionPreview] = useState(null);
-  const [junctionLoading, setJunctionLoading] = useState(false);
-  const [junctionError, setJunctionError] = useState(false);
-  const junctionNetwork = useRef(null);
   const [simplifiedMap, setSimplifiedMap] = useState(null);
   const [mapTheme, setMapTheme] = useState(null);
   const [savingMapTheme, setSavingMapTheme] = useState(false);
@@ -1721,30 +1716,11 @@ function JoyRyde({ openAccount, backupActions }) {
     }
   };
 
-  const runJunctionPreview = async () => {
-    if (!currentPoint.current || junctionLoading) return;
-    const bounds = junctionPreviewBounds(currentPoint.current);
-    const areaKey = JSON.stringify(bounds);
-    setJunctionLoading(true);
-    setJunctionError(false);
-    setJunctionPreview(null);
-    try {
-      if (junctionNetwork.current?.areaKey !== areaKey) {
-        junctionNetwork.current = { areaKey, network: await loadJunctionPreview(bounds) };
-      }
-      setJunctionPreview(previewJunctionTrails(trailRef.current, junctionNetwork.current.network, bounds));
-    } catch {
-      setJunctionError(true);
-    } finally {
-      setJunctionLoading(false);
-    }
-  };
-
   const closeLibrary = () => {
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
     else if (recapRide) setRecapRide(null);
-    else if (libraryView === 'privacy' || libraryView === 'junction') setLibraryView('settings');
+    else if (libraryView === 'privacy') setLibraryView('settings');
     else if (libraryView !== 'menu') setLibraryView('menu');
     else setLibraryView(null);
   };
@@ -2224,7 +2200,7 @@ function JoyRyde({ openAccount, backupActions }) {
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : rideMenu ? rideTitle(rideMenu) : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'junction' ? 'Junction preview' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : rideMenu ? rideTitle(rideMenu) : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
@@ -2258,23 +2234,7 @@ function JoyRyde({ openAccount, backupActions }) {
                     : <Text style={styles.rowDetail}>Loading map style…</Text>
                 )}
                 <Pill label="Privacy" onPress={() => setLibraryView('privacy')} />
-                <Pill label="Junction preview" onPress={() => setLibraryView('junction')} />
               </>
-            ) : libraryView === 'junction' ? (
-              <View style={styles.libraryRow}>
-                <Text style={styles.rowTitle}>Around your current location</Text>
-                <Text style={styles.rowDetail}>See how your white trails match OpenStreetMap roads split at junctions. When you run the preview, OpenStreetMap’s Overpass service receives a rounded area around your location to download road data. Your saved trails stay on this device.</Text>
-                <Pill label={junctionLoading ? 'Checking trails…' : 'Check my trails'} disabled={junctionLoading || !trailLoaded || !hasLiveLocation} onPress={runJunctionPreview} />
-                {!hasLiveLocation && <Text style={styles.rowDetail}>Waiting for your current location. Allow location access to check nearby roads.</Text>}
-                {junctionError && <Text style={styles.rowDetail} accessibilityLiveRegion="polite">Could not load or check the road data. Try again.</Text>}
-                {junctionPreview && (
-                  <View accessibilityLiveRegion="polite">
-                    <Text style={styles.rowDetail}>{junctionPreview.hasTrails
-                      ? `${junctionPreview.complete} sections at least 90% covered · ${junctionPreview.partial} partly covered · ${Math.round(junctionPreview.unmatchedMeters)} m unmatched`
-                      : 'No saved trail segments inside the preview area yet.'}</Text>
-                  </View>
-                )}
-              </View>
             ) : libraryView === 'privacy' ? (
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
