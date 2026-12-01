@@ -3,7 +3,7 @@ import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AccessibilityInfo, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
@@ -1973,30 +1973,9 @@ function JoyRyde({ openAccount, backupActions }) {
         )}
 
         {exploration && !navigation && (
-          <View style={styles.explorePanel}>
-            <Text accessibilityRole="header" style={styles.exploreTitle}>{selectedRegion?.name ?? 'Discovery'}</Text>
-            {selectedRegion && (
-              <>
-                <Text style={[styles.exploreTitle, { color: '#f4ff32', fontSize: 28 }]}>{selectedRegion.percent}% explored</Text>
-                <Text style={styles.rowDetail}>{selectedRegion.unlocked} of {selectedRegion.roads.length} junction sections</Text>
-              </>
-            )}
-            {!selectedRegion && regionProgress.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.exploreActions}>
-                {regionProgress.map((region) => (
-                  <Pill key={region.id} label={`${region.name} · ${region.percent}%`} onPress={() => selectRegion(region)} />
-                ))}
-              </ScrollView>
-            )}
-            {regionStatus === null && <Text style={styles.rowDetail}>Boundaries: Australian Bureau of Statistics (2021). Roads: OpenStreetMap.</Text>}
-            {regionStatus === 'loading' && <Text style={styles.rowDetail}>Loading regions…</Text>}
-            {regionStatus === 'error' && <Text style={styles.rowDetail}>Regions couldn’t load. Try again shortly.</Text>}
-            <View style={styles.exploreActions}>
-              {selectedRegion && <Pill label="All regions" onPress={() => setExploration('overview')} />}
-              {regionStatus === 'error' && <Pill label="Retry" onPress={openExploration} />}
-              <Pill label="Close" onPress={() => { setExploration(null); setFollow(true); }} />
-            </View>
-          </View>
+          <DiscoveryPanel regions={regionProgress} region={selectedRegion} status={regionStatus}
+            onSelect={selectRegion} onOverview={() => setExploration('overview')} onRetry={openExploration}
+            onClose={() => { setExploration(null); setFollow(true); }} />
         )}
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
@@ -2468,6 +2447,90 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     if (results.length || chain) return results.slice(0, 8);
   }
   return fetchPlaces();
+}
+
+function DiscoveryPanel({ regions, region, status, onSelect, onOverview, onRetry, onClose }) {
+  const { height } = useWindowDimensions();
+  const [query, setQuery] = useState('');
+  const [showList, setShowList] = useState(true);
+  const results = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return regions.filter(({ name }) => name.toLowerCase().includes(term))
+      .sort((first, second) => second.unlocked - first.unlocked || first.name.localeCompare(second.name));
+  }, [regions, query]);
+
+  return (
+    <View style={styles.discoveryPanel}>
+      <View style={styles.discoveryHeader}>
+        <View style={styles.discoveryHeading}>
+          <Text accessibilityRole="header" style={styles.discoveryTitle}>{region?.name ?? 'Discovery'}</Text>
+          {!region && regions.length > 0 && <Text style={styles.rowDetail}>{regions.length} regions across Australia</Text>}
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close Discovery" style={styles.discoveryClose} onPress={onClose}>
+          <Text style={styles.discoveryCloseText}>×</Text>
+        </Pressable>
+      </View>
+      {region ? (
+        <>
+          <View style={styles.discoveryProgressHeader}>
+            <Text style={styles.discoveryPercent}>{region.percent}%</Text>
+            <Text style={styles.rowDetail}>{region.unlocked.toLocaleString()} of {region.roads.length.toLocaleString()} sections unlocked</Text>
+          </View>
+          <DiscoveryProgress percent={region.percent} />
+          <Pressable accessibilityRole="button" style={styles.discoveryLink} onPress={() => { setShowList(true); onOverview(); }}>
+            <Text style={styles.discoveryLinkText}>‹ All regions</Text>
+          </Pressable>
+        </>
+      ) : status === 'loading' ? (
+        <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>Loading regions…</Text>
+      ) : status === 'error' ? (
+        <>
+          <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>Regions couldn’t load.</Text>
+          <Pressable accessibilityRole="button" style={styles.discoveryLink} onPress={onRetry}>
+            <Text style={styles.discoveryLinkText}>Try again</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: showList }}
+            style={styles.discoveryLink} onPress={() => setShowList((visible) => !visible)}>
+            <Text style={styles.discoveryLinkText}>{showList ? 'Hide region list' : 'Browse all regions'}</Text>
+          </Pressable>
+          {showList && (
+            <>
+              <TextInput accessibilityLabel="Search regions" placeholder="Search regions" placeholderTextColor="#b1afbc"
+                value={query} onChangeText={setQuery} autoCorrect={false} clearButtonMode="while-editing" style={styles.discoverySearch} />
+              <ScrollView style={{ maxHeight: Math.min(250, height * 0.28) }}
+                contentContainerStyle={styles.discoveryList} showsVerticalScrollIndicator
+                keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+                {results.length ? results.map((item) => (
+                  <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.percent}% explored`}
+                    accessibilityHint="Zooms to this region on the map" onPress={() => { Keyboard.dismiss(); onSelect(item); }}
+                    style={({ pressed }) => [styles.discoveryRegion, pressed && styles.discoveryPressed]}>
+                    <View style={styles.discoveryHeading}>
+                      <Text style={styles.discoveryRegionName}>{item.name}</Text>
+                      <DiscoveryProgress percent={item.percent} />
+                    </View>
+                    <Text style={styles.discoveryRegionPercent}>{item.percent}%</Text>
+                    <Text accessible={false} style={styles.discoveryChevron}>›</Text>
+                  </Pressable>
+                )) : <Text style={styles.rowDetail}>No regions match your search.</Text>}
+              </ScrollView>
+            </>
+          )}
+        </>
+      )}
+      {status === null && <Text style={styles.discoveryAttribution}>Boundaries: Australian Bureau of Statistics (2021). Roads: OpenStreetMap.</Text>}
+    </View>
+  );
+}
+
+function DiscoveryProgress({ percent }) {
+  return (
+    <View style={styles.discoveryTrack}>
+      <View style={[styles.discoveryFill, { width: `${percent}%` }]} />
+    </View>
+  );
 }
 
 function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
@@ -2979,6 +3042,26 @@ function Stat({ label, value }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
+  discoveryPanel: { marginHorizontal: 12, marginTop: 8, padding: 14, gap: 9, borderRadius: 22, backgroundColor: '#191922', borderWidth: 1, borderColor: '#484650' },
+  discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  discoveryHeading: { flex: 1, minWidth: 0, gap: 5 },
+  discoveryTitle: { color: '#fff', fontSize: 23, fontWeight: '800', flexShrink: 1 },
+  discoveryClose: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2c2b36' },
+  discoveryCloseText: { color: '#fff', fontSize: 24 },
+  discoveryLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, paddingHorizontal: 6 },
+  discoveryLinkText: { color: '#f4ff32', fontWeight: '700', fontSize: 14 },
+  discoverySearch: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: '#4a4855', color: '#fff', backgroundColor: '#25242e', paddingHorizontal: 12, fontSize: 16 },
+  discoveryList: { gap: 6, paddingRight: 4, paddingBottom: 2 },
+  discoveryRegion: { minHeight: 52, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 8, borderRadius: 12, backgroundColor: '#282731' },
+  discoveryPressed: { backgroundColor: '#3b3946' },
+  discoveryRegionName: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  discoveryRegionPercent: { color: '#f4ff32', fontSize: 15, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  discoveryChevron: { color: '#d5d2dd', fontSize: 22 },
+  discoveryProgressHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  discoveryPercent: { color: '#f4ff32', fontSize: 34, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  discoveryTrack: { height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: '#514e5b' },
+  discoveryFill: { height: '100%', backgroundColor: '#f4ff32' },
+  discoveryAttribution: { color: '#b1afbc', fontSize: 10 },
   explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, backgroundColor: '#1d1923f5', borderWidth: 1, borderColor: '#494050' },
   exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   exploreCards: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
