@@ -416,9 +416,9 @@ async function planDirectionsRoute(here, remaining, throughStops, preferences) {
 }
 
 const LOOP_MODES = [
-  { minutes: 30, color: '#54FF91' },
-  { minutes: 60, color: '#4BD9FF' },
-  { minutes: 90, color: '#FF526B' },
+  { label: 'Short', minutes: 30, color: '#54FF91' },
+  { label: 'Medium', minutes: 60, color: '#4BD9FF' },
+  { label: 'Long', minutes: 90, color: '#FF526B' },
 ];
 
 const MAIN_ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary']);
@@ -1489,9 +1489,9 @@ function RouteRunner({ openAccount, backupActions }) {
     }
   };
 
-  const previewLoop = ({ minutes, color, route, waypoints }) => {
+  const previewLoop = ({ label, color, route, waypoints }) => {
     setRoutePreview({
-      name: `Explore loop · ${minutes} min target`,
+      name: `${label} loop`,
       lines: route.lines,
       seconds: route.seconds,
       waypoints: route.lines.length === waypoints.length - 1
@@ -1872,30 +1872,35 @@ function RouteRunner({ openAccount, backupActions }) {
 
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
-            <Text style={styles.rowTitle}>Explore loops</Text>
+            <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
             <Text style={styles.rowDetail}>
               {junctionTilesEnabled
                 ? `${junctionCount} junction sections unlocked`
                 : `${knownRoads.current.size - junctionCount} road sections unlocked`}
             </Text>
             <View style={styles.exploreCards}>
-              {LOOP_MODES.map(({ minutes, color }) => {
+              {LOOP_MODES.map(({ label, minutes, color }) => {
                 const option = exploreLoops.find((loop) => loop.minutes === minutes);
                 return (
                   <Pressable key={minutes} accessibilityRole="button"
-                    accessibilityLabel={`${minutes} minute target${option ? `, ${Math.round(option.route.seconds / 60)} minutes estimated` : ''}`}
+                    accessibilityLabel={option && !findingLoops
+                      ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${formatDistance(option.meters)}, ${Math.round(option.novel * 100)} percent new roads estimated`
+                      : `${label} loop, ${findingLoops ? 'finding route' : 'unavailable'}`}
                     disabled={!option || findingLoops} onPress={() => previewLoop(option)}
-                    style={[styles.exploreCard, { borderColor: color }]}>
-                    <Text style={[styles.exploreDuration, { color }]}>{minutes} min</Text>
-                    <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : option ? `~${Math.round(option.route.seconds / 60)} min` : 'Unavailable'}</Text>
-                    {option && !findingLoops && (
-                      <Text style={styles.exploreMetric}>{formatDistance(option.meters)} · {Math.round(option.novel * 100)}% new*</Text>
-                    )}
+                    style={({ pressed }) => [styles.exploreCard, { borderTopColor: color }, pressed && styles.exploreCardPressed]}>
+                    <Text style={[styles.exploreSize, { color }]}>{label}</Text>
+                    {option && !findingLoops ? (
+                      <>
+                        <Text style={styles.exploreTime}>~{Math.round(option.route.seconds / 60)} min</Text>
+                        <Text style={styles.exploreMetric}>{formatDistance(option.meters)}</Text>
+                        <Text style={styles.exploreMetric}>{Math.round(option.novel * 100)}% new*</Text>
+                      </>
+                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : 'Unavailable'}</Text>}
                   </Pressable>
                 );
               })}
             </View>
-            {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*Estimated from your unlocked map.</Text>}
+            {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*New roads estimated from your unlocked map.</Text>}
             <View style={styles.exploreActions}>
               <Pressable accessibilityRole="switch" accessibilityState={{ checked: preferSealed }} disabled={findingLoops}
                 onPress={() => { setPreferSealed(!preferSealed); if (exploreLoops.length) generateLoops(!preferSealed); }}>
@@ -1982,7 +1987,7 @@ function RouteRunner({ openAccount, backupActions }) {
             {routePreview.id && !routePreview.loop && (
               <Text style={styles.loopEstimate} numberOfLines={2}>{routePreview.name}</Text>
             )}
-            {routePreview.loop && <Text style={styles.loopEstimate}>{Math.round(routePreview.seconds / 60)} min estimated loop</Text>}
+            {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min</Text>}
             {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
               <View style={styles.directionOptions}>
                 <Pill label="Direct" primary={directionsMode === 'direct'} disabled={savingRoute} onPress={() => setDirectionsMode('direct')} />
@@ -2807,10 +2812,13 @@ function Stat({ label, value }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
-  explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 16, padding: 12, gap: 8, backgroundColor: PANEL },
-  exploreCards: { flexDirection: 'row', gap: 6 },
-  exploreCard: { flex: 1, minWidth: 0, padding: 8, borderRadius: 10, borderWidth: 1, gap: 3, backgroundColor: '#19191d' },
-  exploreDuration: { fontSize: 16, fontWeight: '800' },
+  explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, backgroundColor: '#1d1923f5', borderWidth: 1, borderColor: '#494050' },
+  exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
+  exploreCards: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  exploreCard: { flex: 1, minWidth: 84, padding: 9, borderRadius: 14, borderWidth: 1, borderTopWidth: 3, borderColor: '#44394c', gap: 3, backgroundColor: '#26202e' },
+  exploreCardPressed: { backgroundColor: '#3a3045' },
+  exploreSize: { fontSize: 14, fontWeight: '800' },
+  exploreTime: { color: '#fff', fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
   exploreMetric: { color: '#d2d2d8', fontSize: 12 },
   exploreActions: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
