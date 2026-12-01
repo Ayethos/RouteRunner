@@ -1977,7 +1977,7 @@ function JoyRyde({ openAccount, backupActions }) {
 
         {exploration && !navigation && (
           <View style={styles.explorePanel}>
-            <Text accessibilityRole="header" style={styles.exploreTitle}>{selectedRegion?.name ?? 'Exploration'}</Text>
+            <Text accessibilityRole="header" style={styles.exploreTitle}>{selectedRegion?.name ?? 'Discovery'}</Text>
             {selectedRegion && (
               <>
                 <Text style={[styles.exploreTitle, { color: PINK, fontSize: 28 }]}>{selectedRegion.percent}% explored</Text>
@@ -2281,7 +2281,7 @@ function JoyRyde({ openAccount, backupActions }) {
                 <Text style={styles.libraryTitle}>JOYRYDE</Text>
               </View>
               <View style={styles.libraryList}>
-                {[...(junctionTilesEnabled ? [['exploration', 'Exploration']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
+                {[...(junctionTilesEnabled ? [['exploration', 'Discovery']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
                       if (page === 'exploration') {
