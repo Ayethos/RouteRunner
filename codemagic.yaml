@@ -39,20 +39,6 @@ workflows:
     artifacts:
       - build/Build/Products/Release-iphonesimulator/app-simulator.zip
 
-  make-signing-key:
-    name: One-off signing key
-    instance_type: mac_mini_m2
-    max_build_duration: 10
-    scripts:
-      - name: Generate key
-        script: |
-          ssh-keygen -t rsa -b 2048 -m PEM -f key -q -N ""
-          echo "COPY THE SINGLE LONG LINE BETWEEN THE DASHED LINES"
-          echo "----------"
-          base64 < key | tr -d '\n'
-          echo ""
-          echo "----------"
-
   ios-testflight:
     name: JOYRYDE iOS TestFlight (real iPhone)
     instance_type: mac_mini_m2
@@ -140,3 +126,35 @@ workflows:
         script: npm install
       - name: Bundle JS
         script: npx expo export:embed --platform ios --dev false --entry-file node_modules/expo/AppEntry.js --bundle-output /tmp/test.jsbundle --assets-dest /tmp/assets
+
+  android-preview:
+    name: JOYRYDE Android test APK
+    instance_type: linux
+    max_build_duration: 45
+    environment:
+      groups:
+        - android_preview
+      vars:
+        EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
+      node: 20
+      java: 17
+    scripts:
+      - name: Check navigation configuration
+        script: |
+          node -e 'if (!process.env.EXPO_PUBLIC_GEOAPIFY_TEST_KEY?.trim()) { console.error("The android_preview group needs EXPO_PUBLIC_GEOAPIFY_TEST_KEY for Android routing."); process.exit(1); }'
+      - name: Install JS dependencies
+        script: npm install
+      - name: Generate Android project
+        script: npx expo prebuild --platform android --clean --no-install
+      - name: Build and verify standalone APK
+        script: |
+          set -eu
+          cd android
+          ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          apksigner=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify "$apk"
+          mv "$apk" app/build/outputs/apk/release/JOYRYDE-test.apk
+    artifacts:
+      - android/app/build/outputs/apk/release/JOYRYDE-test.apk
