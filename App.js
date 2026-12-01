@@ -502,17 +502,35 @@ async function findExploreLoop(here, minutes, unlocked) {
     const minutesOff = Math.abs(route.seconds / 60 - minutes) / minutes;
     const sealedPenalty = Math.min(2, route.unsealed / 1000);
     const meters = routeOffsets(route.lines).at(-1).at(-1);
-    return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio };
+    return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio, scale };
   };
   const collect = async (headings, scales, spreads) => {
     const attempts = await Promise.allSettled(headings.map((heading, index) => evaluate(heading, scales[index], spreads[index])));
     return attempts.flatMap((attempt) => attempt.status === 'fulfilled' && attempt.value ? [attempt.value] : []);
   };
+  const minMinutes = minutes === 90 ? 79 : minutes * 0.7;
+  const maxMinutes = minutes * 1.3;
+  const withinRange = (candidates) => candidates.filter(({ route }) => {
+    const duration = route.seconds / 60;
+    return duration >= minMinutes && duration <= maxMinutes;
+  });
+  const adjustedScales = (candidates, defaults) => {
+    if (!candidates.length) return defaults;
+    const estimates = candidates.map(({ route, scale }) => scale * minutes * 60 / route.seconds).sort((a, b) => a - b);
+    const typical = estimates[Math.floor(estimates.length / 2)];
+    const scale = Math.min(1.6, Math.max(0.25, typical));
+    return [scale * 0.85, scale, scale * 0.85, scale];
+  };
+
   const first = await collect([0, 90, 180, 270], [0.85, 1.25, 0.85, 1.25], [65, 65, 65, 65]);
-  if (first.length) return first;
-  const alternatives = await collect([45, 135, 225, 315], [0.68, 0.95, 0.68, 0.95], [80, 100, 80, 100]);
-  if (alternatives.length || minutes !== 90) return alternatives;
-  return collect([20, 110, 200, 290], [0.48, 0.55, 0.48, 0.55], [125, 135, 125, 135]);
+  const firstInRange = withinRange(first);
+  if (firstInRange.length) return firstInRange;
+  const alternatives = await collect([45, 135, 225, 315],
+    adjustedScales(first, [0.68, 0.95, 0.68, 0.95]), [80, 100, 80, 100]);
+  const alternativesInRange = withinRange(alternatives);
+  if (alternativesInRange.length) return alternativesInRange;
+  return withinRange(await collect([20, 110, 200, 290],
+    adjustedScales(alternatives.length ? alternatives : first, [0.48, 0.55, 0.48, 0.55]), [125, 135, 125, 135]));
 }
 
 async function findExploreOverview(here, unlockedLines) {
@@ -520,13 +538,11 @@ async function findExploreOverview(here, unlockedLines) {
   const options = [];
   for (const mode of LOOP_MODES) {
     const candidates = await findExploreLoop(here, mode.minutes, unlocked);
-    const nearTarget = candidates.filter(({ minutesOff }) => minutesOff <= 0.3);
-    const eligible = nearTarget.length ? nearTarget : candidates;
-    const distinct = eligible.filter(({ cells }) => !options.some((option) => {
+    const distinct = candidates.filter(({ cells }) => !options.some((option) => {
       const overlap = [...cells].filter((cell) => option.cells.has(cell)).length;
       return overlap / Math.max(cells.size, option.cells.size) > 0.9;
     }));
-    const pool = distinct.length ? distinct : eligible;
+    const pool = distinct.length ? distinct : candidates;
     const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
       novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
     const best = pool.sort((a, b) => score(b) - score(a))[0];
