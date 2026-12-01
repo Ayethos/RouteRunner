@@ -87,14 +87,14 @@ const ROAD_RANKS = [
   { name: 'L-Plate Legend', xp: 100, color: '#70d4ff' },
   { name: 'Servo Regular', xp: 300, color: '#82ecb3' },
   { name: 'Sunday Menace', xp: 650, color: '#ff85cb' },
-  { name: 'Roundabout Royalty', xp: 1150, color: '#c8a2ff' },
-  { name: 'Detour Gremlin', xp: 1850, color: '#76dce4' },
-  { name: 'Backroad Bandit', xp: 2800, color: '#a2ed8d' },
-  { name: 'Twisties Goblin', xp: 4100, color: '#ffb283' },
+  { name: 'Curb Goblin', xp: 1150, color: '#c8a2ff' },
+  { name: 'Detour Dealer', xp: 1850, color: '#76dce4' },
+  { name: 'Dead End Magnet', xp: 2800, color: '#a2ed8d' },
+  { name: 'Backroad Bandit', xp: 4100, color: '#ffb283' },
   { name: 'Hinterland Hooligan', xp: 5800, color: '#84b2ff' },
   { name: 'Canyon Creature', xp: 8000, color: '#ff85cb' },
-  { name: 'Road Lorekeeper', xp: 11000, color: '#f3c092' },
-  { name: 'The Human UBD', xp: 15000, color: '#ffd47e' },
+  { name: 'Oracle', xp: 11000, color: '#f3c092' },
+  { name: 'Freeroamer', xp: 15000, color: '#ffd47e' },
 ];
 
 function rideRank(roads) {
