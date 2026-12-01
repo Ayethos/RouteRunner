@@ -2133,6 +2133,7 @@ function JoyRyde({ openAccount, backupActions }) {
         {!rideEndPrompt && !drawing && !routePreview && !navigation && (
           <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
             style={styles.mapSearch} onPress={openPlanner}>
+            <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Text style={styles.mapSearchText}>⌕   Where to?</Text>
           </Pressable>
         )}
@@ -2208,7 +2209,7 @@ function JoyRyde({ openAccount, backupActions }) {
         <KeyboardAvoidingView style={styles.plannerOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View pointerEvents="none" style={styles.plannerScrim} />
           <View style={styles.plannerSheet} accessibilityViewIsModal>
-            <PlannerBackdrop />
+            <FrostedBackdrop />
             <SafeAreaView style={styles.plannerSafeArea}>
               <View style={styles.plannerHeader}>
                 <Text accessibilityRole="header" style={styles.plannerTitle}>{editingShortcut ? `Set ${editingShortcut}` : 'Plan a route'}</Text>
@@ -2469,7 +2470,7 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
   return fetchPlaces();
 }
 
-function PlannerBackdrop() {
+function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
   const [reduceTransparency, setReduceTransparency] = useState(true);
 
   useEffect(() => {
@@ -2490,7 +2491,7 @@ function PlannerBackdrop() {
       {Platform.OS === 'ios' && !reduceTransparency && (
         <BlurView tint="dark" intensity={45} style={StyleSheet.absoluteFill} />
       )}
-      <View style={[StyleSheet.absoluteFill, reduceTransparency ? styles.plannerSolid : styles.plannerTint]} />
+      <View style={[StyleSheet.absoluteFill, reduceTransparency ? styles.plannerSolid : tintStyle]} />
     </View>
   );
 }
@@ -3004,7 +3005,8 @@ const styles = StyleSheet.create({
   plannerScroll: { flexGrow: 0, flexShrink: 1 },
   plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
   plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
-  mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 20, backgroundColor: '#201b27f2', borderWidth: 1, borderColor: '#53495b' },
+  mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 20, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)' },
+  searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
   peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
   peakBadgeIcon: { color: '#ffd36d', fontSize: 15 },
