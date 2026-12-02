@@ -3265,6 +3265,12 @@ function RideShare({ ride, onPhoto }) {
   const working = useRef(false);
   const paths = React.useMemo(() => rideArtwork(ride), [ride]);
   const size = Math.min(width - 32, 360);
+  const metrics = [
+    ['Distance', Number.isFinite(ride.meters) ? formatDistance(ride.meters) : '–'],
+    ['Time', Number.isFinite(ride.seconds) ? fmtTime(ride.seconds) : '–'],
+    ['Avg speed', Number.isFinite(ride.meters) && ride.seconds > 0 ? formatSpeed(averageSpeed(ride)) : '–'],
+    ['Top speed', Number.isFinite(ride.top) ? formatSpeed(ride.top) : '–'],
+  ];
 
   const takePhoto = async () => {
     if (working.current) return;
@@ -3329,10 +3335,22 @@ function RideShare({ ride, onPhoto }) {
                 Alert.alert('Photo could not load', 'Take another photo or share the transparent image.');
               }} />
           )}
-          <RideLine paths={paths} withPhoto={Boolean(photo)} />
+          <View style={styles.shareHeading}>
+            <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}
+              style={[styles.shareInk, styles.shareTitle]}>{rideTitle(ride)}</Text>
+            <View style={styles.shareAccent} />
+          </View>
+          <View style={styles.shareRoute}>
+            <RideLine paths={paths} withPhoto={Boolean(photo)} height="100%" />
+          </View>
           <View style={styles.shareStats}>
-            <Text style={styles.shareMetric}>{formatDistance(ride.meters)}  ·  {fmtTime(ride.seconds)}</Text>
-            <Text style={styles.shareSpeed}>Avg {formatSpeed(averageSpeed(ride))}  ·  Top {formatSpeed(ride.top)}</Text>
+            {metrics.map(([label, value]) => (
+              <View key={label} style={styles.shareStat}>
+                <Text numberOfLines={1} adjustsFontSizeToFit
+                  style={[styles.shareInk, styles.shareMetric]}>{value}</Text>
+                <Text style={[styles.shareInk, styles.shareLabel]}>{label}</Text>
+              </View>
+            ))}
           </View>
         </View>
       </View>
@@ -3566,10 +3584,16 @@ const styles = StyleSheet.create({
   historyCardContent: { flex: 1, gap: 4 },
   historyMetrics: { color: '#fff', fontWeight: '700', fontSize: 15 },
   sharePreview: { alignSelf: 'center', backgroundColor: '#484850', borderRadius: 16, overflow: 'hidden' },
-  shareCanvas: { overflow: 'hidden', backgroundColor: 'transparent', justifyContent: 'space-between' },
-  shareStats: { alignItems: 'center', gap: 4, paddingBottom: 14 },
-  shareMetric: { color: '#fff', fontSize: 25, fontWeight: '800', backgroundColor: '#141416', paddingHorizontal: 8 },
-  shareSpeed: { color: '#fff', fontSize: 14, fontWeight: '700', backgroundColor: '#141416', paddingHorizontal: 8 },
+  shareCanvas: { overflow: 'hidden', backgroundColor: 'transparent' },
+  shareHeading: { alignItems: 'center', paddingTop: 16, paddingHorizontal: 18, gap: 6 },
+  shareInk: { color: '#fff', textShadowColor: '#17121d', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 },
+  shareTitle: { fontSize: 25, fontWeight: '900', textAlign: 'center' },
+  shareAccent: { width: 32, height: 3, borderRadius: 2, backgroundColor: PINK },
+  shareRoute: { flex: 1, minHeight: 0, paddingHorizontal: 14, paddingVertical: 6 },
+  shareStats: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 8, paddingHorizontal: 18, paddingBottom: 15 },
+  shareStat: { width: '50%', paddingLeft: 9, borderLeftWidth: 2, borderLeftColor: PINK },
+  shareMetric: { fontSize: 22, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  shareLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
   quickPlaces: { flexDirection: 'row', gap: 8 },
   quickPlace: { flex: 1, minWidth: 0 },
   menuIcon: { color: '#fff', fontSize: 23, lineHeight: 29 },
