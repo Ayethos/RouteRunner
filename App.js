@@ -27,6 +27,7 @@ const MAP_STYLES = {
 };
 const MAP_THEME_KEY = 'map-theme:v1';
 const SIMPLIFIED_MAP_KEY = 'simplified-map:v1';
+const SHOW_DISCOVERED_ROADS_KEY = 'show-discovered-roads:v1';
 
 function styleBasemap(style, dark) {
   if (style?.version !== 8 || !style.sources || !Array.isArray(style.layers)) throw new Error('Invalid map style');
@@ -701,6 +702,8 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   const rideWrites = useRef(Promise.resolve());
   const [libraryView, setLibraryView] = useState(null);
   const [simplifiedMap, setSimplifiedMap] = useState(null);
+  const [showDiscoveredRoads, setShowDiscoveredRoads] = useState(null);
+  const savingRoadVisibility = useRef(false);
   const [mapTheme, setMapTheme] = useState(null);
   const [savingMapTheme, setSavingMapTheme] = useState(false);
   const [mapStyles, setMapStyles] = useState(null);
@@ -1867,6 +1870,14 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
 
   useEffect(() => {
     let active = true;
+    AsyncStorage.getItem(SHOW_DISCOVERED_ROADS_KEY).then((value) => {
+      if (active) setShowDiscoveredRoads(value !== 'off');
+    }).catch(() => { if (active) setShowDiscoveredRoads(true); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     AsyncStorage.getItem(MAP_THEME_KEY).then((value) => {
       if (active) setMapTheme(value === 'dark' ? 'dark' : 'light');
     }).catch(() => { if (active) setMapTheme('light'); });
@@ -1919,6 +1930,21 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     } catch {
       setSimplifiedMap(!next);
       Alert.alert('Could not save map preference', 'Try again.');
+    }
+  };
+
+  const toggleDiscoveredRoads = async () => {
+    if (showDiscoveredRoads === null || savingRoadVisibility.current) return;
+    const next = !showDiscoveredRoads;
+    savingRoadVisibility.current = true;
+    setShowDiscoveredRoads(next);
+    try {
+      await AsyncStorage.setItem(SHOW_DISCOVERED_ROADS_KEY, next ? 'on' : 'off');
+    } catch {
+      setShowDiscoveredRoads(!next);
+      Alert.alert('Could not save map preference', 'Try again.');
+    } finally {
+      savingRoadVisibility.current = false;
     }
   };
 
@@ -2010,7 +2036,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
             <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#a0c6e4', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
           </MapLibreGL.ShapeSource>
         )}
-        <MapLibreGL.ShapeSource id="trail" shape={fc(trail)}>
+        <MapLibreGL.ShapeSource id="trail" shape={fc(showDiscoveredRoads === false ? [] : trail)}>
           <MapLibreGL.LineLayer id="trail-outline"
             style={{
               lineColor: '#ffffff', lineOpacity: 0.95,
@@ -2462,6 +2488,12 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                   disabled={simplifiedMap === null} style={styles.libraryRow} onPress={toggleSimplifiedMap}>
                   <Text style={styles.rowTitle}>Simplified map · {simplifiedMap ? 'On' : 'Off'}</Text>
                   <Text style={styles.rowDetail}>Keep streets and road names. Hide car park lanes, paths and building outlines.</Text>
+                </Pressable>
+                <Pressable accessibilityRole="switch" accessibilityLabel="Show discovered roads"
+                  accessibilityState={{ checked: showDiscoveredRoads !== false, disabled: showDiscoveredRoads === null }}
+                  disabled={showDiscoveredRoads === null} style={styles.libraryRow} onPress={toggleDiscoveredRoads}>
+                  <Text style={styles.rowTitle}>Show discovered roads · {showDiscoveredRoads === false ? 'Off' : 'On'}</Text>
+                  <Text style={styles.rowDetail}>New roads still unlock when the overlay is hidden.</Text>
                 </Pressable>
                 {!themedStyle && (
                   simplifiedStyleFailed
