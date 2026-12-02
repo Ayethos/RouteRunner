@@ -2408,7 +2408,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                   <RankProgress rank={rank} />
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
-                {[...(junctionTilesEnabled ? [['exploration', 'Discovery']] : []), ['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
+                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
                       if (page === 'exploration') {
