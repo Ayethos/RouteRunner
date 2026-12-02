@@ -1088,6 +1088,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
               unlockLines: alreadyApplied ? ride.unlockLines : [...(ride.unlockLines ?? []), ...[...fresh.values()].flat()],
               appliedMatchBatches: alreadyApplied ? applied : [...applied, batch.id],
               rejectedDiscoveryBatch: Boolean(ride.rejectedDiscoveryBatch || rejected),
+              discoveryPending: pending.some(({ samples }) => samples[0].rideId === rideId),
               unlocksIncomplete: Boolean(ride.rejectedDiscoveryBatch || rejected || pending.some(({ samples }) => samples[0].rideId === rideId)),
             };
           }));
@@ -1419,6 +1420,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
             unlockLines: [...rideUnlocks.current.values()].flat(),
             appliedMatchBatches: [...appliedRideBatches.current],
             rejectedDiscoveryBatch: rideMatchingFailed.current,
+            discoveryPending: offlineBatches.current.some(({ samples }) => samples[0].rideId === summary.startedAt),
             unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === summary.startedAt),
           };
           setPendingRideSave(summary);
@@ -1434,7 +1436,10 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
         ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`)),
       ])).catch(() => {});
       setPendingRideSave(null);
-      Alert.alert('Ride saved', `Time ${fmtTime(summary.seconds)}\nDistance ${formatDistance(summary.meters)}\nAverage speed ${formatSpeed(averageSpeed(summary))}\nTop speed ${formatSpeed(summary.top)}${summary.unlockCount === null ? "" : `\nNew road sections: ${summary.unlockCount}${summary.unlocksIncomplete ? " (partial)" : ""}`}`);
+      setShareRide(null);
+      setRideMenu(null);
+      setRecapRide(summary);
+      setLibraryView('rides');
     } catch {
       Alert.alert('Ride could not be saved', 'Your recap is still available. Tap Retry save to try again.');
     } finally {
@@ -1480,6 +1485,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       unlockLines: [...rideUnlocks.current.values()].flat(),
       appliedMatchBatches: [...appliedRideBatches.current],
       rejectedDiscoveryBatch: rideMatchingFailed.current,
+      discoveryPending: offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
       unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
     };
     await saveFinishedRide(summary);
@@ -1693,7 +1699,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     }
   };
 
-  const previewLoop = ({ label, color, route, waypoints }) => {
+  const previewLoop = ({ label, color, route, waypoints, meters }) => {
     setRoutePreview({
       name: `${label} loop`,
       lines: route.lines,
@@ -1701,6 +1707,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       waypoints: route.lines.length === waypoints.length - 1
         ? [waypoints[0], ...route.lines.map((line) => line.at(-1))] : waypoints,
       loop: true,
+      meters,
       color,
       plannedRoute: route,
     });
@@ -2162,18 +2169,17 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                 return (
                   <Pressable key={minutes} accessibilityRole="button"
                     accessibilityLabel={option && !findingLoops
-                      ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${formatDistance(option.meters)}, ${Math.round(option.novel * 100)} percent new roads estimated`
-                      : `${label} loop, ${findingLoops ? 'finding route' : 'unavailable'}`}
+                      ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${Math.round(option.novel * 100)} percent new roads estimated`
+                      : `${label} loop, ${findingLoops ? 'finding route' : 'none found nearby'}`}
                     disabled={!option || findingLoops} onPress={() => previewLoop(option)}
                     style={({ pressed }) => [styles.exploreCard, { borderTopColor: color }, pressed && styles.exploreCardPressed]}>
                     <Text style={[styles.exploreSize, { color }]}>{label}</Text>
                     {option && !findingLoops ? (
                       <>
                         <Text style={styles.exploreTime}>~{Math.round(option.route.seconds / 60)} min</Text>
-                        <Text style={styles.exploreMetric}>{formatDistance(option.meters)}</Text>
                         <Text style={styles.exploreMetric}>{Math.round(option.novel * 100)}% new*</Text>
                       </>
-                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : 'Unavailable'}</Text>}
+                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : `No ${label.toLowerCase()} loop found nearby`}</Text>}
                   </Pressable>
                 );
               })}
@@ -2262,7 +2268,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
             {routePreview.id && !routePreview.loop && (
               <Text style={styles.loopEstimate} numberOfLines={2}>{routePreview.name}</Text>
             )}
-            {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min</Text>}
+            {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
             {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
               <RouteSegments label="Route mode" selected={directionsMode} disabled={savingRoute}
                 options={[['direct', 'Direct'], ['explore', 'Explore']]}
@@ -2474,7 +2480,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
           ) : accountId && libraryView === 'profile' ? (
             <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
           ) : recapRide ? (
-            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} />
+            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : (
           <ScrollView contentContainerStyle={styles.libraryList}>
             {libraryView === 'settings' ? (
@@ -3131,7 +3137,7 @@ function RiderProfile({ profile, rank, roads, onSave }) {
   );
 }
 
-function RideRecap({ ride, onReplay, onShare, onRename, mapStyle }) {
+function RideRecap({ ride, onReplay, onShare, onRename, mapStyle, rank, junctionTilesEnabled }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -3170,6 +3176,18 @@ function RideRecap({ ride, onReplay, onShare, onRename, mapStyle }) {
             {new Date(ride.startedAt ?? ride.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
           </Text>
         </View>
+        {Number.isFinite(ride.unlockCount) && (
+          <View style={styles.rankProgress}>
+            <Text style={styles.rowTitle} accessibilityLiveRegion="polite">
+              +{ride.unlockCount.toLocaleString()} new road {ride.unlockCount === 1 ? 'section' : 'sections'}
+              {!junctionTilesEnabled && ` · +${ride.unlockCount.toLocaleString()} XP`}
+            </Text>
+            {ride.discoveryPending ? <Text style={styles.rowDetail}>Matching new roads…</Text>
+              : ride.unlocksIncomplete && <Text style={styles.rowDetail}>Some roads could not be matched.</Text>}
+            {junctionTilesEnabled && <Text style={styles.rowDetail}>Rank XP updates as junction sections are verified.</Text>}
+            <RankProgress rank={rank} />
+          </View>
+        )}
         {paths.length > 0 ? (
           <RecapMap key={rideKey(ride)} lines={lines} paths={paths} mapStyle={mapStyle} />
         ) : <Text style={styles.rowDetail}>No connected GPS path was saved for this ride.</Text>}
