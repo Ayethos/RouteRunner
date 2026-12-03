@@ -2666,6 +2666,21 @@ function searchName(text) {
   return text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+function placeResultDetails(place, businessName, label) {
+  const locality = place.suburb || place.district || place.city || place.town || place.village;
+  const street = place.street && [place.housenumber, place.street].filter(Boolean).join(' ');
+  const [firstLine, ...otherLines] = label.split(',').map((part) => part.trim());
+  const title = businessName || street || place.address_line1 || firstLine || label;
+  const showLocality = locality && !searchName(title).endsWith(searchName(locality));
+  const address = businessName && street ? street
+    : otherLines.length ? otherLines.join(', ') : place.address_line2;
+  return {
+    title,
+    locality: showLocality ? locality : null,
+    address: address && searchName(address) !== searchName(title) ? address : null,
+  };
+}
+
 async function searchPlaces(query, near, signal, nearbyFirst) {
   const name = searchName(query);
   const chain = ['mcdonald', 'mcdonalds', 'maccas'].includes(name) ? "McDonald's"
@@ -2684,11 +2699,13 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     const response = await fetch(`https://api.geoapify.com/v1/geocode/autocomplete?${params}${filter}`, { signal });
     if (!response.ok) throw new Error('Place search failed');
     const result = await response.json();
-    return (result.results ?? []).flatMap(({ formatted, lon, lat, name: placeName, result_type }) => {
+    return (result.results ?? []).flatMap((place) => {
+      const { formatted, lon, lat, name: placeName, result_type } = place;
       if (!formatted || !Number.isFinite(lon) || !Number.isFinite(lat)) return [];
       const namedBusiness = result_type === 'amenity' && placeName;
       if (chain && (!namedBusiness || !isChainName(placeName))) return [];
-      return [{ label: formatted, point: [lon, lat], businessName: namedBusiness || null }];
+      return [{ label: formatted, point: [lon, lat], businessName: namedBusiness || null,
+        ...placeResultDetails(place, namedBusiness, formatted) }];
     });
   };
 
@@ -2713,7 +2730,8 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
           const address = properties.address_line2 || properties.formatted;
           const label = address && !address.startsWith(properties.name)
             ? `${properties.name}, ${address}` : address || properties.name;
-          return [{ label, point, businessName: properties.name }];
+          return [{ label, point, businessName: properties.name,
+            ...placeResultDetails(properties, properties.name, label) }];
         });
       })());
     }
@@ -2945,18 +2963,31 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
           setStatus('');
         }} />
       {status ? <Text style={styles.rowDetail}>{status}</Text> : null}
+      {results.map((place, index) => {
+        const meters = near ? distM(near, place.point) : null;
+        const distance = meters == null ? null : `${(meters / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
+        return (
+          <Pressable accessibilityRole="button"
+            accessibilityLabel={[place.title, place.locality, place.address, distance && `${distance} straight-line distance`].filter(Boolean).join(', ')}
+            key={`${place.label}-${index}`}
+            style={({ pressed }) => [styles.placeResult, styles.placeResultRow, pressed && styles.placeResultPressed]}
+            onPress={() => onSelect(place)}>
+            <View style={styles.placeMarker} accessible={false}><Text style={styles.placeMarkerText}>⌖</Text></View>
+            <View style={styles.placeResultCopy}>
+              <Text style={styles.placeResultTitle}>{place.title}</Text>
+              {place.locality && <Text style={styles.placeResultLocality}>{place.locality}</Text>}
+              {place.address && <Text style={styles.placeResultAddress}>{place.address}</Text>}
+            </View>
+            {distance && <Text style={styles.placeResultDistance}>{distance}</Text>}
+          </Pressable>
+        );
+      })}
       {near && nearbyFirst && !selected && query.trim().length >= 3 && (
         <Pressable accessibilityRole="button" style={styles.placeResult} disabled={disabled}
           onPress={() => { setResults([]); setSearchFarther((farther) => !farther); }}>
           <Text style={styles.retryText}>{searchFarther ? 'Search nearby' : 'Search farther'}</Text>
         </Pressable>
       )}
-      {results.map((place, index) => (
-        <Pressable accessibilityRole="button" key={`${place.label}-${index}`}
-          style={styles.placeResult} onPress={() => onSelect(place)}>
-          <Text style={styles.rowDetail}>{place.label}</Text>
-        </Pressable>
-      ))}
     </View>
   );
 }
@@ -3743,6 +3774,15 @@ const styles = StyleSheet.create({
   endDirectionsText: { color: '#FF80BE', fontSize: 16, fontWeight: '700' },
   rowTitle: { color: '#fff', fontSize: 17, fontWeight: '600' },
   placeInput: { color: '#fff', fontSize: 16, paddingVertical: 10 },
+  placeResultRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 64 },
+  placeResultPressed: { backgroundColor: 'rgba(255,82,143,0.10)' },
+  placeMarker: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: '#47273b' },
+  placeMarkerText: { color: '#ffa4cf', fontSize: 19, fontWeight: '700' },
+  placeResultCopy: { flex: 1, minWidth: 0, gap: 2 },
+  placeResultTitle: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  placeResultLocality: { color: '#ff9cc8', fontSize: 13, fontWeight: '700' },
+  placeResultAddress: { color: '#c6c2cc', fontSize: 13 },
+  placeResultDistance: { color: '#ded4e2', fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
   placeResult: { paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#52525a' },
   rowDetail: { color: '#b9b9c0', fontSize: 14 },
   hint: {
