@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
@@ -107,6 +107,46 @@ export default function AccountGate({ children, backupActions }) {
     })().catch(() => {}).finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
   }, []);
+
+  const requestHandle = useCallback(async (method = 'GET', handle) => {
+    const userId = session?.user?.id;
+    if (!userId || !session?.access_token) throw new Error('Sign in again to use your handle.');
+    const request = async (token) => {
+      const filter = method === 'POST' ? '' : `&user_id=eq.${encodeURIComponent(userId)}`;
+      const response = await fetch(`${AUTH_URL}/rest/v1/rider_handles?select=handle,changed_at${filter}`, {
+        method,
+        headers: { apikey: AUTH_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+          Prefer: 'return=representation' },
+        body: method === 'GET' ? undefined : JSON.stringify(method === 'POST' ? { user_id: userId, handle } : { handle }),
+      });
+      return { status: response.status, ok: response.ok, data: await response.json() };
+    };
+    let result = await request(session.access_token);
+    if (result.status === 401 && !writing.current) {
+      writing.current = true;
+      setBusy(true);
+      try {
+        const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
+        if (!refresh) throw new Error('Sign in again to use your handle.');
+        const next = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
+        if (next.user?.id !== userId) throw new Error('Your account changed. Reopen your profile.');
+        await SecureStore.setItemAsync(SESSION_KEY, next.refresh_token, secureOptions);
+        setSession(next);
+        result = await request(next.access_token);
+      } finally {
+        writing.current = false;
+        setBusy(false);
+      }
+    }
+    if (!result.ok) {
+      if (result.data?.code === '23505') throw new Error('That username is already taken. Try another or reload your profile.');
+      if (result.data?.message === 'handle_cooldown') throw new Error('You can change your username once every 30 days.');
+      throw new Error('Could not access your username. Try again.');
+    }
+    const row = result.data?.[0] ?? null;
+    if (method !== 'GET' && !row) throw new Error('Could not save your username. Reopen your profile and try again.');
+    return row;
+  }, [session]);
 
   const enterAsGuest = async () => {
     if (writing.current) return;
@@ -408,7 +448,7 @@ export default function AccountGate({ children, backupActions }) {
   if (!guest && !session) return welcome;
   return (
     <>
-      {children(openAccount, session?.user?.id ?? null)}
+      {children(openAccount, session?.user?.id ?? null, requestHandle)}
       {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
     </>
   );
