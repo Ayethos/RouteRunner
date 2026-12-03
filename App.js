@@ -344,7 +344,10 @@ async function planRoadRoute(points, includeSurfaces = false, throughStops = fal
     const result = await response.json();
     const feature = result.features?.[0];
     const geometry = feature?.geometry;
-    if (geometry?.type !== 'MultiLineString') return { lines: [], steps: [] };
+    const legs = feature?.properties?.legs ?? [];
+    const hasTolls = feature?.properties?.toll === true ||
+      legs.some((leg) => leg.toll === true || leg.steps?.some((step) => step.toll === true));
+    if (geometry?.type !== 'MultiLineString' || (avoidTolls && hasTolls)) return { lines: [], steps: [] };
     const offsets = routeOffsets(geometry.coordinates);
     const steps = (feature.properties?.legs ?? []).flatMap((leg, index) =>
       (leg.steps ?? []).flatMap((step) => {
@@ -356,7 +359,7 @@ async function planRoadRoute(points, includeSurfaces = false, throughStops = fal
       .reduce((meters, step) => (
         ['compacted', 'dirt', 'gravel', 'path', 'impassable'].includes(step.surface) ? meters + (step.distance ?? 0) : meters
       ), 0);
-    return { lines: geometry.coordinates.filter((line) => line.length > 1), steps, seconds: feature.properties?.time, unsealed, legs: feature.properties?.legs ?? [] };
+    return { lines: geometry.coordinates.filter((line) => line.length > 1), steps, seconds: feature.properties?.time, unsealed, legs };
   } finally {
     clearTimeout(timeout);
   }
@@ -518,12 +521,12 @@ function loopBacktracking({ lines, legs, steps }) {
   return { reverses, repeatRatio: distance ? repeated / distance : 1 };
 }
 
-async function findExploreLoop(here, minutes, unlocked, rotation, accepts) {
+async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoidTolls) {
   const radius = minutes * 190;
   const evaluate = async (heading, scale, spread) => {
     const reach = radius * scale;
-    const waypoints = [here, offsetPoint(here, heading, reach), offsetPoint(here, heading + spread, reach), here];
-    const route = await planRoadRoute(waypoints, true, true);
+    const waypoints = [here, offsetPoint(here, heading, reach), offsetPoint(here, heading + spread, minutes === 30 && spread > 100 ? reach * 0.65 : reach), here];
+    const route = await planRoadRoute(waypoints, true, true, avoidTolls);
     if (!route.lines.length || !route.steps.length || !(route.seconds > 0)) return null;
     const { reverses, repeatRatio } = loopBacktracking(route);
     if (reverses || repeatRatio > 0.35) return null;
@@ -566,9 +569,11 @@ async function findExploreLoop(here, minutes, unlocked, rotation, accepts) {
     [125, 135, 125, 135]);
   const nearbyInRange = withinRange(nearby).filter(accepts);
   if (nearbyInRange.length || minutes !== 30) return nearbyInRange;
-  // A shorter genuine circuit is better than stretching the ride with a U-turn.
-  return [...first, ...alternatives, ...nearby].filter((candidate) =>
-    candidate.route.seconds >= 8 * 60 && candidate.route.seconds < minMinutes * 60 && accepts(candidate));
+  const local = await collect([65, 155, 245, 335], [0.65, 0.95, 1.2, 1.5], [110, 145, 110, 145]);
+  const localInRange = withinRange(local).filter(accepts);
+  if (localInRange.length) return localInRange;
+  return [...first, ...alternatives, ...nearby, ...local].filter((candidate) =>
+    candidate.route.seconds >= 8 * 60 && candidate.route.seconds <= 45 * 60 && accepts(candidate));
 }
 
 function similarExploreLoops(a, b) {
@@ -576,12 +581,12 @@ function similarExploreLoops(a, b) {
   return overlap / Math.max(a.size, b.size) > 0.85;
 }
 
-async function findExploreOverview(here, unlockedLines, previous, rotation) {
+async function findExploreOverview(here, unlockedLines, previous, rotation, avoidTolls) {
   const unlocked = trailCells(unlockedLines);
   const options = [];
   for (const mode of LOOP_MODES) {
     const candidates = await findExploreLoop(here, mode.minutes, unlocked, rotation, ({ cells }) =>
-      ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells)));
+      ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells)), avoidTolls);
     const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
       novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
     const best = candidates.sort((a, b) => score(b) - score(a))[0];
@@ -717,6 +722,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   const [shareRide, setShareRide] = useState(null);
   const [explore, setExplore] = useState(false);
   const [exploreLoops, setExploreLoops] = useState([]);
+  const [avoidExploreTolls, setAvoidExploreTolls] = useState(false);
   const [findingLoops, setFindingLoops] = useState(false);
   const [loopMessage, setLoopMessage] = useState('');
   const loopSearchCount = useRef(0);
@@ -1668,7 +1674,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     setAddressPlanner(true);
   };
 
-  const generateLoops = async (tryDifferent = false) => {
+  const generateLoops = async (tryDifferent = false, avoidTolls = avoidExploreTolls) => {
     if (savingRouteRef.current) return;
     const here = currentPoint.current;
     if (!here || !GEOAPIFY_TEST_KEY) {
@@ -1677,6 +1683,10 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     }
     savingRouteRef.current = true;
     setFindingLoops(true);
+    if (avoidTolls !== avoidExploreTolls) {
+      setExploreLoops([]);
+      setAvoidExploreTolls(avoidTolls);
+    }
     setLoopMessage('');
     setRoutePreview(null);
     setSelectedRide(null);
@@ -1685,12 +1695,12 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     try {
       const previous = tryDifferent ? exploreLoops : [];
       const rotation = (loopSearchCount.current++ * 37) % 360;
-      const options = await findExploreOverview(here, trailRef.current, previous, rotation);
+      const options = await findExploreOverview(here, trailRef.current, previous, rotation, avoidTolls);
       setExploreLoops(options);
       if (previous.length && options.every((option) => previous.includes(option))) {
         setLoopMessage('No different loops found nearby. Your current loops are still available.');
       } else if (options.length) showOnMap(options.flatMap(({ route }) => route.lines));
-      else Alert.alert('No loops found', 'Try again from a different starting location.');
+      else setLoopMessage(avoidTolls ? 'No loops found with toll roads avoided.' : 'No loops found from this starting location.');
     } catch {
       Alert.alert('Could not plan loops', 'Check your connection and try again.');
     } finally {
@@ -1707,6 +1717,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       waypoints: route.lines.length === waypoints.length - 1
         ? [waypoints[0], ...route.lines.map((line) => line.at(-1))] : waypoints,
       loop: true,
+      avoidTolls: avoidExploreTolls,
       meters,
       color,
       plannedRoute: route,
@@ -1763,10 +1774,10 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     try {
       const preferences = {
         mode: !route.loop && remaining.length === 1 ? directionsMode : 'direct',
-        avoidTolls: avoidDirectionTolls,
+        avoidTolls: route.loop ? route.avoidTolls : avoidDirectionTolls,
         unlockedLines: trailRef.current,
       };
-      const planned = route.loop && !preferences.avoidTolls && route.waypoints && distM(here, route.waypoints[0]) <= 50
+      const planned = route.loop && route.waypoints && distM(here, route.waypoints[0]) <= 50
         ? route.plannedRoute : undefined;
       const directions = await buildDirections(here, remaining, planned, Boolean(route.loop), preferences);
       if (!directions) {
@@ -2163,6 +2174,9 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                 ? `${junctionCount} junction sections unlocked`
                 : `${knownRoads.current.size - junctionCount} road sections unlocked`}
             </Text>
+            <RouteSegments label="Toll roads" selected={avoidExploreTolls} disabled={findingLoops}
+              options={[[false, 'Allow tolls'], [true, 'Avoid tolls']]}
+              onChange={(avoidTolls) => { if (avoidTolls !== avoidExploreTolls) void generateLoops(false, avoidTolls); }} />
             <View style={styles.exploreCards}>
               {LOOP_MODES.map(({ label, minutes, color }) => {
                 const option = exploreLoops.find((loop) => loop.minutes === minutes);
@@ -2274,9 +2288,12 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                 options={[['direct', 'Direct'], ['explore', 'Explore']]}
                 onChange={(mode) => updateRoutePreferences(mode, avoidDirectionTolls)} />
             )}
-            <RouteSegments label="Toll roads" selected={avoidDirectionTolls} disabled={savingRoute}
+            <RouteSegments label="Toll roads" selected={routePreview.loop ? routePreview.avoidTolls : avoidDirectionTolls} disabled={savingRoute}
               options={[[false, 'Allow tolls'], [true, 'Avoid tolls']]}
-              onChange={(avoidTolls) => updateRoutePreferences(directionsMode, avoidTolls)} />
+              onChange={(avoidTolls) => {
+                if (!routePreview.loop) void updateRoutePreferences(directionsMode, avoidTolls);
+                else if (avoidTolls !== avoidExploreTolls) void generateLoops(false, avoidTolls);
+              }} />
             <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
               onPress={() => startDirections(routePreview)} />
           </View>
