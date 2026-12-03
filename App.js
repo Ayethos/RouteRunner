@@ -2812,6 +2812,7 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
   const chain = ['mcdonald', 'mcdonalds', 'maccas'].includes(name) ? "McDonald's"
     : name === 'kfc' || name === 'kentuckyfriedchicken' ? 'KFC' : null;
   const lookup = chain ?? query.replace(/’/g, "'");
+  const shoppingCentre = /^westfield\b/i.test(query);
   const isChainName = (value) => {
     const normalized = searchName(value);
     return chain === 'KFC'
@@ -2823,7 +2824,7 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
   const fetchPlaces = async (filter = '') => {
     const params = `text=${encodeURIComponent(lookup)}&format=json&limit=8${bias}&apiKey=${key}`;
     const response = await fetch(`https://api.geoapify.com/v1/geocode/autocomplete?${params}${filter}`, { signal });
-    if (!response.ok) throw new Error('Place search failed');
+    if (!response.ok) throw Object.assign(new Error('Place search failed'), { status: response.status });
     const result = await response.json();
     return (result.results ?? []).flatMap((place) => {
       const { formatted, lon, lat, name: placeName, result_type } = place;
@@ -2835,18 +2836,19 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     });
   };
 
-  if (near && (nearbyFirst || chain)) {
+  if (near && (nearbyFirst || chain || shoppingCentre)) {
     const streetAddress = /^\d+[a-z]?\s/i.test(query);
     const radius = nearbyFirst ? 25000 : 50000;
     const circle = encodeURIComponent(`circle:${near.join(',')},${radius}`);
     const localFilter = `&filter=${circle}`;
     const queries = [fetchPlaces(localFilter)];
     if (!streetAddress) {
-      const categories = chain ? 'catering' : 'catering,commercial,sport.fitness';
+      const categories = shoppingCentre ? 'commercial.shopping_mall'
+        : chain ? 'catering' : 'catering,commercial,sport.fitness';
       const url = `https://api.geoapify.com/v2/places?categories=${categories}&name=${encodeURIComponent(lookup)}&limit=8${bias}${localFilter}&apiKey=${key}`;
       queries.push((async () => {
         const response = await fetch(url, { signal });
-        if (!response.ok) throw new Error('Business search failed');
+        if (!response.ok) throw Object.assign(new Error('Business search failed'), { status: response.status });
         const data = await response.json();
         return (data.features ?? []).flatMap(({ properties, geometry }) => {
           const point = geometry?.coordinates;
@@ -2863,7 +2865,7 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     }
     const responses = await Promise.allSettled(queries);
     if (signal?.aborted) return [];
-    if (responses.every(({ status }) => status === 'rejected')) throw responses[0].reason;
+    const localFailed = responses.every(({ status }) => status === 'rejected');
     const [addresses, businesses = []] = responses.map((result) => result.status === 'fulfilled' ? result.value : []);
     const rank = ({ businessName }) => {
       if (!businessName) return 0;
@@ -2874,7 +2876,11 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     const local = [...businesses, ...addresses];
     const shouldExpand = !local.length || (!streetAddress && !local.some((place) => rank(place) === 2));
     const expanded = shouldExpand ? await fetchPlaces().catch((error) => {
-      if (local.length) return [];
+      if (!localFailed && local.length) return [];
+      if (error.status !== 429 && localFailed) {
+        const throttled = responses.find((result) => result.reason?.status === 429);
+        if (throttled) throw throttled.reason;
+      }
       throw error;
     }) : [];
     if (signal?.aborted) return [];
@@ -3067,8 +3073,10 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
         if (controller.signal.aborted) return;
         setResults(places);
         setStatus(places.length ? '' : 'No places found.');
-      } catch {
-        if (!controller.signal.aborted) setStatus('Search failed. Try editing the address.');
+      } catch (error) {
+        if (!controller.signal.aborted) setStatus(error.status === 429
+          ? 'Search is temporarily busy. Wait a moment and try again.'
+          : 'Could not reach place search. Try again shortly.');
       }
     }, 350);
     return () => {
