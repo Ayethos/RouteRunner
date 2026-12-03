@@ -2670,8 +2670,13 @@ function placeResultDetails(place, businessName, label) {
   const locality = place.suburb || place.district || place.city || place.town || place.village;
   const street = place.street && [place.housenumber, place.street].filter(Boolean).join(' ');
   const [firstLine, ...otherLines] = label.split(',').map((part) => part.trim());
-  const title = businessName || street || place.address_line1 || firstLine || label;
-  const showLocality = locality && !searchName(title).endsWith(searchName(locality));
+  const name = businessName?.replace(/^Goodlife\s+Health\s+Clubs?\b/i, 'Goodlife');
+  const baseTitle = name || street || place.address_line1 || firstLine || label;
+  const hasLocality = locality && searchName(baseTitle).endsWith(searchName(locality));
+  const title = name && locality && !hasLocality
+    ? /^Goodlife$/i.test(name) ? `Goodlife ${locality}` : `${name} · ${locality}`
+    : baseTitle;
+  const showLocality = !name && locality && !hasLocality;
   const address = businessName && street ? street
     : otherLines.length ? otherLines.join(', ') : place.address_line2;
   return {
