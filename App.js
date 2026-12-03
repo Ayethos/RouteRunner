@@ -112,7 +112,62 @@ function profilePhotoUri(file) {
     ? FileSystem.documentDirectory + file : null;
 }
 
-const TRAIL_KEY = 'trail:matched:v1';
+const LEGACY_TRAIL_KEY = 'trail:matched:v1';
+const LEGACY_TRAIL_CLAIM_KEY = 'trail:legacy-claim:v1';
+const discoveryWrites = { current: Promise.resolve() };
+
+function readDiscovery(raw) {
+  const data = raw ? JSON.parse(raw) : {};
+  return Array.isArray(data)
+    ? { lines: data, roadIds: [], pending: [] }
+    : { lines: data.lines ?? [], roadIds: data.roadIds ?? [], pending: data.pending ?? [] };
+}
+
+async function loadDiscovery(key, accountId, active) {
+  await discoveryWrites.current;
+  const current = readDiscovery(await AsyncStorage.getItem(key));
+  if (!accountId || !active()) return current;
+
+  const rawClaim = await AsyncStorage.getItem(LEGACY_TRAIL_CLAIM_KEY);
+  const claim = rawClaim ? JSON.parse(rawClaim) : null;
+  if (claim && (claim.accountId !== accountId || claim.complete)) return current;
+  const legacy = readDiscovery(await AsyncStorage.getItem(LEGACY_TRAIL_KEY));
+  if (!active() || ![legacy.lines, legacy.roadIds, legacy.pending].some((items) => items.length)) return current;
+
+  if (!claim) {
+    const approved = await new Promise((resolve) => Alert.alert(
+      'Keep your existing discoveries?',
+      'Import the discoveries saved by the old version into this account. You can claim them for one account on this phone.',
+      [
+        { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Claim discoveries', onPress: () => resolve(true) },
+      ],
+      { cancelable: false },
+    ));
+    if (!approved || !active()) return current;
+  }
+
+  const write = discoveryWrites.current.then(async () => {
+    if (!active()) return current;
+    const latestClaim = await AsyncStorage.getItem(LEGACY_TRAIL_CLAIM_KEY);
+    const ownership = latestClaim ? JSON.parse(latestClaim) : null;
+    if (ownership && (ownership.accountId !== accountId || ownership.complete)) {
+      return readDiscovery(await AsyncStorage.getItem(key));
+    }
+    await AsyncStorage.setItem(LEGACY_TRAIL_CLAIM_KEY, JSON.stringify({ accountId }));
+    const saved = readDiscovery(await AsyncStorage.getItem(key));
+    const merged = {
+      lines: [...new Map([...saved.lines, ...legacy.lines].map((line) => [JSON.stringify(line), line])).values()],
+      roadIds: [...new Set([...saved.roadIds, ...legacy.roadIds])],
+      pending: [...new Map([...legacy.pending, ...saved.pending].map((batch) => [batch.id, batch])).values()],
+    };
+    await AsyncStorage.setItem(key, JSON.stringify(merged));
+    await AsyncStorage.setItem(LEGACY_TRAIL_CLAIM_KEY, JSON.stringify({ accountId, complete: true }));
+    return merged;
+  });
+  discoveryWrites.current = write.catch(() => {});
+  return write;
+}
 const MATCH_INTERVAL_MS = 30_000;
 const LIVE_SPEED_MAX_AGE_MS = 3000;
 
@@ -608,11 +663,12 @@ const exploreShade = {
 export default function App() {
   const backupActions = useRef(null);
   return <AccountGate backupActions={backupActions}>{(openAccount, accountId) => (
-    <JoyRyde accountId={accountId} openAccount={openAccount} backupActions={backupActions} />
+    <JoyRyde key={accountId ?? 'guest'} accountId={accountId} openAccount={openAccount} backupActions={backupActions} />
   )}</AccountGate>;
 }
 
 function JoyRyde({ openAccount, accountId, backupActions }) {
+  const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
   const cameraRef = useRef(null);
   const startupCameraPending = useRef(true);
   const [startupLocation, setStartupLocation] = useState(null);
@@ -691,7 +747,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   const discoveryAllowed = useRef(false);
   const discoveryPrompted = useRef(false);
   const [discoveryChoice, setDiscoveryChoice] = useState(undefined);
-  const matchQueue = useRef(Promise.resolve());
+  const matchQueue = discoveryWrites;
   const offlineBatches = useRef([]);
   const appliedRideBatches = useRef(new Set());
   const unstoredBatches = useRef(new Map());
@@ -865,26 +921,26 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     }).catch(() => {});
   }, []);
 
-  // load saved data
   useEffect(() => {
+    let active = true;
     (async () => {
-      try {
-        const t = await AsyncStorage.getItem(TRAIL_KEY);
-        if (t) {
-          const trailData = JSON.parse(t);
-          trailRef.current = Array.isArray(trailData) ? trailData : trailData.lines;
-          knownRoads.current = new Set(trailData.roadIds ?? []);
-          setJunctionCount([...knownRoads.current].filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
-          offlineBatches.current = trailData.pending ?? [];
-          setPendingMatches(offlineBatches.current.length);
-          setTrail([...trailRef.current]);
-        }
-        const r = await AsyncStorage.getItem(ROUTES_KEY);
-        if (r) setRoutes(JSON.parse(r));
-      } catch (e) {}
+      const data = await loadDiscovery(trailKey, accountId, () => active);
+      if (!active) return;
+      trailRef.current = data.lines;
+      knownRoads.current = new Set(data.roadIds);
+      setJunctionCount([...knownRoads.current].filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
+      offlineBatches.current = data.pending;
+      setPendingMatches(data.pending.length);
+      setTrail([...data.lines]);
       setTrailLoaded(true);
-    })();
-  }, []);
+    })().catch(() => {
+      if (active) Alert.alert('Could not load discoveries', 'Reopen JOYRYDE to try again.');
+    });
+    AsyncStorage.getItem(ROUTES_KEY).then((raw) => {
+      if (active && raw) setRoutes(JSON.parse(raw));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [accountId, trailKey]);
 
   useEffect(() => {
     if (!trailLoaded) return;
@@ -901,7 +957,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
             return [forward < reverse ? forward : reverse, line];
           })).values()];
           const roadIds = [...new Set([...knownRoads.current, ...backup.road_ids])];
-          await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({ lines, roadIds, pending: offlineBatches.current }));
+          await AsyncStorage.setItem(trailKey, JSON.stringify({ lines, roadIds, pending: offlineBatches.current }));
           knownRoads.current = new Set(roadIds);
           setJunctionCount(roadIds.filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
           trailRef.current = lines;
@@ -949,7 +1005,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
               if (!active || !discoveryAllowed.current || revision !== discoveryRevision.current) return;
               const roadIds = new Set([...knownRoads.current, ...ids]);
               if (roadIds.size === knownRoads.current.size) return;
-              await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({
+              await AsyncStorage.setItem(trailKey, JSON.stringify({
                 lines: trailRef.current, roadIds: [...roadIds], pending: offlineBatches.current,
               }));
               knownRoads.current = roadIds;
@@ -1069,7 +1125,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
           const lines = [...trailRef.current, ...matched.flatMap((entry) => entry.lines)];
           const roadIds = [...knownRoads.current, ...fresh.keys()];
           const pending = [{ ...batch, matched: [], rejected, fresh: [...fresh] }, ...offlineBatches.current.slice(1)];
-          await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({ lines, roadIds, pending }));
+          await AsyncStorage.setItem(trailKey, JSON.stringify({ lines, roadIds, pending }));
           trailRef.current = lines;
           knownRoads.current = new Set(roadIds);
           offlineBatches.current = pending;
@@ -1100,7 +1156,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
           }));
         }
 
-        await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({
+        await AsyncStorage.setItem(trailKey, JSON.stringify({
           lines: trailRef.current, roadIds: [...knownRoads.current], pending,
         }));
         offlineBatches.current = pending;
@@ -1131,7 +1187,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       if (!staged.length) return;
       const existing = new Set(offlineBatches.current.map((batch) => batch.id));
       const pending = [...offlineBatches.current, ...staged.filter((batch) => !existing.has(batch.id))];
-      await AsyncStorage.setItem(TRAIL_KEY, JSON.stringify({
+      await AsyncStorage.setItem(trailKey, JSON.stringify({
         lines: trailRef.current, roadIds: [...knownRoads.current], pending,
       }));
       offlineBatches.current = pending;
@@ -1144,6 +1200,12 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     });
     void matchQueue.current.then(processMatches);
   }, [processMatches]);
+
+  useEffect(() => () => {
+    flushSamples();
+    discoveryAllowed.current = false;
+    discoveryRevision.current += 1;
+  }, [flushSamples]);
 
   const onLocation = useCallback(
     (loc) => {
@@ -1305,7 +1367,8 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       if (Platform.OS !== 'ios') return;
       const raw = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
       if (!raw || ridingRef.current || finishingRideRef.current) return;
-      const { startedAt } = JSON.parse(raw);
+      const { startedAt, owner } = JSON.parse(raw);
+      if (owner != null && owner !== trailKey) return;
       const active = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
       if (ridingRef.current || finishingRideRef.current) return;
       rideStartedAt.current = startedAt;
@@ -1356,7 +1419,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   }, [peakBadge]);
 
   const startRide = async () => {
-    if (ridingRef.current || finishingRideRef.current || pendingRideSave) return;
+    if (!trailLoaded || ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
       Alert.alert('GPS unavailable', 'Check that Location Services are enabled, then reopen JOYRYDE.');
       return;
@@ -1370,10 +1433,17 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     let startedAt = Date.now();
     if (Platform.OS === 'ios') {
       try {
+        const existing = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
+        const owner = existing && JSON.parse(existing).owner;
+        if (owner && owner !== trailKey) {
+          finishingRideRef.current = false;
+          Alert.alert('Another ride is still recording', 'Return to the account that started it and finish the ride.');
+          return;
+        }
         const { granted } = await Location.requestBackgroundPermissionsAsync();
         startedAt = Date.now();
         if (granted) {
-          await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt }));
+          await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey }));
           await Location.startLocationUpdatesAsync(BACKGROUND_TASK, {
             accuracy: Location.Accuracy.BestForNavigation,
             distanceInterval: 5,
@@ -2464,7 +2534,11 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                         void openExploration();
                       } else if (page === 'account') {
                         setLibraryView(null);
-                        openAccount();
+                        if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
+                          Alert.alert('Finish your ride first', 'Save your ride before opening Account.');
+                        } else {
+                          openAccount();
+                        }
                       } else {
                         setLibraryView(page);
                       }
@@ -2528,7 +2602,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
             ) : libraryView === 'privacy' ? (
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
-                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE stores unlocked roads and ride history on this device. If you choose Cloud backup in Account, your unlocked road shapes and IDs are also stored in Supabase for restore.</Text>
+                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 {GEOAPIFY_TEST_KEY && (
