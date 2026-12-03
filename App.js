@@ -501,7 +501,7 @@ function trailCells(lines) {
 async function planDirectionsRoute(here, remaining, throughStops, preferences) {
   const avoidTolls = preferences?.avoidTolls ?? false;
   const direct = await planRoadRoute([here, ...remaining], false, throughStops, avoidTolls);
-  if (preferences?.mode !== 'explore' || !direct.lines.length || !direct.steps.length || !Number.isFinite(direct.seconds)) return direct;
+  if (preferences?.mode !== 'explore' || remaining.length !== 1 || !direct.lines.length || !direct.steps.length || !Number.isFinite(direct.seconds)) return direct;
 
   const offsets = routeOffsets(direct.lines);
   const distance = offsets.at(-1).at(-1);
@@ -818,6 +818,33 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
   const [originReset, setOriginReset] = useState(0);
   const [originNeedsSelection, setOriginNeedsSelection] = useState(false);
   const [destination, setDestination] = useState(null);
+  const recentPlacesKey = `recent-places:v1:${trailKey}`;
+  const [recentPlaces, setRecentPlaces] = useState([]);
+  const recentPlaceWrites = useRef(Promise.resolve());
+  const [stopSearch, setStopSearch] = useState(null);
+  const stopRouteRequest = useRef(false);
+  const pendingNavigationStops = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(recentPlacesKey).then((raw) => {
+      if (active && raw) setRecentPlaces(JSON.parse(raw));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [recentPlacesKey]);
+
+  const rememberPlace = (place) => {
+    if (!place) return;
+    const write = recentPlaceWrites.current.then(async () => {
+      const raw = await AsyncStorage.getItem(recentPlacesKey);
+      const saved = raw ? JSON.parse(raw) : [];
+      const next = [place, ...saved.filter((item) =>
+        item.label !== place.label || distM(item.point, place.point) > 50)].slice(0, 8);
+      await AsyncStorage.setItem(recentPlacesKey, JSON.stringify(next));
+      setRecentPlaces(next);
+    });
+    recentPlaceWrites.current = write.catch(() => {});
+  };
   const [routePreview, setRoutePreview] = useState(null);
   const [directionsMode, setDirectionsMode] = useState('direct');
   const [avoidDirectionTolls, setAvoidDirectionTolls] = useState(false);
@@ -849,6 +876,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     let lastRequest = 0;
     let rerouting = false;
     let remaining = remainingStops;
+    pendingNavigationStops.current = { lines: activeLines, remaining };
     let progress = 0;
     const timer = setInterval(async () => {
       const fix = navigationFix.current;
@@ -860,6 +888,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       const { point, accuracy } = fix;
       if (remaining.length > 1 && distM(point, remaining[0]) <= 35) {
         remaining = remaining.slice(1);
+        pendingNavigationStops.current = { lines: activeLines, remaining };
       }
 
       const fixOnRoute = locateOnRoute(point, activeLines, activeOffsets, progress, windowMeters);
@@ -1738,6 +1767,68 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
     })),
   };
 
+  const openStopSearch = () => {
+    const here = currentPoint.current;
+    if (!here) {
+      Alert.alert('Current location unavailable', 'Wait for a GPS fix and try again.');
+      return;
+    }
+    setStopSearch({ near: here, place: null, review: null });
+  };
+
+  const estimateStop = async () => {
+    const here = currentPoint.current;
+    const place = stopSearch?.place;
+    if (!here || !place || !navigation || navigation.arrived || stopRouteRequest.current) return;
+    const current = pendingNavigationStops.current;
+    const remaining = current?.lines === navigation.lines ? current.remaining : navigation.remaining;
+    if (remaining.some((point) => distM(point, place.point) < 50)) {
+      Alert.alert('Already on the route', 'Choose a different stop.');
+      return;
+    }
+    stopRouteRequest.current = true;
+    setSavingRoute(true);
+    try {
+      const stops = [place.point, ...remaining];
+      const preferences = navigation.preferences;
+      const [baseline, updated] = await Promise.all([
+        planDirectionsRoute(here, remaining, navigation.throughStops, preferences),
+        buildDirections(here, stops, undefined, true, preferences),
+      ]);
+      if (!updated) {
+        Alert.alert('No route via that stop', 'Try another place. Your current route is still active.');
+        return;
+      }
+      const extra = baseline.seconds > 0 && updated.seconds > 0
+        ? Math.round((updated.seconds - baseline.seconds) / 60) : null;
+      setStopSearch((state) => state?.place === place
+        ? { ...state, review: { updated, extra, here, lines: navigation.lines, remaining } } : state);
+    } catch {
+      Alert.alert('Could not plan that stop', 'Try again when your connection is available.');
+    } finally {
+      stopRouteRequest.current = false;
+      setSavingRoute(false);
+    }
+  };
+
+  const confirmStop = () => {
+    const review = stopSearch?.review;
+    const here = currentPoint.current;
+    if (!review || !here || !navigation || navigation.arrived) return;
+    const current = pendingNavigationStops.current;
+    if (navigation.lines !== review.lines ||
+        (current?.lines === review.lines && current.remaining !== review.remaining) ||
+        distM(here, review.here) > 100) {
+      setStopSearch((state) => state && { ...state, review: null });
+      Alert.alert('Your route has moved on', 'Check the updated detour before adding this stop.');
+      return;
+    }
+    setNavigation((state) => state?.lines === review.lines && !state.arrived ? review.updated : state);
+    setRerouteStatus(null);
+    setStopSearch(null);
+    setFollow(true);
+  };
+
   const openPlanner = () => {
     setExploration(null);
     setSearchNear(currentPoint.current);
@@ -2214,7 +2305,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {navigation ? (
-          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} />
+          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} onAddStop={openStopSearch} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <Pressable accessibilityRole="button" accessibilityLabel="Open side menu" style={styles.round}
@@ -2375,7 +2466,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
         )}
         {!exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
           <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
-            style={styles.mapSearch} onPress={openPlanner}>
+            style={styles.mapSearch} onPress={() => { setDestination(null); openPlanner(); }}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Text style={styles.mapSearchText}>⌕   Where to?</Text>
           </Pressable>
@@ -2446,6 +2537,36 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
           <Text style={styles.hint}>{draft.length ? `${draft.length}/12 waypoints` : 'Tap the map to add at least two waypoints'}</Text>
         )}
       </SafeAreaView>
+      <Modal visible={Boolean(stopSearch)} transparent animationType="slide"
+        onRequestClose={() => { if (!savingRoute) setStopSearch(null); }}>
+        <KeyboardAvoidingView style={styles.plannerOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View pointerEvents="none" style={styles.plannerScrim} />
+          <View style={styles.plannerSheet} accessibilityViewIsModal>
+            <FrostedBackdrop />
+            <SafeAreaView>
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
+                <Text accessibilityRole="header" style={styles.libraryTitle}>Add a stop</Text>
+                <PlaceSearch nearbyFirst near={stopSearch?.near} title="Stop" placeholder="Search for a place or address"
+                  recentPlaces={recentPlaces} selected={stopSearch?.place} disabled={savingRoute}
+                  onSelect={(place) => {
+                    setStopSearch((state) => state && { ...state, place, review: null });
+                    rememberPlace(place);
+                  }} />
+                {stopSearch?.review && (
+                  <Text accessibilityLiveRegion="polite" style={styles.rowTitle}>
+                    {stopSearch.review.extra == null ? 'Detour time unavailable' : stopSearch.review.extra > 0
+                      ? `Adds about ${stopSearch.review.extra} min` : 'No extra time estimated'}
+                  </Text>
+                )}
+                <Pill primary disabled={savingRoute || !stopSearch?.place || !navigating}
+                  label={savingRoute ? 'Checking detour…' : stopSearch?.review ? 'Add stop' : 'Check detour'}
+                  onPress={stopSearch?.review ? confirmStop : estimateStop} />
+                <Pill label="Cancel" disabled={savingRoute} onPress={() => setStopSearch(null)} />
+              </ScrollView>
+            </SafeAreaView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
       <Modal visible={addressPlanner} transparent animationType="slide" onRequestClose={() => {
         if (!savingRoute && !savingShortcut) { setEditingShortcut(null); setAddressPlanner(false); }
       }}>
@@ -2496,7 +2617,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
                   onEdit={(value) => setOriginNeedsSelection(Boolean(value.trim()))} disabled={savingRoute} />
                 {(origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
                 <PlaceSearch nearbyFirst near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
-                  onSelect={setDestination} disabled={savingRoute} />
+                  recentPlaces={recentPlaces} onSelect={(place) => { setDestination(place); rememberPlace(place); }} disabled={savingRoute} />
                 <Pill label={savingRoute ? "Finding roads…" : "Show route"} primary
                   disabled={!destination || originNeedsSelection || savingRoute} onPress={() => previewAddressRoute()} />
                 <Pill label="Pick points on map" disabled={savingRoute} onPress={() => {
@@ -2919,11 +3040,13 @@ function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
   );
 }
 
-function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled }) {
+function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled, recentPlaces }) {
   const [query, setQuery] = useState(selected?.label ?? '');
   const [searchFarther, setSearchFarther] = useState(false);
   const [results, setResults] = useState([]);
   const [status, setStatus] = useState('');
+  const minQueryLength = recentPlaces ? 1 : 3;
+  const showRecents = !selected && !query.length && Boolean(recentPlaces?.length);
   useEffect(() => {
     if (selected) {
       setQuery(selected.label);
@@ -2931,7 +3054,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
       setStatus('');
       return;
     }
-    if (query.trim().length < 3 || disabled) return;
+    if (query.trim().length < minQueryLength || disabled) return;
     if (!GEOAPIFY_TEST_KEY) {
       setStatus('Place search needs a Geoapify key.');
       return;
@@ -2952,7 +3075,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, selected, disabled, near, nearbyFirst, searchFarther]);
+  }, [query, selected, disabled, near, nearbyFirst, searchFarther, minQueryLength]);
 
   return (
     <View style={styles.plannerField}>
@@ -2968,7 +3091,8 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
           setStatus('');
         }} />
       {status ? <Text style={styles.rowDetail}>{status}</Text> : null}
-      {results.map((place, index) => {
+      {showRecents && <Text accessibilityRole="header" style={styles.rowDetail}>Recent places</Text>}
+      {(showRecents ? recentPlaces : results).map((place, index) => {
         const meters = near ? distM(near, place.point) : null;
         const distance = meters == null ? null : `${(meters / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
         return (
@@ -2976,7 +3100,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
             accessibilityLabel={[place.title, place.locality, place.address, distance && `${distance} straight-line distance`].filter(Boolean).join(', ')}
             key={`${place.label}-${index}`}
             style={({ pressed }) => [styles.placeResult, styles.placeResultRow, pressed && styles.placeResultPressed]}
-            onPress={() => onSelect(place)}>
+            disabled={disabled} onPress={() => onSelect(place)}>
             <View style={styles.placeMarker} accessible={false}><Text style={styles.placeMarkerText}>⌖</Text></View>
             <View style={styles.placeResultCopy}>
               <Text style={styles.placeResultTitle}>{place.title}</Text>
@@ -3002,7 +3126,7 @@ function KeepDirectionsAwake() {
   return null;
 }
 
-function NavigationPanel({ navigation, rerouteStatus, onEnd }) {
+function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop }) {
   const step = navigation.steps[navigation.index];
   const remaining = Math.max(0, navigation.totalMeters - navigation.progress);
   const travelSeconds = remainingTravelSeconds(navigation);
@@ -3032,6 +3156,11 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd }) {
           <Text style={styles.navigationRemaining}>
             {formatTurnDistance(remaining)} left{eta ? ` · Est. arrival ${eta}` : ''}
           </Text>
+        )}
+        {!navigation.arrived && (
+          <Pressable accessibilityRole="button" style={[styles.endDirections, { minWidth: 66, paddingHorizontal: 4 }]} onPress={onAddStop}>
+            <Text style={styles.endDirectionsText}>Add stop</Text>
+          </Pressable>
         )}
         <Pressable accessibilityRole="button" accessibilityLabel="End directions"
           style={styles.endDirections} onPress={onEnd}>
