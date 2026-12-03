@@ -2693,12 +2693,13 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
   };
 
   if (near && (nearbyFirst || chain)) {
-    const radius = nearbyFirst ? 15000 : 50000;
+    const streetAddress = /^\d+[a-z]?\s/i.test(query);
+    const radius = nearbyFirst ? 25000 : 50000;
     const circle = encodeURIComponent(`circle:${near.join(',')},${radius}`);
     const localFilter = `&filter=${circle}`;
     const queries = [fetchPlaces(localFilter)];
-    if (!/^\d+[a-z]?\s/i.test(query)) {
-      const categories = chain ? 'catering' : 'catering,commercial';
+    if (!streetAddress) {
+      const categories = chain ? 'catering' : 'catering,commercial,sport.fitness';
       const url = `https://api.geoapify.com/v2/places?categories=${categories}&name=${encodeURIComponent(lookup)}&limit=8${bias}${localFilter}&apiKey=${key}`;
       queries.push((async () => {
         const response = await fetch(url, { signal });
@@ -2722,9 +2723,18 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
     const [addresses, businesses = []] = responses.map((result) => result.status === 'fulfilled' ? result.value : []);
     const rank = ({ businessName }) => {
       if (!businessName) return 0;
-      return (chain ? isChainName(businessName) : searchName(businessName) === name) ? 2 : 1;
+      if (chain) return isChainName(businessName) ? 2 : 0;
+      const normalized = searchName(businessName);
+      return normalized === name || normalized.startsWith(name) ? 2 : 1;
     };
-    const nearby = [...businesses, ...addresses].sort((a, b) =>
+    const local = [...businesses, ...addresses];
+    const shouldExpand = !local.length || (!streetAddress && !local.some((place) => rank(place) === 2));
+    const expanded = shouldExpand ? await fetchPlaces().catch((error) => {
+      if (local.length) return [];
+      throw error;
+    }) : [];
+    if (signal?.aborted) return [];
+    const nearby = [...local, ...expanded].sort((a, b) =>
       rank(b) - rank(a) || distM(near, a.point) - distM(near, b.point));
     const seen = new Set();
     const results = nearby.filter(({ point, businessName }) => {
@@ -2733,7 +2743,7 @@ async function searchPlaces(query, near, signal, nearbyFirst) {
       seen.add(id);
       return true;
     });
-    if (results.length || chain) return results.slice(0, 8);
+    return results.slice(0, 8);
   }
   return fetchPlaces();
 }
@@ -2930,6 +2940,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
           if (selected) onSelect(null);
           onEdit?.(value);
           setQuery(value);
+          setSearchFarther(false);
           setResults([]);
           setStatus('');
         }} />
