@@ -3121,7 +3121,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
       })}
       {near && nearbyFirst && !selected && query.trim().length >= 3 && (
         <Pressable accessibilityRole="button" style={styles.placeResult} disabled={disabled}
-          onPress={() => { setResults([]); setSearchFarther((farther) => !farther); }}>
+          onPress={() => { setStatus('Searching…'); setSearchFarther((farther) => !farther); }}>
           <Text style={styles.retryText}>{searchFarther ? 'Search nearby' : 'Search farther'}</Text>
         </Pressable>
       )}
