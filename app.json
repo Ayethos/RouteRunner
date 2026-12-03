@@ -2,6 +2,7 @@
   "expo": {
     "name": "JOYRYDE",
     "slug": "joyryde",
+    "scheme": "joyryde",
     "version": "0.1.0",
     "icon": "./icon.png",
     "orientation": "portrait",
