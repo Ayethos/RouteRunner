@@ -2200,7 +2200,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
           followUserMode={followsCourse ? "course" : "normal"}
           heading={followsCourse ? undefined : 0}
           followHeading={followsCourse ? undefined : 0}
-          followZoomLevel={riding && !navigating ? 14.3 : 15}
+          followZoomLevel={15}
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
         <MapLibreGL.UserLocation visible renderMode="native" showsUserHeadingIndicator androidRenderMode="compass" />
