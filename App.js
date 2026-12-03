@@ -662,12 +662,12 @@ const exploreShade = {
 // ---- App -----------------------------------------------------------------
 export default function App() {
   const backupActions = useRef(null);
-  return <AccountGate backupActions={backupActions}>{(openAccount, accountId) => (
-    <JoyRyde key={accountId ?? 'guest'} accountId={accountId} openAccount={openAccount} backupActions={backupActions} />
+  return <AccountGate backupActions={backupActions}>{(openAccount, accountId, requestHandle) => (
+    <JoyRyde key={accountId ?? 'guest'} accountId={accountId} openAccount={openAccount} backupActions={backupActions} requestHandle={requestHandle} />
   )}</AccountGate>;
 }
 
-function JoyRyde({ openAccount, accountId, backupActions }) {
+function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
   const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
   const cameraRef = useRef(null);
   const startupCameraPending = useRef(true);
@@ -2690,7 +2690,7 @@ function JoyRyde({ openAccount, accountId, backupActions }) {
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && libraryView === 'profile' ? (
-            <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} />
+            <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} requestHandle={requestHandle} />
           ) : recapRide ? (
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : (
@@ -3343,7 +3343,72 @@ function ProfileAvatar({ profile, small = false, photo }) {
   );
 }
 
-function RiderProfile({ profile, rank, roads, onSave }) {
+function RiderHandle({ requestHandle }) {
+  const [record, setRecord] = useState(undefined);
+  const [draft, setDraft] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const writing = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    requestHandle().then((row) => {
+      if (active) { setRecord(row); setMessage(''); }
+    }).catch(() => {
+      if (active) setMessage('Could not load your username.');
+    });
+    return () => { active = false; };
+  }, [requestHandle, attempt]);
+
+  const changeDate = record ? new Date(Date.parse(record.changed_at) + 30 * 86_400_000) : null;
+  const locked = changeDate && changeDate.getTime() > Date.now();
+  const save = async () => {
+    const handle = draft.trim().replace(/^@/, '').toLowerCase();
+    if (writing.current || locked || record === undefined) return;
+    if (!/^[a-z0-9_]{3,24}$/.test(handle)) {
+      setMessage('Use 3–24 letters, numbers or underscores.');
+      return;
+    }
+    writing.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      setRecord(await requestHandle(record ? 'PATCH' : 'POST', handle));
+      setDraft('');
+      Keyboard.dismiss();
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={styles.libraryRow}>
+      <Text style={styles.rowTitle}>{record ? `@${record.handle}` : 'Username'}</Text>
+      {record === undefined ? (
+        message ? <Pill label="Retry loading username" onPress={() => { setMessage(''); setAttempt((value) => value + 1); }} />
+          : <ActivityIndicator color={PINK} />
+      ) : locked ? (
+        <Text style={styles.rowDetail}>You can change your username from {changeDate.toLocaleDateString()}.</Text>
+      ) : (
+        <>
+          <Text style={styles.rowDetail}>Choose a unique handle. You can change it once every 30 days.</Text>
+          <TextInput accessibilityLabel="Username" value={draft} onChangeText={setDraft} editable={!busy}
+            autoCapitalize="none" autoCorrect={false} maxLength={25} placeholder={record ? 'New username' : '@username'}
+            placeholderTextColor="#aaa" style={styles.profileInput} />
+          <Pill primary label={busy ? 'Saving…' : record ? 'Change username' : 'Claim username'}
+            disabled={busy || !draft.trim()} onPress={save} />
+        </>
+      )}
+      {!!message && <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{message}</Text>}
+    </View>
+  );
+}
+
+function RiderProfile({ profile, rank, roads, onSave, requestHandle }) {
   const [name, setName] = useState(null);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
@@ -3392,6 +3457,7 @@ function RiderProfile({ profile, rank, roads, onSave }) {
         <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
         <RankProgress rank={rank} />
       </View>
+      <RiderHandle requestHandle={requestHandle} />
       <Text style={styles.rowTitle}>Display name</Text>
       <TextInput accessibilityLabel="Display name" value={draftName} onChangeText={setName} editable={!busy}
         placeholder="Rider" placeholderTextColor="#aaa" maxLength={32} style={styles.profileInput} />
