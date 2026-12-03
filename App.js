@@ -814,6 +814,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
   const [drawing, setDrawing] = useState(false);
   const [draft, setDraft] = useState([]);
   const [addressPlanner, setAddressPlanner] = useState(false);
+  const [quickDestinationSearch, setQuickDestinationSearch] = useState(false);
+  const destinationSearchInput = useRef(null);
   const [origin, setOrigin] = useState(null);
   const [originReset, setOriginReset] = useState(0);
   const [originNeedsSelection, setOriginNeedsSelection] = useState(false);
@@ -1830,7 +1832,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
     setFollow(true);
   };
 
-  const openPlanner = () => {
+  const openPlanner = (searchFirst = false) => {
+    setQuickDestinationSearch(searchFirst);
     setExploration(null);
     setSearchNear(currentPoint.current);
     setAddressPlanner(true);
@@ -2467,7 +2470,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
         )}
         {!exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
           <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
-            style={styles.mapSearch} onPress={() => { setDestination(null); openPlanner(); }}>
+            style={styles.mapSearch} onPress={() => { setDestination(null); openPlanner(true); }}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Text style={styles.mapSearchText}>⌕   Where to?</Text>
           </Pressable>
@@ -2568,7 +2571,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-      <Modal visible={addressPlanner} transparent animationType="slide" onRequestClose={() => {
+      <Modal visible={addressPlanner} transparent animationType="slide"
+        onShow={() => { if (quickDestinationSearch) destinationSearchInput.current?.focus(); }}
+        onRequestClose={() => {
         if (!savingRoute && !savingShortcut) { setEditingShortcut(null); setAddressPlanner(false); }
       }}>
         <KeyboardAvoidingView style={styles.plannerOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -2577,7 +2582,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
             <FrostedBackdrop />
             <SafeAreaView style={styles.plannerSafeArea}>
               <View style={styles.plannerHeader}>
-                <Text accessibilityRole="header" style={styles.plannerTitle}>{editingShortcut ? `Set ${editingShortcut}` : 'Plan a route'}</Text>
+                <Text accessibilityRole="header" style={styles.plannerTitle}>{editingShortcut ? `Set ${editingShortcut}` : quickDestinationSearch ? 'Where to?' : 'Plan a route'}</Text>
                 <Pill label={editingShortcut ? "Back" : "Close"} disabled={savingRoute || savingShortcut} onPress={() => {
                   if (editingShortcut) setEditingShortcut(null);
                   else setAddressPlanner(false);
@@ -2585,7 +2590,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
               </View>
               <ScrollView style={styles.plannerScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
                 contentContainerStyle={styles.plannerList}>
-                {editingShortcut ? (
+                {quickDestinationSearch ? (
+                  <>
+                    <Pill label="Route options" disabled={savingRoute} onPress={() => {
+                      Keyboard.dismiss();
+                      setQuickDestinationSearch(false);
+                    }} />
+                    <PlaceSearch cache={placeSearchCache} inputRef={destinationSearchInput} autoFocus nearbyFirst near={searchNear}
+                      title="Destination" placeholder="Search address or place" selected={null} recentPlaces={recentPlaces}
+                      disabled={savingRoute} onSelect={(place) => {
+                        rememberPlace(place);
+                        Keyboard.dismiss();
+                        void previewAddressRoute(place, true);
+                      }} />
+                  </>
+                ) : editingShortcut ? (
                   <>
                     <PlaceSearch cache={placeSearchCache} key={editingShortcut} autoFocus nearbyFirst near={searchNear}
                       title="Address" placeholder="Search address or place"
@@ -3050,7 +3069,7 @@ function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
   );
 }
 
-function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled, recentPlaces, cache }) {
+function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled, recentPlaces, cache, inputRef }) {
   const [query, setQuery] = useState(selected?.label ?? '');
   const [searchFarther, setSearchFarther] = useState(false);
   const [results, setResults] = useState([]);
@@ -3110,7 +3129,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
   return (
     <View style={styles.plannerField}>
       <Text style={styles.rowTitle}>{title}</Text>
-      <TextInput accessibilityLabel={title} style={styles.placeInput} value={query}
+      <TextInput ref={inputRef} accessibilityLabel={title} style={styles.placeInput} value={query}
         placeholder={placeholder} placeholderTextColor="#aaa" editable={!disabled}
         autoFocus={autoFocus} autoCorrect={false} onChangeText={(value) => {
           if (selected) onSelect(null);
