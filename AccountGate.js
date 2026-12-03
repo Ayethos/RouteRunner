@@ -135,7 +135,7 @@ export default function AccountGate({ children, backupActions }) {
         if (mode !== 'create') throw new Error('No active session');
         setMode('signIn');
         setNeedsConfirmation(true);
-        setMessage('Check your inbox and spam folder for the confirmation email, then sign in.');
+        setMessage('Already have an account? Sign in below or reset your password. If you’re new to JOYRYDE, check your inbox and spam folder for a confirmation email.');
         return;
       }
       await SecureStore.setItemAsync(SESSION_KEY, result.refresh_token, secureOptions);
@@ -143,6 +143,13 @@ export default function AccountGate({ children, backupActions }) {
       setAccountOpen(false);
       setMode(null);
     } catch (error) {
+      if (mode === 'create' && ['user_already_exists', 'email_exists'].includes(error.code)) {
+        setPassword('');
+        setMode('signIn');
+        setNeedsConfirmation(true);
+        setMessage('Already have an account? Sign in below or reset your password. If you’re new to JOYRYDE, check your inbox and spam folder for a confirmation email.');
+        return;
+      }
       setNeedsConfirmation(error.code === 'email_not_confirmed');
       setMessage(errorMessage(error));
     } finally {
