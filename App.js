@@ -2026,6 +2026,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
           });
           if (photo) await FileSystem.deleteAsync(photo, { idempotent: true }).catch(() => {});
           setSelectedRide((selected) => isSameRide(selected) ? null : selected);
+          setRecapRide((current) => isSameRide(current) ? null : current);
+          setShareRide((current) => isSameRide(current) ? null : current);
         } catch {
           Alert.alert('Could not delete ride', 'Try again.');
         }
@@ -2712,7 +2714,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
           ) : accountId && libraryView === 'profile' ? (
             <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} requestHandle={requestHandle} />
           ) : recapRide ? (
-            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : (
           <ScrollView contentContainerStyle={styles.libraryList}>
             {libraryView === 'settings' ? (
@@ -3519,7 +3521,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle }) {
   );
 }
 
-function RideRecap({ ride, onReplay, onShare, onRename, mapStyle, rank, junctionTilesEnabled }) {
+function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -3603,6 +3605,7 @@ function RideRecap({ ride, onReplay, onShare, onRename, mapStyle, rank, junction
       ) : <Pill label="Customise" onPress={() => { setDraftTitle(ride.title ?? ''); setEditing(true); }} />}
       {paths.length > 0 && <Pill label="Replay on map" primary onPress={onReplay} />}
       <Pill label="Share ride" onPress={onShare} />
+      <Pill label="Delete ride" onPress={onDelete} />
       {photo && <Image source={{ uri: photo }} accessibilityLabel="Photo from this ride" style={styles.rideMemoryPhoto} resizeMode="cover" />}
     </ScrollView>
   );
