@@ -2175,7 +2175,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
-      {navigating && <KeepDirectionsAwake />}
+      {(riding || navigating) && <KeepRideAwake />}
       <MapLibreGL.MapView
         key={mapAttempt}
         contentInset={navigationInset}
@@ -3172,8 +3172,8 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
   );
 }
 
-function KeepDirectionsAwake() {
-  useKeepAwake('route-runner-directions', { suppressDeactivateWarnings: true });
+function KeepRideAwake() {
+  useKeepAwake('joyryde-active-ride', { suppressDeactivateWarnings: true });
   return null;
 }
 
