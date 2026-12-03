@@ -446,11 +446,90 @@ export default function AccountGate({ children, backupActions }) {
   );
   if (!ready) return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
   if (!guest && !session) return welcome;
+  if (session?.user?.id) {
+    return (
+      <RequiredHandle key={session.user.id} requestHandle={requestHandle}>
+        {children(openAccount, session.user.id, requestHandle)}
+        {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
+      </RequiredHandle>
+    );
+  }
   return (
     <>
       {children(openAccount, session?.user?.id ?? null, requestHandle)}
       {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
     </>
+  );
+}
+
+function RequiredHandle({ requestHandle, children }) {
+  const [stage, setStage] = useState('loading');
+  const [draft, setDraft] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const request = useRef(requestHandle);
+  request.current = requestHandle;
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    request.current().then((record) => {
+      if (active) setStage(record ? 'ready' : 'choose');
+    }).catch(() => {
+      if (active) setStage('failed');
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
+  const claim = async () => {
+    if (saving.current) return;
+    const handle = draft.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(handle)) {
+      setMessage('Use 3–24 letters, numbers or underscores.');
+      return;
+    }
+    saving.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      await request.current('POST', handle);
+      setStage('ready');
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  };
+
+  if (stage === 'ready') return children;
+  return (
+    <SafeAreaView style={styles.screen} accessibilityViewIsModal>
+      <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+          <Image source={require('./icon.png')} style={styles.icon} />
+          <Text accessibilityRole="header" style={styles.title}>Choose your @username</Text>
+          {stage === 'loading' ? <ActivityIndicator color="#FF2D95" accessibilityLabel="Checking username" />
+            : stage === 'failed' ? <Text style={styles.detail}>We couldn’t check your username. Check your connection and try again.</Text>
+            : <>
+              <Text style={styles.detail}>Pick a unique handle for JOYRYDE. You can change it once every 30 days.</Text>
+              <TextInput accessibilityLabel="Username" placeholder="@username" placeholderTextColor="#a0a0a8"
+                value={draft} onChangeText={setDraft} autoCapitalize="none" autoCorrect={false}
+                editable={!busy} maxLength={25} style={styles.input} />
+              <Action primary label={busy ? 'Saving…' : 'Claim username'} disabled={busy || !draft.trim()} onPress={claim} />
+              {!!message && <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text>}
+            </>}
+          {(stage === 'failed' || (stage === 'choose' && message && !busy)) && (
+            <Action label="Check again" onPress={() => {
+              setMessage('');
+              setStage('loading');
+              setAttempt((value) => value + 1);
+            }} />
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
