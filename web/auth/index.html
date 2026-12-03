@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#111016">
+<title>Return to JOYRYDE</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center;
+    padding: 24px; color: #fff; font-family: system-ui, sans-serif;
+    background: radial-gradient(ellipse at 50% 72%, #361329, transparent 57%), #111016;
+  }
+  main {
+    width: min(100%, 460px); padding: clamp(24px, 8vw, 44px); border: 1px solid #494050;
+    border-radius: 28px; background: #211c27; box-shadow: 0 24px 80px #09070e99;
+  }
+  .brand { color: #ff7fbb; font-size: .9rem; font-weight: 900; letter-spacing: .16em; }
+  .line {
+    position: relative; width: 56px; height: 6px; margin: 34px 0 28px; border-radius: 10px;
+    background: #ff318d; box-shadow: 0 0 22px #ff318d88;
+  }
+  .line::after {
+    content: ""; position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+    width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: #ff318d;
+  }
+  h1 { margin: 0 0 12px; font-size: clamp(2rem, 8vw, 3rem); letter-spacing: -.055em; line-height: 1.04; }
+  p { margin: 0; line-height: 1.6; color: #ddd4e0; }
+  .button {
+    display: block; margin-top: 26px; padding: 14px 18px; border-radius: 14px;
+    background: #ff528f; color: #1d1018; text-align: center; font-weight: 800; text-decoration: none;
+  }
+  .button:hover { background: #ff82b1; }
+  .button:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+  .hint { margin-top: 13px; font-size: .875rem; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">JOYRYDE</div>
+  <div class="line" aria-hidden="true"></div>
+  <h1 id="title">Back to JOYRYDE</h1>
+  <p id="message">Return to the app and sign in. If you still need to verify your email, request a new confirmation link from the sign-in screen.</p>
+  <a class="button" href="joyryde://">Return to JOYRYDE</a>
+  <p class="hint">If the button doesn’t open the app, switch back to JOYRYDE on your phone.</p>
+</main>
+<script>
+  const query = new URLSearchParams(location.search);
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  // Auth redirects can include credentials. Keep them off the page and out of the app link.
+  if (location.search || location.hash) {
+    history.replaceState(null, '', location.pathname);
+  }
+  if ([query, fragment].some((params) => params.has('error') || params.has('error_code'))) {
+    document.getElementById('title').textContent = 'That link didn’t work';
+    document.getElementById('message').textContent = 'Open JOYRYDE and request a fresh confirmation email from the sign-in screen.';
+  }
+</script>
+</body>
+</html>
