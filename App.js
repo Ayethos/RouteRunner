@@ -2618,6 +2618,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <>
               {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : () => openPlanner()} />}
               <Pill label="Close" disabled={savingRoute} onPress={() => setRoutePreview(null)} />
+              {routePreview.id && <Pill destructive label="Delete route" disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
               {!routePreview.id && <Pill label="Save route" primary disabled={savingRoute} onPress={saveAddressRoute} />}
             </>
           ) : drawing ? (
@@ -2711,7 +2712,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                     <PlaceSearch cache={placeSearchCache} key={editingShortcut} autoFocus nearbyFirst near={searchNear}
                       title="Address" placeholder="Search address or place"
                       selected={null} disabled={savingShortcut} onSelect={saveShortcut} />
-                    {quickPlaces[editingShortcut] && <Pill label={`Remove ${editingShortcut}`}
+                    {quickPlaces[editingShortcut] && <Pill destructive label={`Remove ${editingShortcut}`}
                       disabled={savingShortcut} onPress={() => saveShortcut(null)} />}
                   </>
                 ) : (
@@ -2904,7 +2905,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text accessibilityRole="header" style={styles.libraryTitle} numberOfLines={2}>{rideTitle(rideMenu)}</Text>
                 <Pill label={rideMenu.pinned ? 'Unpin ride' : 'Pin ride'} onPress={() => pinRide(rideMenu)} />
                 <Pill label="Share ride" onPress={() => { setShareRide(rideMenu); setRideMenu(null); }} />
-                <Pill label="Delete ride" onPress={() => { setRideMenu(null); deleteRide(rideMenu); }} />
+                <Pill destructive label="Delete ride" onPress={() => { setRideMenu(null); deleteRide(rideMenu); }} />
                 <Pill label="Cancel" onPress={() => setRideMenu(null)} />
               </View>
             </View>
@@ -3680,7 +3681,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
           </Pressable>
         )} />
       <RiderHandle requestHandle={requestHandle} />
-      {(profile.photo || photo) && !removePhoto && <Pill label="Remove photo" disabled={busy}
+      {(profile.photo || photo) && !removePhoto && <Pill destructive label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
       <Text style={styles.rowDetail}>Your name and photo are saved on this device.</Text>
@@ -3776,7 +3777,7 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
       )}
       {paths.length > 0 && <Pill label="Replay on map" primary onPress={onReplay} />}
       <Pill label="Share ride" onPress={onShare} />
-      <Pill label="Delete ride" onPress={onDelete} />
+      <Pill destructive label="Delete ride" onPress={onDelete} />
       {photo && <Image source={{ uri: photo }} accessibilityLabel="Photo from this ride" style={styles.rideMemoryPhoto} resizeMode="cover" />}
     </ScrollView>
   );
@@ -3937,10 +3938,10 @@ function RoundBtn({ label, onPress, active }) {
     </Pressable>
   );
 }
-function Pill({ label, onPress, primary, disabled = false }) {
+function Pill({ label, onPress, primary, destructive, disabled = false }) {
   return (
-    <Pressable disabled={disabled} onPress={onPress} style={[styles.pill, primary && styles.pillPrimary, disabled && { opacity: 0.5 }]}>
-      <Text style={[styles.pillText, primary && { color: '#fff' }]}>{label}</Text>
+    <Pressable disabled={disabled} onPress={onPress} style={[styles.pill, primary && styles.pillPrimary, destructive && styles.pillDestructive, disabled && { opacity: 0.5 }]}>
+      <Text style={[styles.pillText, (primary || destructive) && { color: '#fff' }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -4115,6 +4116,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#333',
   },
+  pillDestructive: { backgroundColor: '#b42332', borderColor: '#ee6570' },
   pillPrimary: { backgroundColor: PINK, borderColor: PINK },
   pillText: { color: '#fff', fontSize: 16, fontWeight: '700' },
   statsBar: {
