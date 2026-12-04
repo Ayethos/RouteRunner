@@ -407,7 +407,7 @@ export default function AccountGate({ children, backupActions }) {
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
               <Text style={styles.detail}>Friends, messaging and shared routes are planned.</Text>
               <Action label={busy ? 'Signing out…' : 'Sign out'} disabled={busy} onPress={signOut} />
-              <Action label="Delete account" disabled={busy} onPress={confirmDelete} />
+              <Action destructive label="Delete account" disabled={busy} onPress={confirmDelete} />
             </>
           ) : (
             <>
@@ -634,11 +634,11 @@ function DiscoveryBackdrop() {
   );
 }
 
-function Action({ label, onPress, primary, disabled }) {
+function Action({ label, onPress, primary, destructive, disabled }) {
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-      style={[styles.action, primary && styles.primary, disabled && styles.disabled]}>
-      <Text style={[styles.actionText, primary && styles.primaryText]}>{label}</Text>
+      style={[styles.action, primary && styles.primary, destructive && styles.destructive, disabled && styles.disabled]}>
+      <Text style={[styles.actionText, (primary || destructive) && styles.primaryText]}>{label}</Text>
     </Pressable>
   );
 }
@@ -657,6 +657,7 @@ const styles = StyleSheet.create({
   action: { minHeight: 52, borderWidth: 1, borderColor: '#4d4d57', borderRadius: 14, justifyContent: 'center', alignItems: 'center', padding: 10 },
   primary: { backgroundColor: '#FF2D95', borderColor: '#FF2D95' },
   disabled: { opacity: 0.5 },
+  destructive: { backgroundColor: '#b42332', borderColor: '#ee6570' },
   actionText: { color: '#fff', fontWeight: '800', fontSize: 16, textAlign: 'center' },
   primaryText: { color: '#111114' },
   guest: { gap: 12, borderTopWidth: 1, borderColor: '#44444c', paddingTop: 16, marginTop: 4 },
