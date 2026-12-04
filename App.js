@@ -3599,7 +3599,7 @@ function RiderHandle({ requestHandle }) {
   );
 }
 
-function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy }) {
+function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, nameControl }) {
   const avatar = <ProfileAvatar profile={profile} photo={photo} />;
   const badge = <RankBadge rank={rank} />;
   return (
@@ -3618,7 +3618,7 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy }
           </Pressable>
         ) : badge}
       </View>
-      <Text style={styles.rankTitle}>{profile?.name?.trim() || 'Rider'}</Text>
+      {nameControl ?? <Text style={styles.rankTitle}>{profile?.name?.trim() || 'Rider'}</Text>}
       <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
       <RankProgress rank={rank} />
     </View>
@@ -3627,6 +3627,7 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy }
 
 function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank }) {
   const [name, setName] = useState(null);
+  const [editingName, setEditingName] = useState(false);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3655,6 +3656,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
       if (await onSave(draftName, photo, removePhoto)) {
         Keyboard.dismiss();
         setName(null);
+        setEditingName(false);
         setPhoto(null);
         setRemovePhoto(false);
       }
@@ -3666,11 +3668,18 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
       <RiderProfileCard profile={{ name: draftName, photo: removePhoto ? null : profile.photo }}
-        photo={photo?.uri} rank={rank} roads={roads} busy={busy} onPhoto={choosePhoto} onRank={onOpenRank} />
+        photo={photo?.uri} rank={rank} roads={roads} busy={busy} onPhoto={choosePhoto} onRank={onOpenRank}
+        nameControl={editingName ? (
+          <TextInput accessibilityLabel="Display name" value={draftName} onChangeText={setName} editable={!busy}
+            autoFocus placeholder="Rider" placeholderTextColor="#aaa" maxLength={32}
+            style={[styles.profileInput, { alignSelf: 'stretch', textAlign: 'center' }]} />
+        ) : (
+          <Pressable accessibilityRole="button" accessibilityLabel={`Edit display name, ${draftName.trim() || 'Rider'}`}
+            disabled={busy} onPress={() => setEditingName(true)}>
+            <Text style={styles.rankTitle}>{draftName.trim() || 'Rider'}</Text>
+          </Pressable>
+        )} />
       <RiderHandle requestHandle={requestHandle} />
-      <Text style={styles.rowTitle}>Display name</Text>
-      <TextInput accessibilityLabel="Display name" value={draftName} onChangeText={setName} editable={!busy}
-        placeholder="Rider" placeholderTextColor="#aaa" maxLength={32} style={styles.profileInput} />
       {(profile.photo || photo) && !removePhoto && <Pill label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
