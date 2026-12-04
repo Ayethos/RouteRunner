@@ -2209,6 +2209,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const closeLibrary = () => {
+    if (libraryView === 'profileRanks') { setLibraryView('profile'); return; }
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
     else if (recapRide) setRecapRide(null);
@@ -2761,6 +2762,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               style={StyleSheet.absoluteFill} onPress={() => setLibraryView(null)} />
             <SafeAreaView style={styles.drawer}>
               <ScrollView contentContainerStyle={styles.drawerContent} showsVerticalScrollIndicator={false}>
+                {accountId ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel="Open profile"
+                    onPress={() => setLibraryView('profile')}>
+                    <RiderProfileCard profile={profile} rank={rank} roads={rankRoads} />
+                  </Pressable>
+                ) : (
                 <Pressable accessibilityRole="button" accessibilityHint="Shows all ranks and XP requirements"
                   style={({ pressed }) => [styles.drawerRank, pressed && styles.rankPressed]}
                   onPress={() => setLibraryView('ranks')}>
@@ -2769,6 +2776,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <RankProgress rank={rank} />
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
+                )}
                 {[['explore', 'Explore'], ['routes', 'Saved'], ['rides', 'History'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
                   ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
@@ -2791,19 +2799,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   </Pressable>
                 ))}
               </ScrollView>
-              {accountId && <View style={styles.drawerFooter}>
-                <Pressable accessibilityRole="button" style={styles.drawerItem} onPress={() => setLibraryView('profile')}>
-                  <ProfileAvatar profile={profile} small />
-                  <Text style={[styles.rowTitle, styles.profileMenuLabel]}>Profile</Text>
-                  <Text style={styles.rowDetail}>›</Text>
-                </Pressable>
-              </View>}
             </SafeAreaView>
           </View>
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'ranks' ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
@@ -2813,8 +2814,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
-          ) : accountId && libraryView === 'profile' ? (
-            <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} requestHandle={requestHandle} />
+          ) : accountId && (libraryView === 'profile' || libraryView === 'profileRanks') ? (
+            <>
+              <View style={{ flex: 1, display: libraryView === 'profile' ? 'flex' : 'none' }}>
+                <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile}
+                  requestHandle={requestHandle} onOpenRank={() => setLibraryView('profileRanks')} />
+              </View>
+              {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
+            </>
           ) : recapRide ? (
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : libraryView === 'rides' ? (
@@ -3592,7 +3599,33 @@ function RiderHandle({ requestHandle }) {
   );
 }
 
-function RiderProfile({ profile, rank, roads, onSave, requestHandle }) {
+function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy }) {
+  const avatar = <ProfileAvatar profile={profile} photo={photo} />;
+  const badge = <RankBadge rank={rank} />;
+  return (
+    <View style={styles.profileHero}>
+      <View style={styles.profileIdentity}>
+        {onPhoto ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Change profile picture" disabled={busy} onPress={onPhoto}>
+            {avatar}
+            <Text style={[styles.rankLink, { textAlign: 'center' }]}>Change photo</Text>
+          </Pressable>
+        ) : avatar}
+        {onRank ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={`View rank progression for ${rank.name}`} onPress={onRank}>
+            {badge}
+            <Text style={[styles.rankLink, { textAlign: 'center' }]}>View ranks</Text>
+          </Pressable>
+        ) : badge}
+      </View>
+      <Text style={styles.rankTitle}>{profile?.name?.trim() || 'Rider'}</Text>
+      <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
+      <RankProgress rank={rank} />
+    </View>
+  );
+}
+
+function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank }) {
   const [name, setName] = useState(null);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
@@ -3632,20 +3665,12 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle }) {
 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
-      <View style={styles.profileHero}>
-        <View style={styles.profileIdentity}>
-          <ProfileAvatar profile={{ name: draftName, photo: removePhoto ? null : profile.photo }} photo={photo?.uri} />
-          <RankBadge rank={rank} />
-        </View>
-        <Text accessibilityRole="header" style={styles.rankTitle}>{draftName.trim() || 'Rider'}</Text>
-        <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
-        <RankProgress rank={rank} />
-      </View>
+      <RiderProfileCard profile={{ name: draftName, photo: removePhoto ? null : profile.photo }}
+        photo={photo?.uri} rank={rank} roads={roads} busy={busy} onPhoto={choosePhoto} onRank={onOpenRank} />
       <RiderHandle requestHandle={requestHandle} />
       <Text style={styles.rowTitle}>Display name</Text>
       <TextInput accessibilityLabel="Display name" value={draftName} onChangeText={setName} editable={!busy}
         placeholder="Rider" placeholderTextColor="#aaa" maxLength={32} style={styles.profileInput} />
-      <Pill label={profile.photo || photo ? 'Change photo' : 'Choose photo'} disabled={busy} onPress={choosePhoto} />
       {(profile.photo || photo) && !removePhoto && <Pill label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
@@ -4138,7 +4163,7 @@ const styles = StyleSheet.create({
   drawer: { flex: 1, width: '78%', maxWidth: 340, backgroundColor: '#19191d', borderRightWidth: 1, borderColor: '#35353d' },
   drawerContent: { padding: 16, gap: 10 },
   drawerRank: { alignItems: 'center', gap: 8, padding: 14, marginBottom: 6, borderRadius: 20, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
-  drawerFooter: { paddingHorizontal: 16, paddingBottom: 12, paddingTop: 8 },
+
   rankPressed: { opacity: 0.75 },
   rankLink: { color: '#c9b9f2', fontSize: 14, fontWeight: '700' },
   rankMilestone: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: '#484052', backgroundColor: '#24202b' },
@@ -4154,7 +4179,7 @@ const styles = StyleSheet.create({
   profileHero: { alignItems: 'center', padding: 18, gap: 10, borderRadius: 22, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
   profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   profileAvatar: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#413448', borderWidth: 1, borderColor: '#6f5c77' },
-  profileMenuLabel: { flex: 1, marginLeft: 10 },
+
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   libraryList: { padding: 16, gap: 10 },
