@@ -870,10 +870,57 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.30), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
   const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
+  const [selectedFriendId, setSelectedFriendId] = useState(null);
+  const [friendClock, setFriendClock] = useState(Date.now);
+  const [incomingFriendCount, setIncomingFriendCount] = useState(0);
+  const selectedFriendPin = friends.pins.find((pin) => pin.user_id === selectedFriendId);
+
+  useEffect(() => {
+    if (!selectedFriendPin) {
+      if (selectedFriendId) setSelectedFriendId(null);
+      return;
+    }
+    const timer = setInterval(() => setFriendClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [selectedFriendId, selectedFriendPin]);
+
+  useEffect(() => {
+    if (!accountId || libraryView !== 'menu') return;
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const rows = await requestSocial('list');
+        if (active) setIncomingFriendCount(rows.filter(({ status }) => status === 'incoming').length);
+      } catch {
+        // Keep the last known count if the network is temporarily unavailable.
+      } finally {
+        loading = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => { active = false; clearInterval(timer); };
+  }, [accountId, libraryView, requestSocial]);
+
+  const centreFriend = () => {
+    if (!selectedFriendPin || selectedFriendPin.expires <= Date.now()) return;
+    const centerCoordinate = [selectedFriendPin.lon, selectedFriendPin.lat];
+    startupCameraPending.current = false;
+    setFollow(false);
+    requestAnimationFrame(() => {
+      if (selectedFriendPin.expires > Date.now()) {
+        cameraRef.current?.setCamera({ centerCoordinate, zoomLevel: 15, animationDuration: 450 });
+      }
+    });
+  };
+
   const friendLocations = {
     type: 'FeatureCollection',
     features: friends.pins.map(({ user_id, handle, lon, lat }) => ({
-      type: 'Feature', id: user_id, properties: { name: `@${handle}` },
+      type: 'Feature', id: user_id, properties: { name: `@${handle}`, userId: user_id },
       geometry: { type: 'Point', coordinates: [lon, lat] },
     })),
   };
@@ -2323,7 +2370,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </MapLibreGL.ShapeSource>
         )}
         {friends.pins.length > 0 && (
-          <MapLibreGL.ShapeSource id="friend-locations" shape={friendLocations}>
+          <MapLibreGL.ShapeSource id="friend-locations" shape={friendLocations}
+            hitbox={{ width: 44, height: 44 }} onPress={({ features }) => {
+              const pin = features?.[0]?.properties?.userId;
+              if (pin && !drawing) {
+                setFriendClock(Date.now());
+                setSelectedFriendId(pin);
+              }
+            }}>
             <MapLibreGL.CircleLayer id="friend-pin" style={{ circleRadius: 8, circleColor: '#bf9bff',
               circleStrokeColor: '#281838', circleStrokeWidth: 2 }} />
             <MapLibreGL.SymbolLayer id="friend-pin-name" style={{ textField: ['get', 'name'],
@@ -2357,6 +2411,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
+        {selectedFriendPin && selectedFriendPin.expires > friendClock && (
+          <View style={styles.friendPinCard}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>@{selectedFriendPin.handle}</Text>
+              <Text style={styles.rowDetail}>Updated {Math.max(0, Math.floor((friendClock - (selectedFriendPin.expires - 20000)) / 1000))} sec ago</Text>
+            </View>
+            <Pressable accessibilityRole="button" onPress={centreFriend} style={styles.friendPinAction}>
+              <Text style={styles.retryText}>Centre map</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close friend details"
+              onPress={() => setSelectedFriendId(null)} style={styles.friendPinAction}>
+              <Text style={styles.rowTitle}>×</Text>
+            </Pressable>
+          </View>
+        )}
         {accountId && riding && <View pointerEvents="box-none" style={styles.rideSharingControl}>
           <Pill label={friends.starting ? 'Starting share…' : friends.sharing ? 'Sharing · Go ghost' : 'Ghost Mode · Share ride'}
             disabled={friends.starting} onPress={friends.toggle} />
@@ -2700,7 +2769,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <RankProgress rank={rank} />
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
-                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ...(accountId ? [['friends', 'Friends']] : []),
+                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
                   ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
@@ -2741,7 +2810,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} />
+            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && libraryView === 'profile' ? (
@@ -3891,6 +3960,9 @@ function Stat({ label, value }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
+  friendPinCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: '#292330',
+    borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6 },
+  friendPinAction: { minHeight: 44, minWidth: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
   rideSharingControl: { alignItems: 'center', paddingTop: 8 },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
