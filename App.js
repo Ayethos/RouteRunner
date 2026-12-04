@@ -2,6 +2,7 @@ import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunct
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
+import { FriendsPanel, useFriendSharing } from './Friends';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -662,12 +663,12 @@ const exploreShade = {
 // ---- App -----------------------------------------------------------------
 export default function App() {
   const backupActions = useRef(null);
-  return <AccountGate backupActions={backupActions}>{(openAccount, accountId, requestHandle) => (
-    <JoyRyde key={accountId ?? 'guest'} accountId={accountId} openAccount={openAccount} backupActions={backupActions} requestHandle={requestHandle} />
+  return <AccountGate backupActions={backupActions}>{(openAccount, accountId, requestHandle, requestSocial) => (
+    <JoyRyde key={accountId ?? 'guest'} accountId={accountId} openAccount={openAccount} backupActions={backupActions} requestHandle={requestHandle} requestSocial={requestSocial} />
   )}</AccountGate>;
 }
 
-function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
+function JoyRyde({ openAccount, accountId, backupActions, requestHandle, requestSocial }) {
   const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
   const cameraRef = useRef(null);
   const startupCameraPending = useRef(true);
@@ -868,6 +869,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
   const followsCourse = navigating || riding;
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.30), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
+  const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
+  const friendLocations = {
+    type: 'FeatureCollection',
+    features: friends.pins.map(({ user_id, handle, lon, lat }) => ({
+      type: 'Feature', id: user_id, properties: { name: `@${handle}` },
+      geometry: { type: 'Point', coordinates: [lon, lat] },
+    })),
+  };
   const [rerouteStatus, setRerouteStatus] = useState(null);
 
   const activeLines = navigation?.lines;
@@ -1582,6 +1591,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
     backgroundRideRef.current = false;
     setScreenLockRecording(false);
     ridingRef.current = false;
+    friends.stop();
     setRiding(false);
     setRideEndPrompt(null);
     setPeakBadge(null);
@@ -2312,6 +2322,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
             }} />
           </MapLibreGL.ShapeSource>
         )}
+        {friends.pins.length > 0 && (
+          <MapLibreGL.ShapeSource id="friend-locations" shape={friendLocations}>
+            <MapLibreGL.CircleLayer id="friend-pin" style={{ circleRadius: 8, circleColor: '#bf9bff',
+              circleStrokeColor: '#281838', circleStrokeWidth: 2 }} />
+            <MapLibreGL.SymbolLayer id="friend-pin-name" style={{ textField: ['get', 'name'],
+              textFont: ['Noto Sans Regular'], textAnchor: 'top', textOffset: [0, 0.9], textSize: 13,
+              textColor: '#fff', textHaloColor: '#241a33', textHaloWidth: 2 }} />
+          </MapLibreGL.ShapeSource>
+        )}
       </MapLibreGL.MapView>
 
       {/* Top row */}
@@ -2337,6 +2356,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
             }} />
           </View>
         )}
+
+        {accountId && riding && <View pointerEvents="box-none" style={styles.rideSharingControl}>
+          <Pill label={friends.starting ? 'Starting share…' : friends.sharing ? 'Sharing · Go ghost' : 'Ghost Mode · Share ride'}
+            disabled={friends.starting} onPress={friends.toggle} />
+        </View>}
 
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
@@ -2676,7 +2700,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
                   <RankProgress rank={rank} />
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
-                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
+                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ...(accountId ? [['friends', 'Friends']] : []),
+                  ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
                       if (page === 'exploration') {
@@ -2709,12 +2734,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
         ) : (
         <SafeAreaView style={styles.root}>
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'ranks' ? 'Ride ranks' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : libraryView === 'ranks' ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
+          ) : libraryView === 'friends' ? (
+            <FriendsPanel requestSocial={requestSocial} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && libraryView === 'profile' ? (
@@ -2757,6 +2784,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
                 <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
+                <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -3863,6 +3891,7 @@ function Stat({ label, value }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
+  rideSharingControl: { alignItems: 'center', paddingTop: 8 },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
