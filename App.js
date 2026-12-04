@@ -2063,7 +2063,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const renameRide = async (ride, title) => {
     await updateRides((all) => all.map((item) =>
-      rideKey(item) === rideKey(ride) ? { ...item, title } : item));
+      rideKey(item) === rideKey(ride) ? { ...item, title: title.trim() || null } : item));
   };
 
   const rememberRidePhoto = async (ride, sourceUri) => {
@@ -3734,8 +3734,7 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
           ) : (
             <Pressable accessibilityRole="button" accessibilityLabel={`Rename ride: ${rideTitle(ride)}`}
               onPress={() => { setDraftTitle(rideTitle(ride)); setEditing(true); }}>
-              <Text style={styles.recapTitle}>{rideTitle(ride)}</Text>
-              <Text style={styles.retryText}>Rename</Text>
+              <Text style={styles.recapTitle}>{rideTitle(ride)}{'\u00a0'}<Text style={styles.rideTitlePencil} accessibilityElementsHidden importantForAccessibility="no">✎</Text></Text>
             </Pressable>
           )}
           <Text style={styles.rowDetail}>
@@ -4143,6 +4142,7 @@ const styles = StyleSheet.create({
   recap: { padding: 16, gap: 14 },
   recapHero: { padding: 16, borderRadius: 20, borderWidth: 1, borderColor: '#4f2640', backgroundColor: '#20131e', gap: 8 },
   recapHeroHeader: { gap: 4 },
+  rideTitlePencil: { color: '#c6c2cc', fontSize: 16, fontWeight: '400' },
   recapTitle: { color: '#fff', fontWeight: '800', fontSize: 30 },
   recapMapContainer: { alignItems: 'center', gap: 6, marginTop: 6 },
   recapTrace: { overflow: 'hidden', justifyContent: 'center', backgroundColor: '#211b24', borderWidth: 1, borderColor: '#655263' },
