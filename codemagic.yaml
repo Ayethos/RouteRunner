@@ -4,7 +4,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      node: 20
+      node: 22
       xcode: latest
       cocoapods: default
     scripts:
@@ -51,7 +51,7 @@ workflows:
       vars:
         BUNDLE_ID: com.artism.unlockmap
         EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
-      node: 20
+      node: 22
       xcode: '27.2'
       cocoapods: default
     scripts:
@@ -120,7 +120,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 10
     environment:
-      node: 20
+      node: 22
     scripts:
       - name: Install JS dependencies
         script: npm install
@@ -136,7 +136,7 @@ workflows:
         - android_preview
       vars:
         EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
-      node: 20
+      node: 22
       java: 17
     scripts:
       - name: Check navigation configuration
