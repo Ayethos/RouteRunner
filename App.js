@@ -1594,6 +1594,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
       date,
       seconds: Math.floor((date - rideStartedAt.current) / 1000),
       line: rideLineRef.current,
+      defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
       unlockCount: GEOAPIFY_TEST_KEY && (discoveryAllowed.current || rideUnlocks.current.size || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current)) ? rideUnlocks.current.size : null,
       unlockLines: [...rideUnlocks.current.values()].flat(),
       appliedMatchBatches: [...appliedRideBatches.current],
@@ -2831,6 +2832,7 @@ function placeResultDetails(place, businessName, label) {
   return {
     title,
     locality: showLocality ? locality : null,
+    suburbName: locality || null,
     address: address && searchName(address) !== searchName(title) ? address : null,
   };
 }
@@ -3235,8 +3237,31 @@ function ridePhotoUri(file) {
   return FileSystem.documentDirectory + file;
 }
 
+function defaultRideTitle(line, places) {
+  if (line.length < 2) return null;
+  const localityAt = (point) => {
+    let nearest = 150;
+    let locality = null;
+    for (const place of places) {
+      const name = place?.suburbName || place?.locality;
+      if (!name || !place.point) continue;
+      const distance = distM(point, place.point);
+      if (distance <= nearest) {
+        nearest = distance;
+        locality = name;
+      }
+    }
+    return locality;
+  };
+  const start = localityAt(line[0]);
+  const end = localityAt(line.at(-1));
+  if (start && end && start.toLowerCase() !== end.toLowerCase()) return `${start} to ${end}`;
+  return start || end ? `${start || end} ride` : null;
+}
+
 function rideTitle(ride) {
   if (ride.title?.trim()) return ride.title.trim();
+  if (ride.defaultTitle) return ride.defaultTitle;
   const hour = new Date(ride.startedAt ?? ride.date).getHours();
   return `${hour < 5 || hour >= 20 ? 'Night' : hour < 12 ? 'Morning' : hour < 17 ? 'Afternoon' : 'Evening'} ride`;
 }
