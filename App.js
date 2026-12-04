@@ -3827,17 +3827,22 @@ function RideShare({ ride, onPhoto }) {
     ['Top speed', Number.isFinite(ride.top) ? formatSpeed(ride.top) : '–'],
   ];
 
-  const takePhoto = async () => {
+  const chooseBackgroundPhoto = async (fromCamera) => {
     if (working.current) return;
     working.current = true;
     setBusy(true);
     try {
-      const { granted } = await ImagePicker.requestCameraPermissionsAsync();
-      if (!granted) {
-        Alert.alert('Camera access needed', 'Allow camera access in Settings to take a background photo.');
-        return;
+      if (fromCamera) {
+        const { granted } = await ImagePicker.requestCameraPermissionsAsync();
+        if (!granted) {
+          Alert.alert('Camera access needed', 'Allow camera access in Settings to take a background photo.');
+          return;
+        }
       }
-      const result = await ImagePicker.launchCameraAsync({ quality: 0.85, allowsEditing: false });
+      const options = { mediaTypes: ['images'], quality: 0.85, allowsEditing: false };
+      const result = fromCamera
+        ? await ImagePicker.launchCameraAsync(options)
+        : await ImagePicker.launchImageLibraryAsync(options);
       if (!result.canceled && result.assets[0]?.uri) {
         setPhotoReady(false);
         const snapshot = result.assets[0].uri;
@@ -3849,7 +3854,7 @@ function RideShare({ ride, onPhoto }) {
         }
       }
     } catch {
-      Alert.alert('Could not open camera', 'Try again, or share with a transparent background.');
+      Alert.alert(fromCamera ? 'Could not open camera' : 'Could not open photo library', 'Try again, or share with a transparent background.');
     } finally {
       working.current = false;
       setBusy(false);
@@ -3887,7 +3892,7 @@ function RideShare({ ride, onPhoto }) {
               onLoad={() => setPhotoReady(true)} onError={() => {
                 setPhoto(null);
                 setPhotoReady(true);
-                Alert.alert('Photo could not load', 'Take another photo or share the transparent image.');
+                Alert.alert('Photo could not load', 'Choose another photo or share the transparent image.');
               }} />
           )}
           <View style={styles.shareHeading}>
@@ -3909,7 +3914,8 @@ function RideShare({ ride, onPhoto }) {
           </View>
         </View>
       </View>
-      <Pill label="Take background photo" disabled={busy} onPress={takePhoto} />
+      <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
+      <Pill label="Choose from photo library" disabled={busy} onPress={() => chooseBackgroundPhoto(false)} />
       {photo && <Pill label="Use transparent background" disabled={busy} onPress={() => { setPhoto(null); setPhotoReady(true); }} />}
       <Pill label="Share PNG" primary disabled={busy || !photoReady} onPress={share} />
     </ScrollView>
