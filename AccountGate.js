@@ -108,28 +108,34 @@ export default function AccountGate({ children, backupActions }) {
     return () => { mounted = false; };
   }, []);
 
-  const requestHandle = useCallback(async (method = 'GET', handle) => {
+  const accountData = useCallback(async (path, method, payload, refreshAllowed = true) => {
     const userId = session?.user?.id;
-    if (!userId || !session?.access_token) throw new Error('Sign in again to use your handle.');
+    if (!userId || !session?.access_token) throw new Error('Sign in again to continue.');
     const request = async (token) => {
-      const filter = method === 'POST' ? '' : `&user_id=eq.${encodeURIComponent(userId)}`;
-      const response = await fetch(`${AUTH_URL}/rest/v1/rider_handles?select=handle,changed_at${filter}`, {
-        method,
-        headers: { apikey: AUTH_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-          Prefer: 'return=representation' },
-        body: method === 'GET' ? undefined : JSON.stringify(method === 'POST' ? { user_id: userId, handle } : { handle }),
-      });
-      return { status: response.status, ok: response.ok, data: await response.json() };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(`${AUTH_URL}/rest/v1/${path}`, {
+          method,
+          headers: { apikey: AUTH_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+            Prefer: 'return=representation' },
+          body: payload ? JSON.stringify(payload) : undefined,
+          signal: controller.signal,
+        });
+        return { status: response.status, ok: response.ok, data: await response.json() };
+      } finally {
+        clearTimeout(timer);
+      }
     };
     let result = await request(session.access_token);
-    if (result.status === 401 && !writing.current) {
+    if (result.status === 401 && refreshAllowed && !writing.current) {
       writing.current = true;
       setBusy(true);
       try {
         const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
-        if (!refresh) throw new Error('Sign in again to use your handle.');
+        if (!refresh) throw new Error('Sign in again to continue.');
         const next = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
-        if (next.user?.id !== userId) throw new Error('Your account changed. Reopen your profile.');
+        if (next.user?.id !== userId) throw new Error('Your account changed.');
         await SecureStore.setItemAsync(SESSION_KEY, next.refresh_token, secureOptions);
         setSession(next);
         result = await request(next.access_token);
@@ -138,6 +144,14 @@ export default function AccountGate({ children, backupActions }) {
         setBusy(false);
       }
     }
+    return result;
+  }, [session]);
+
+  const requestHandle = useCallback(async (method = 'GET', handle) => {
+    const userId = session?.user?.id;
+    const filter = method === 'POST' ? '' : `&user_id=eq.${encodeURIComponent(userId)}`;
+    const result = await accountData(`rider_handles?select=handle,changed_at${filter}`, method,
+      method === 'GET' ? undefined : method === 'POST' ? { user_id: userId, handle } : { handle });
     if (!result.ok) {
       if (result.data?.code === '23505') throw new Error('That username is already taken. Try another or reload your profile.');
       if (result.data?.message === 'handle_cooldown') throw new Error('You can change your username once every 30 days.');
@@ -146,7 +160,15 @@ export default function AccountGate({ children, backupActions }) {
     const row = result.data?.[0] ?? null;
     if (method !== 'GET' && !row) throw new Error('Could not save your username. Reopen your profile and try again.');
     return row;
-  }, [session]);
+  }, [accountData, session?.user?.id]);
+
+  const requestSocial = useCallback(async (action, args = {}) => {
+    const result = await accountData('rpc/rider_social', 'POST', { action, args }, action !== 'start' && action !== 'update');
+    if (result.ok) return result.data;
+    if (result.data?.message === 'social_handle_not_found') throw new Error('No rider found with that username.');
+    if (result.data?.message === 'social_pending_limit') throw new Error('You have too many pending friend requests.');
+    throw new Error('Friends are temporarily unavailable. Try again.');
+  }, [accountData]);
 
   const enterAsGuest = async () => {
     if (writing.current) return;
@@ -449,14 +471,14 @@ export default function AccountGate({ children, backupActions }) {
   if (session?.user?.id) {
     return (
       <RequiredHandle key={session.user.id} requestHandle={requestHandle}>
-        {children(openAccount, session.user.id, requestHandle)}
+        {children(openAccount, session.user.id, requestHandle, requestSocial)}
         {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
       </RequiredHandle>
     );
   }
   return (
     <>
-      {children(openAccount, session?.user?.id ?? null, requestHandle)}
+      {children(openAccount, session?.user?.id ?? null, requestHandle, requestSocial)}
       {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
     </>
   );
