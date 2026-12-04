@@ -2619,13 +2619,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : () => openPlanner()} />}
               <Pill label="Close" disabled={savingRoute} onPress={() => setRoutePreview(null)} />
               {routePreview.id && <Pill destructive label="Delete route" disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
-              {!routePreview.id && <Pill label="Save route" primary disabled={savingRoute} onPress={saveAddressRoute} />}
+              {!routePreview.id && <SaveRouteButton busy={savingRoute} onPress={saveAddressRoute} />}
             </>
           ) : drawing ? (
             <>
               <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); }} />
               <Pill label="Undo" disabled={savingRoute || !draft.length} onPress={() => setDraft((d) => d.slice(0, -1))} />
-              <Pill label={savingRoute ? "Finding roads…" : "Save route"} primary disabled={savingRoute || draft.length < 2} onPress={saveRoute} />
+              <SaveRouteButton busy={savingRoute} disabled={draft.length < 2} onPress={saveRoute} />
             </>
           ) : riding ? (
             <>
@@ -3931,6 +3931,22 @@ function RideShare({ ride, onPhoto }) {
   );
 }
 
+function SaveRouteButton({ onPress, busy, disabled }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel="Save route"
+      accessibilityState={{ disabled: Boolean(busy || disabled), busy: Boolean(busy) }}
+      disabled={busy || disabled} onPress={onPress}
+      style={({ pressed }) => [styles.saveRouteIconButton, (pressed || disabled) && { opacity: 0.65 }]}>
+      {busy ? <ActivityIndicator size="small" color="#fff" /> : (
+        <Svg width={22} height={22} viewBox="0 0 24 24">
+          <Path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M7 3v6h9V3 M7 21v-7h10v7"
+            fill="none" stroke="#fff" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+        </Svg>
+      )}
+    </Pressable>
+  );
+}
+
 function RoundBtn({ label, onPress, active }) {
   return (
     <Pressable onPress={onPress} style={[styles.round, active && { borderColor: PINK }]}>
@@ -4087,6 +4103,8 @@ const styles = StyleSheet.create({
   speedometerStandalone: { alignSelf: 'center', marginBottom: 8 },
   speedometerSideLeft: { flex: 1, alignItems: 'flex-start' },
   speedometerSideRight: { flex: 1, alignItems: 'flex-end' },
+  saveRouteIconButton: { width: 48, height: 48, borderRadius: 15, alignItems: 'center',
+    justifyContent: 'center', backgroundColor: '#222126', borderWidth: 1, borderColor: '#5b5862' },
   bottomRow: {
     flexDirection: 'row',
     alignItems: 'center',
