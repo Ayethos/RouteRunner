@@ -762,6 +762,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
   const [rides, setRides] = useState([]);
   const rideWrites = useRef(Promise.resolve());
   const [libraryView, setLibraryView] = useState(null);
+  const rideHistoryOffset = useRef(0);
+
+  useEffect(() => {
+    if (libraryView !== 'rides') rideHistoryOffset.current = 0;
+  }, [libraryView]);
   const [simplifiedMap, setSimplifiedMap] = useState(null);
   const [showDiscoveredRoads, setShowDiscoveredRoads] = useState(null);
   const savingRoadVisibility = useRef(false);
@@ -2715,6 +2720,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
             <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile} requestHandle={requestHandle} />
           ) : recapRide ? (
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+          ) : libraryView === 'rides' ? (
+            <RideHistory rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu}
+              scrollOffset={rideHistoryOffset} />
           ) : (
           <ScrollView contentContainerStyle={styles.libraryList}>
             {libraryView === 'settings' ? (
@@ -2780,9 +2788,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle }) {
                   </Pressable>
                 );
               }) : <Text style={styles.rowDetail}>No saved routes yet. Use Where to? on the map to plan one.</Text>
-            ) : (
-              <RideHistory rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu} />
-            )}
+            ) : null}
           </ScrollView>
           )}
           {rideMenu && (
@@ -3611,10 +3617,15 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
   );
 }
 
-function RideHistory({ rides, selectedRide, onOpen, onMenu }) {
-  if (!rides.length) return <Text style={styles.rowDetail}>No rides yet. Start a ride from the map.</Text>;
+function RideHistory({ rides, selectedRide, onOpen, onMenu, scrollOffset }) {
+  const initialOffset = useRef({ x: 0, y: scrollOffset.current }).current;
   return (
-    <>
+    <ScrollView contentContainerStyle={styles.libraryList} contentOffset={initialOffset}
+      scrollEventThrottle={16} onScroll={({ nativeEvent }) => {
+        scrollOffset.current = Math.max(0, nativeEvent.contentOffset.y);
+      }}>
+      {!rides.length ? <Text style={styles.rowDetail}>No rides yet. Start a ride from the map.</Text> : (
+      <>
       <Text style={styles.rowDetail}>Tap to view a ride. Press and hold for ride options.</Text>
       {rideSections(rides).map(([heading, entries]) => (
         <View key={heading} style={styles.historySection}>
@@ -3637,7 +3648,9 @@ function RideHistory({ rides, selectedRide, onOpen, onMenu }) {
           ))}
         </View>
       ))}
-    </>
+      </>
+      )}
+    </ScrollView>
   );
 }
 
