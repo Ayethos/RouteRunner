@@ -1727,15 +1727,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   };
 
+  const savedPreview = routePreview && (routePreview.id || routes.some((route) => isSameSavedRoute(route, routePreview)));
   const saveAddressRoute = async () => {
-    if (!routePreview || routePreview.id || savingRouteRef.current) return;
+    if (!routePreview || savedPreview || savingRouteRef.current) return;
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
       const next = [...routes, { id: String(Date.now()), ...routePreview }];
       await AsyncStorage.setItem(ROUTES_KEY, JSON.stringify(next));
       setRoutes(next);
-      setRoutePreview(null);
     } catch {
       Alert.alert('Could not save route', 'Try saving again.');
     } finally {
@@ -2553,19 +2553,35 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <Text style={styles.loopEstimate} numberOfLines={2}>{routePreview.name}</Text>
             )}
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
-            {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
-              <RouteSegments label="Route mode" selected={directionsMode} disabled={savingRoute}
-                options={[['direct', 'Direct'], ['explore', 'Explore']]}
-                onChange={(mode) => updateRoutePreferences(mode, avoidDirectionTolls)} />
-            )}
-            <RouteSegments label="Toll roads" selected={routePreview.loop ? routePreview.avoidTolls : avoidDirectionTolls} disabled={savingRoute}
-              options={[[false, 'Allow tolls'], [true, 'Avoid tolls']]}
-              onChange={(avoidTolls) => {
-                if (!routePreview.loop) void updateRoutePreferences(directionsMode, avoidTolls);
-                else if (avoidTolls !== avoidExploreTolls) void generateLoops(false, avoidTolls);
-              }} />
-            <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
-              onPress={() => startDirections(routePreview)} />
+            <View style={styles.previewCloseRow}>
+              {routePreview.id && <Pill destructive label="Delete route" disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
+              <Pressable accessibilityRole="button" accessibilityLabel="Close route preview" disabled={savingRoute}
+                style={styles.previewClose} onPress={() => {
+                  setRoutePreview(null);
+                  if (routePreview.loop && exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
+                }}>
+                <FrostedBackdrop tintStyle={styles.searchGlassTint} />
+                <Text style={styles.previewCloseText}>×</Text>
+              </Pressable>
+            </View>
+            <View style={styles.previewActionRow}>
+              {!routePreview.loop && (routePreview.waypoints?.length ?? 2) === 2 && (
+                <PreviewToggle label="Explore" active={directionsMode === 'explore'} disabled={savingRoute}
+                  onPress={() => updateRoutePreferences(directionsMode === 'explore' ? 'direct' : 'explore', avoidDirectionTolls)} />
+              )}
+              <PreviewToggle label="Avoid tolls" active={routePreview.loop ? routePreview.avoidTolls : avoidDirectionTolls} disabled={savingRoute}
+                onPress={() => {
+                  if (routePreview.loop) void generateLoops(false, !routePreview.avoidTolls);
+                  else void updateRoutePreferences(directionsMode, !avoidDirectionTolls);
+                }} />
+            </View>
+            <View style={styles.previewActionRow}>
+              <View style={{ flex: 1 }}>
+                <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
+                  onPress={() => startDirections(routePreview)} />
+              </View>
+              <SaveRouteButton busy={savingRoute && !savedPreview} saved={Boolean(savedPreview)} onPress={saveAddressRoute} />
+            </View>
           </View>
         )}
         {exploration && !navigation && (
@@ -2596,7 +2612,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
         {/* Bottom controls */}
-        {(riding || drawing || routePreview && !navigation || pendingRideSave && (exploration || navigation)) && (
+        {((riding || drawing || pendingRideSave && (exploration || navigation)) &&
+          (!routePreview || navigation || rideEndPrompt)) && (
         <View style={styles.bottomRow} pointerEvents="box-none">
           {riding && rideEndPrompt ? (
             <View style={styles.rideEndCard}>
@@ -2614,13 +2631,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rideEndKeepText}>Keep recording</Text>
               </Pressable>
             </View>
-          ) : routePreview && !navigation ? (
-            <>
-              {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : () => openPlanner()} />}
-              <Pill label="Close" disabled={savingRoute} onPress={() => setRoutePreview(null)} />
-              {routePreview.id && <Pill destructive label="Delete route" disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
-              {!routePreview.id && <SaveRouteButton busy={savingRoute} onPress={saveAddressRoute} />}
-            </>
           ) : drawing ? (
             <>
               <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); }} />
@@ -3931,16 +3941,39 @@ function RideShare({ ride, onPhoto }) {
   );
 }
 
-function SaveRouteButton({ onPress, busy, disabled }) {
+function isSameSavedRoute(route, preview) {
+  const first = route.waypoints;
+  const second = preview.waypoints;
+  if (!first?.length || !second?.length || Boolean(route.loop) !== Boolean(preview.loop)) return false;
+  if (route.loop) {
+    return first.length === second.length && first.every((point, index) => distM(point, second[index]) <= 40);
+  }
+  const addressRoute = first.length === 2 && second.length === 2 && !/^Route \d+$/.test(route.name ?? '');
+  if (!addressRoute) return false;
+  const sameAddress = searchName(route.name ?? '') === searchName(preview.name ?? '');
+  return distM(first.at(-1), second.at(-1)) <= (sameAddress ? 40 : 8);
+}
+
+function PreviewToggle({ label, active, disabled, onPress }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Save route"
-      accessibilityState={{ disabled: Boolean(busy || disabled), busy: Boolean(busy) }}
-      disabled={busy || disabled} onPress={onPress}
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: Boolean(active), disabled }}
+      disabled={disabled} onPress={onPress}
+      style={({ pressed }) => [styles.previewToggle, active && styles.directionSegmentSelected, (pressed || disabled) && { opacity: 0.7 }]}>
+      <Text style={[styles.directionSegmentText, active && styles.directionSegmentTextSelected]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function SaveRouteButton({ onPress, busy, disabled, saved }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={saved ? 'Route saved' : 'Save route'}
+      accessibilityState={{ disabled: Boolean(busy || disabled || saved), busy: Boolean(busy) }}
+      disabled={busy || disabled || saved} onPress={onPress}
       style={({ pressed }) => [styles.saveRouteIconButton, (pressed || disabled) && { opacity: 0.65 }]}>
       {busy ? <ActivityIndicator size="small" color="#fff" /> : (
         <Svg width={22} height={22} viewBox="0 0 24 24">
           <Path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M7 3v6h9V3 M7 21v-7h10v7"
-            fill="none" stroke="#fff" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+            fill="none" stroke={saved ? '#ffd54d' : '#fff'} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
         </Svg>
       )}
     </Pressable>
@@ -4057,7 +4090,14 @@ const styles = StyleSheet.create({
   exploreMetric: { color: '#d2d2d8', fontSize: 12 },
   exploreActions: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
-  startDirections: { alignSelf: 'center', width: '84%', maxWidth: 300, marginBottom: 8, gap: 6 },
+  startDirections: { marginHorizontal: 16, marginBottom: 8, gap: 8 },
+  previewCloseRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
+  previewClose: { width: 48, height: 48, borderRadius: 24, overflow: 'hidden', borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.3)', alignItems: 'center', justifyContent: 'center' },
+  previewCloseText: { color: '#fff', fontSize: 28, lineHeight: 31, fontWeight: '500' },
+  previewActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  previewToggle: { flex: 1, minHeight: 46, paddingHorizontal: 12, alignItems: 'center',
+    justifyContent: 'center', borderRadius: 23, backgroundColor: '#222126', borderWidth: 1, borderColor: '#5b5862' },
   directionOptions: { flexDirection: 'row', padding: 3, gap: 3, backgroundColor: '#201b27', borderWidth: 1, borderColor: '#53495b', borderRadius: 16 },
   directionSegment: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 8, borderRadius: 12 },
   directionSegmentSelected: { backgroundColor: '#69ccff' },
