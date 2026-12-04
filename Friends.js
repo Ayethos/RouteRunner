@@ -135,7 +135,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   return { pins, sharing, starting, toggle, stop };
 }
 
-export function FriendsPanel({ requestSocial }) {
+export function FriendsPanel({ requestSocial, onIncomingCount }) {
   const [handle, setHandle] = useState('');
   const [rows, setRows] = useState([]);
   const [message, setMessage] = useState('');
@@ -151,7 +151,9 @@ export function FriendsPanel({ requestSocial }) {
     setMessage('');
     try {
       if (action) await request.current(action, args);
-      setRows(await request.current('list'));
+      const next = await request.current('list');
+      setRows(next);
+      onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
       if (action === 'request') setHandle('');
     } catch (error) {
       setMessage(error.message || 'Could not load friends. Try again.');
@@ -159,7 +161,7 @@ export function FriendsPanel({ requestSocial }) {
       pending.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [onIncomingCount]);
 
   useEffect(() => { void change(); }, [change]);
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
