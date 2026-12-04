@@ -3586,7 +3586,22 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.recap}>
       <View style={styles.recapHero}>
         <View style={styles.recapHeroHeader}>
-          <Text accessibilityRole="header" style={styles.recapTitle}>{rideTitle(ride)}</Text>
+          {editing ? (
+        <View style={styles.libraryRow}>
+          <Text style={styles.rowTitle}>Ride title</Text>
+          <TextInput value={draftTitle} autoFocus editable={!saving} maxLength={60} onChangeText={setDraftTitle}
+            accessibilityLabel="Ride title" placeholder="Leave blank to use the default title"
+            placeholderTextColor="#aaa" style={styles.placeInput} />
+          <Pill label={saving ? 'Saving…' : 'Save title'} primary disabled={saving} onPress={saveTitle} />
+          <Pill label="Cancel" disabled={saving} onPress={() => setEditing(false)} />
+        </View>
+          ) : (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Rename ride: ${rideTitle(ride)}`}
+              onPress={() => { setDraftTitle(rideTitle(ride)); setEditing(true); }}>
+              <Text style={styles.recapTitle}>{rideTitle(ride)}</Text>
+              <Text style={styles.retryText}>Rename</Text>
+            </Pressable>
+          )}
           <Text style={styles.rowDetail}>
             {new Date(ride.startedAt ?? ride.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
           </Text>
@@ -3624,16 +3639,6 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
           </View>
         </View>
       )}
-      {editing ? (
-        <View style={styles.libraryRow}>
-          <Text style={styles.rowTitle}>Ride title</Text>
-          <TextInput value={draftTitle} autoFocus editable={!saving} maxLength={60} onChangeText={setDraftTitle}
-            accessibilityLabel="Ride title" placeholder="Leave blank to use the default title"
-            placeholderTextColor="#aaa" style={styles.placeInput} />
-          <Pill label={saving ? 'Saving…' : 'Save title'} primary disabled={saving} onPress={saveTitle} />
-          <Pill label="Cancel" disabled={saving} onPress={() => setEditing(false)} />
-        </View>
-      ) : <Pill label="Customise" onPress={() => { setDraftTitle(ride.title ?? ''); setEditing(true); }} />}
       {paths.length > 0 && <Pill label="Replay on map" primary onPress={onReplay} />}
       <Pill label="Share ride" onPress={onShare} />
       <Pill label="Delete ride" onPress={onDelete} />
