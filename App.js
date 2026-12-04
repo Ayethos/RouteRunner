@@ -1895,6 +1895,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setFollow(true);
   };
 
+  const toggleExplore = () => {
+    if (findingLoops) return;
+    setLibraryView(null);
+    setExploration(null);
+    if (explore && routePreview?.loop) setRoutePreview(null);
+    setExplore(!explore);
+    if (!explore && !navigation && !routePreview) {
+      if (exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
+      else if (currentPoint.current && GEOAPIFY_TEST_KEY) generateLoops();
+    }
+  };
+
   const openPlanner = (searchFirst = false) => {
     setQuickDestinationSearch(searchFirst);
     setExploration(null);
@@ -2390,7 +2402,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {navigation ? (
-          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} onAddStop={openStopSearch} />
+          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} onAddStop={openStopSearch} onLocate={follow ? undefined : () => setFollow(true)} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <Pressable accessibilityRole="button" accessibilityLabel="Open side menu" style={styles.round}
@@ -2398,16 +2410,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <Text style={styles.menuIcon}>☰</Text>
             </Pressable>
             <View style={{ flex: 1 }} />
-            <RoundBtn label="Explore" active={explore} onPress={() => {
-              if (findingLoops) return;
-              setExploration(null);
-              if (explore && routePreview?.loop) setRoutePreview(null);
-              setExplore(!explore);
-              if (!explore && !navigation && !routePreview) {
-                if (exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
-                else if (currentPoint.current && GEOAPIFY_TEST_KEY) generateLoops();
-              }
-            }} />
+            <RoundBtn label="Locate" active={follow} onPress={() => setFollow(true)} />
           </View>
         )}
 
@@ -2570,11 +2573,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             onClose={() => { setExploration(null); setFollow(true); }} />
         )}
         {!exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
-          <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
-            style={styles.mapSearch} onPress={() => { setDestination(null); openPlanner(true); }}>
+          <View style={styles.mapSearch}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
-            <Text style={styles.mapSearchText}>⌕   Where to?</Text>
-          </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
+              style={styles.mapSearchTarget} onPress={() => { setDestination(null); openPlanner(true); }}>
+              <Text style={styles.mapSearchText}>⌕   Where to?</Text>
+            </Pressable>
+            {!riding && <Pill label={pendingRideSave ? 'Retry save' : 'Start ride'} primary
+              onPress={pendingRideSave ? retryRideSave : startRide} />}
+          </View>
         )}
         {riding && !rideEndPrompt && (drawing || (routePreview && !navigation)) && (
           <View style={styles.speedometerStandalone} pointerEvents="none">
@@ -2588,6 +2595,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
         {/* Bottom controls */}
+        {(riding || drawing || routePreview && !navigation || pendingRideSave && (exploration || navigation)) && (
         <View style={styles.bottomRow} pointerEvents="box-none">
           {riding && rideEndPrompt ? (
             <View style={styles.rideEndCard}>
@@ -2607,7 +2615,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </View>
           ) : routePreview && !navigation ? (
             <>
-              {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : openPlanner} />}
+              {!routePreview.id && <Pill label={routePreview.loop ? "All loops" : "Edit"} disabled={savingRoute} onPress={routePreview.loop ? () => { setRoutePreview(null); showOnMap(exploreLoops.flatMap(({ route }) => route.lines)); } : () => openPlanner()} />}
               <Pill label="Close" disabled={savingRoute} onPress={() => setRoutePreview(null)} />
               {!routePreview.id && <Pill label="Save route" primary disabled={savingRoute} onPress={saveAddressRoute} />}
             </>
@@ -2623,21 +2631,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <RoundBtn label="End ride" onPress={endRide} />
               </View>
               <RideSpeedometer speed={liveSpeed} />
-              <View style={styles.speedometerSideRight}>
-                <RoundBtn label="Locate" active={follow} onPress={() => setFollow(true)} />
-              </View>
+              <View style={styles.speedometerSideRight} pointerEvents="none" />
             </>
-          ) : (
-            <>
-              <Pill label={pendingRideSave ? "Retry save" : "Start ride"} primary onPress={pendingRideSave ? retryRideSave : startRide} />
-              <RoundBtn
-                label="Locate"
-                active={follow}
-                onPress={() => setFollow(true)}
-              />
-            </>
-          )}
+          ) : pendingRideSave ? (
+            <Pill label="Retry save" primary onPress={retryRideSave} />
+          ) : null}
         </View>
+        )}
         {drawing && (
           <Text style={styles.hint}>{draft.length ? `${draft.length}/12 waypoints` : 'Tap the map to add at least two waypoints'}</Text>
         )}
@@ -2769,12 +2769,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <RankProgress rank={rank} />
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
-                {[['rides', 'Ride history'], ['routes', 'Saved routes'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
+                {[['explore', 'Explore'], ['routes', 'Saved'], ['rides', 'History'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
                   ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
-                      if (page === 'exploration') {
-                        void openExploration();
+                      if (page === 'explore') {
+                        toggleExplore();
                       } else if (page === 'account') {
                         setLibraryView(null);
                         if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
@@ -3282,7 +3282,7 @@ function KeepRideAwake() {
   return null;
 }
 
-function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop }) {
+function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate }) {
   const step = navigation.steps[navigation.index];
   const remaining = Math.max(0, navigation.totalMeters - navigation.progress);
   const travelSeconds = remainingTravelSeconds(navigation);
@@ -3316,6 +3316,11 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop }) {
         {!navigation.arrived && (
           <Pressable accessibilityRole="button" style={[styles.endDirections, { minWidth: 66, paddingHorizontal: 4 }]} onPress={onAddStop}>
             <Text style={styles.endDirectionsText}>Add stop</Text>
+          </Pressable>
+        )}
+        {onLocate && (
+          <Pressable accessibilityRole="button" style={styles.endDirections} onPress={onLocate}>
+            <Text style={styles.endDirectionsText}>Locate</Text>
           </Pressable>
         )}
         <Pressable accessibilityRole="button" accessibilityLabel="End directions"
@@ -4019,7 +4024,10 @@ const styles = StyleSheet.create({
   plannerScroll: { flexGrow: 0, flexShrink: 1 },
   plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
   plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
-  mapSearch: { marginHorizontal: 16, marginBottom: 10, padding: 15, borderRadius: 20, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)' },
+  mapSearch: { marginHorizontal: 16, marginBottom: 10, paddingRight: 5, borderRadius: 20,
+    overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)',
+    flexDirection: 'row', alignItems: 'center' },
+  mapSearchTarget: { flex: 1, minWidth: 0, minHeight: 56, justifyContent: 'center', paddingHorizontal: 15 },
   searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
   peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
