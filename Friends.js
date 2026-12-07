@@ -192,8 +192,8 @@ export function FriendsPanel({ requestSocial, onIncomingCount }) {
 
 function FriendAction({ label, disabled, onPress, destructive }) {
   return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, destructive && styles.destructive, disabled && styles.disabled]}>
-      <Text style={styles.name}>{label}</Text>
+    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && styles.disabled]}>
+      <Text style={[styles.name, destructive && styles.destructive]}>{label}</Text>
     </Pressable>
   );
 }
@@ -206,6 +206,6 @@ const styles = StyleSheet.create({
   input: { backgroundColor: '#292330', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   button: { backgroundColor: '#50334c', alignSelf: 'flex-start', padding: 12, borderRadius: 12, minHeight: 44 },
-  destructive: { backgroundColor: '#b42332' },
+  destructive: { color: '#ff7b85' },
   disabled: { opacity: 0.5 },
 });
