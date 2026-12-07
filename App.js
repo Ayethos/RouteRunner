@@ -928,7 +928,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
   const [friendEdges, setFriendEdges] = useState([]);
   useEffect(() => {
-    if (!mapViewport || !friends.pins.length) {
+    if ((!riding && !navigating) || !mapViewport || !friends.pins.length) {
       setFriendEdges((previous) => previous.length ? [] : previous);
       return;
     }
@@ -966,7 +966,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     void updateEdges();
     const timer = setInterval(updateEdges, 500);
     return () => { active = false; clearInterval(timer); };
-  }, [mapViewport, mapAttempt, friends.pins, riding, hasNavigation]);
+  }, [mapViewport, mapAttempt, friends.pins, riding, navigating, hasNavigation]);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
@@ -1793,7 +1793,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         setDestination(place);
       }
       setRoutePreview({ name: place.label, lines, seconds, waypoints: [start, place.point],
-        originType: !fromCurrent && origin?.point ? 'fixed' : 'current' });
+        originType: !fromCurrent && origin?.point ? 'fixed' : 'current',
+        originLabel: !fromCurrent && origin?.point ? origin.label : 'Current location' });
       setNavigation(null);
       setSelectedRide(null);
       setAddressPlanner(false);
@@ -2115,9 +2116,23 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         avoidTolls: route.loop ? route.avoidTolls : avoidDirectionTolls,
         unlockedLines: trailRef.current,
       };
+      const previewStart = route.waypoints?.[0] ?? route.lines?.[0]?.[0] ?? route.line?.[0];
+      if (!route.loop && previewStart && distM(here, previewStart) > 150) {
+        const updated = await planDirectionsRoute(here, remaining, remaining.length > 1, preferences);
+        if (!updated.lines.length) {
+          Alert.alert('No route from your location', 'Try a different destination or toll setting.');
+          return;
+        }
+        setRoutePreview((current) => current === route ? {
+          ...route, lines: updated.lines, seconds: updated.seconds, waypoints: [here, ...remaining],
+          originType: 'current', originLabel: 'Current location',
+        } : current);
+        showOnMap(updated.lines);
+        return;
+      }
       const planned = route.loop && route.waypoints && distM(here, route.waypoints[0]) <= 50
         ? route.plannedRoute : undefined;
-      const directions = await buildDirections(here, remaining, planned, Boolean(route.loop), preferences);
+      const directions = await buildDirections(here, remaining, planned, Boolean(route.loop) || remaining.length > 1, preferences);
       if (!directions) {
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
@@ -2528,7 +2543,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         )}
       </MapLibreGL.MapView>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-        {friendEdges.map((edge) => {
+        {(riding || navigating) && friendEdges.map((edge) => {
           const pin = friends.pins.find(({ user_id }) => user_id === edge.id);
           if (!pin || pin.expires <= Date.now()) return null;
           return (
@@ -2646,8 +2661,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
         {routePreview && !navigation && (
           <View style={styles.startDirections}>
-            {routePreview.id && !routePreview.loop && (
-              <Text style={styles.loopEstimate} numberOfLines={2}>{routePreview.name}</Text>
+            {!routePreview.loop && (
+              <View style={styles.previewEndpoints}>
+                <Text style={styles.rowDetail} numberOfLines={1}>From · {routePreview.originLabel ||
+                  (routePreview.originType === 'current' ? 'Current location' : 'Saved starting point')}</Text>
+                <Text style={styles.rowTitle} numberOfLines={2}>To · {routePreview.name}</Text>
+              </View>
             )}
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
             <View style={styles.previewCloseRow}>
@@ -2675,7 +2694,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </View>
             <View style={styles.previewActionRow}>
               <View style={{ flex: 1 }}>
-                <Pill label={savingRoute ? 'Loading…' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
+                <Pill label={savingRoute ? 'Loading…' : !routePreview.loop && currentPoint.current &&
+                  (routePreview.waypoints?.[0] ?? routePreview.lines?.[0]?.[0]) &&
+                  distM(currentPoint.current, routePreview.waypoints?.[0] ?? routePreview.lines[0][0]) > 150
+                  ? 'Preview from my location' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
                   onPress={() => startDirections(routePreview)} />
               </View>
               <SaveRouteButton busy={savingRoute && !savedPreview} saved={Boolean(savedPreview)} onPress={saveAddressRoute} />
@@ -4369,6 +4391,7 @@ const styles = StyleSheet.create({
   exploreAction: { flex: 1, minHeight: 46 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
   startDirections: { marginHorizontal: 16, marginBottom: 8, gap: 8 },
+  previewEndpoints: { padding: 10, gap: 3, borderRadius: 14, backgroundColor: '#201b27' },
   previewCloseRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
   previewClose: { width: 48, height: 48, borderRadius: 24, overflow: 'hidden', borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.3)', alignItems: 'center', justifyContent: 'center' },
