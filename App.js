@@ -3989,8 +3989,8 @@ function RoundBtn({ label, onPress, active }) {
 }
 function Pill({ label, onPress, primary, destructive, disabled = false }) {
   return (
-    <Pressable disabled={disabled} onPress={onPress} style={[styles.pill, primary && styles.pillPrimary, destructive && styles.pillDestructive, disabled && { opacity: 0.5 }]}>
-      <Text style={[styles.pillText, (primary || destructive) && { color: '#fff' }]}>{label}</Text>
+    <Pressable disabled={disabled} onPress={onPress} style={[styles.pill, primary && !destructive && styles.pillPrimary, disabled && { opacity: 0.5 }]}>
+      <Text style={[styles.pillText, primary && { color: '#fff' }, destructive && styles.pillDestructive]}>{label}</Text>
     </Pressable>
   );
 }
@@ -4174,7 +4174,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#333',
   },
-  pillDestructive: { backgroundColor: '#b42332', borderColor: '#ee6570' },
+  pillDestructive: { color: '#ff7b85' },
   pillPrimary: { backgroundColor: PINK, borderColor: PINK },
   pillText: { color: '#fff', fontSize: 16, fontWeight: '700' },
   statsBar: {
