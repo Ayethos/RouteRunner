@@ -4,7 +4,7 @@ import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './expl
 import AccountGate from './AccountGate';
 import { FriendsPanel, useFriendSharing } from './Friends';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
@@ -3008,7 +3008,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : libraryView === 'rides' ? (
             <RideHistory rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu}
-              scrollOffset={rideHistoryOffset} />
+              scrollOffset={rideHistoryOffset} mapStyle={basemapStyle} />
           ) : (
           <ScrollView contentContainerStyle={styles.libraryList}>
             {libraryView === 'settings' ? (
@@ -3656,11 +3656,11 @@ function RideLine({ paths, thumbnail = false, withPhoto = false, height = '66%' 
   );
 }
 
-function RecapMap({ lines, paths, mapStyle }) {
+function RecapMap({ lines, paths, mapStyle, thumbnail = false }) {
   const { width } = useWindowDimensions();
   const [failed, setFailed] = useState(false);
   const diameter = Math.min(292, width - 80);
-  const inset = Math.round(diameter * 0.18);
+  const inset = thumbnail ? 8 : Math.round(diameter * 0.18);
   const camera = React.useMemo(() => {
     let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
     for (const line of lines) {
@@ -3680,22 +3680,22 @@ function RecapMap({ lines, paths, mapStyle }) {
     };
   }, [lines, inset]);
   return (
-    <View style={styles.recapMapContainer}>
-      <View style={[styles.recapTrace, { width: diameter, height: diameter, borderRadius: diameter / 2 }]}>
+    <View style={thumbnail ? styles.historyMap : styles.recapMapContainer} pointerEvents={thumbnail ? 'none' : 'auto'}>
+      <View style={[styles.recapTrace, thumbnail ? styles.historyMap : { width: diameter, height: diameter, borderRadius: diameter / 2 }]}>
         {failed ? <RideLine paths={paths} height="100%" /> : (
           <MapLibreGL.MapView style={StyleSheet.absoluteFill} mapStyle={mapStyle}
             scrollEnabled={false} zoomEnabled={false} pitchEnabled={false} rotateEnabled={false}
-            logoEnabled={false} compassEnabled={false} attributionPosition={{ bottom: 18, left: Math.round(diameter * 0.33) }}
+            logoEnabled={false} compassEnabled={false} attributionPosition={thumbnail ? { bottom: 3, left: 3 } : { bottom: 18, left: Math.round(diameter * 0.33) }}
             onDidFailLoadingMap={() => setFailed(true)}>
             <MapLibreGL.Camera defaultSettings={camera} />
             <MapLibreGL.ShapeSource id="recap-path" shape={fc(lines)}>
-              <MapLibreGL.LineLayer id="recap-path-outline" style={{ lineColor: '#271d28', lineWidth: 6, lineCap: 'round', lineJoin: 'round' }} />
-              <MapLibreGL.LineLayer id="recap-path-core" style={{ lineColor: PINK, lineWidth: 3.5, lineCap: 'round', lineJoin: 'round' }} />
+              <MapLibreGL.LineLayer id="recap-path-outline" style={{ lineColor: '#271d28', lineWidth: thumbnail ? 4 : 6, lineCap: 'round', lineJoin: 'round' }} />
+              <MapLibreGL.LineLayer id="recap-path-core" style={{ lineColor: PINK, lineWidth: thumbnail ? 2.5 : 3.5, lineCap: 'round', lineJoin: 'round' }} />
             </MapLibreGL.ShapeSource>
           </MapLibreGL.MapView>
         )}
       </View>
-      {failed && <Text style={styles.rowDetail}>Street map unavailable</Text>}
+      {failed && !thumbnail && <Text style={styles.rowDetail}>Street map unavailable</Text>}
     </View>
   );
 }
@@ -4024,40 +4024,57 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
   );
 }
 
-function RideHistory({ rides, selectedRide, onOpen, onMenu, scrollOffset }) {
-  const initialOffset = useRef({ x: 0, y: scrollOffset.current }).current;
+function HistoryRouteThumbnail({ ride, mapStyle, visible }) {
+  const lines = useMemo(() => splitRecordedPath(ride.line), [ride.line]);
+  const paths = useMemo(() => rideArtwork(ride), [ride.line]);
+  if (visible && lines.length) return <RecapMap thumbnail lines={lines} paths={paths} mapStyle={mapStyle} />;
   return (
-    <ScrollView contentContainerStyle={styles.libraryList} contentOffset={initialOffset}
-      scrollEventThrottle={16} onScroll={({ nativeEvent }) => {
+    <View style={[styles.recapTrace, styles.historyMap]} pointerEvents="none">
+      <RideLine paths={paths} height="100%" />
+    </View>
+  );
+}
+
+function RideHistory({ rides, selectedRide, onOpen, onMenu, scrollOffset, mapStyle }) {
+  const initialOffset = useRef({ x: 0, y: scrollOffset.current }).current;
+  const [visibleKeys, setVisibleKeys] = useState(new Set());
+  const rows = useMemo(() => rideSections(rides).flatMap(([heading, entries]) => [
+    { key: `section-${heading}`, heading },
+    ...entries.map((ride) => ({ key: rideKey(ride), ride })),
+  ]), [rides]);
+  const onViewableItemsChanged = useCallback(({ viewableItems }) => {
+    setVisibleKeys(new Set(viewableItems.filter(({ item }) => item.ride).map(({ item }) => item.key)));
+  }, []);
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 15 }).current;
+  return (
+    <FlatList data={rows} keyExtractor={(item) => item.key} contentContainerStyle={styles.libraryList}
+      contentOffset={initialOffset} scrollEventThrottle={16} onScroll={({ nativeEvent }) => {
         scrollOffset.current = Math.max(0, nativeEvent.contentOffset.y);
-      }}>
-      {!rides.length ? <Text style={styles.rowDetail}>No rides yet. Start a ride from the map.</Text> : (
-      <>
-      <Text style={styles.rowDetail}>Tap to view a ride. Press and hold for ride options.</Text>
-      {rideSections(rides).map(([heading, entries]) => (
-        <View key={heading} style={styles.historySection}>
-          <Text accessibilityRole="header" style={styles.historyHeading}>{heading}</Text>
-          {entries.map((ride) => (
-            <Pressable key={rideKey(ride)} accessibilityRole="button"
-              accessibilityHint="Opens the ride. Use ride options to pin, delete or share."
-              accessibilityActions={[{ name: 'options', label: 'Ride options' }]}
-              onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'options') onMenu(ride); }}
-              onPress={() => onOpen(ride)} onLongPress={() => onMenu(ride)}
-              style={({ pressed }) => [styles.historyCard, (pressed || (selectedRide && rideKey(ride) === rideKey(selectedRide))) && styles.savedRoutePressed]}>
-              <View style={styles.historyCardContent}>
-                <Text style={styles.rowTitle}>{rideTitle(ride)}</Text>
-                <Text style={styles.rowDetail}>{new Date(ride.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</Text>
-                <Text style={styles.historyMetrics}>{formatDistance(ride.meters)}  ·  {fmtTime(ride.seconds)}</Text>
-                {ride.unlockCount != null && <Text style={styles.rowDetail}>{ride.unlockCount} new road sections{ride.unlocksIncomplete ? ' (partial)' : ''}</Text>}
-              </View>
-              <RideLine thumbnail paths={rideArtwork(ride)} />
-            </Pressable>
-          ))}
-        </View>
-      ))}
-      </>
-      )}
-    </ScrollView>
+      }}
+      initialNumToRender={8} windowSize={3} onViewableItemsChanged={onViewableItemsChanged} viewabilityConfig={viewabilityConfig}
+      ListHeaderComponent={rides.length ? <Text style={styles.rowDetail}>Tap to view a ride. Press and hold for ride options.</Text> : null}
+      ListEmptyComponent={<Text style={styles.rowDetail}>No rides yet. Start a ride from the map.</Text>}
+      renderItem={({ item }) => {
+        if (!item.ride) return <Text accessibilityRole="header" style={styles.historyHeading}>{item.heading}</Text>;
+        const ride = item.ride;
+        return (
+          <Pressable accessibilityRole="button"
+            accessibilityHint="Opens the ride. Use ride options to pin, delete or share."
+            accessibilityActions={[{ name: 'options', label: 'Ride options' }]}
+            onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'options') onMenu(ride); }}
+            onPress={() => onOpen(ride)} onLongPress={() => onMenu(ride)}
+            style={({ pressed }) => [styles.historyCard, (pressed || (selectedRide && rideKey(ride) === rideKey(selectedRide))) && styles.savedRoutePressed]}>
+            <View style={styles.historyCardContent}>
+              <Text style={styles.rowTitle}>{rideTitle(ride)}</Text>
+              <Text style={styles.rowDetail}>{new Date(ride.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</Text>
+              <Text style={styles.historyMetrics}>{formatDistance(ride.meters)}  ·  {fmtTime(ride.seconds)}</Text>
+              {ride.unlockCount != null && <Text style={styles.rowDetail}>{ride.unlockCount} new road sections{ride.unlocksIncomplete ? ' (partial)' : ''}</Text>}
+            </View>
+            <HistoryRouteThumbnail ride={ride} mapStyle={mapStyle} visible={visibleKeys.has(rideKey(ride))} />
+          </Pressable>
+        );
+      }}
+    />
   );
 }
 
@@ -4478,7 +4495,7 @@ const styles = StyleSheet.create({
   recapUnlock: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, borderRadius: 15, backgroundColor: '#142c23' },
   recapUnlockValue: { color: '#77F2AE', fontWeight: '800', fontSize: 32 },
   recapUnlockLabel: { flex: 1, gap: 4 },
-  historySection: { gap: 9, marginTop: 8 },
+  historyMap: { width: 88, height: 72, borderRadius: 10, overflow: 'hidden' },
   historyHeading: { color: '#e6e6ea', fontSize: 16, fontWeight: '800', marginTop: 4 },
   historyCard: { padding: 14, borderWidth: 1, borderColor: '#3e3542', flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 16, backgroundColor: '#222227' },
   historyCardContent: { flex: 1, gap: 4 },
