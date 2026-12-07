@@ -473,7 +473,7 @@ export default function AccountGate({ children, backupActions }) {
   if (!guest && !session) return welcome;
   if (session?.user?.id) {
     return (
-      <RequiredHandle key={session.user.id} requestHandle={requestHandle}>
+      <RequiredHandle key={session.user.id} accountId={session.user.id} requestHandle={requestHandle}>
         {children(openAccount, session.user.id, requestHandle, requestSocial)}
         {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
       </RequiredHandle>
@@ -487,7 +487,8 @@ export default function AccountGate({ children, backupActions }) {
   );
 }
 
-function RequiredHandle({ requestHandle, children }) {
+function RequiredHandle({ accountId, requestHandle, children }) {
+  const handleCacheKey = `verified-handle:v1:${accountId}`;
   const [stage, setStage] = useState('loading');
   const [draft, setDraft] = useState('');
   const [message, setMessage] = useState('');
@@ -499,13 +500,26 @@ function RequiredHandle({ requestHandle, children }) {
 
   useEffect(() => {
     let active = true;
-    request.current().then((record) => {
-      if (active) setStage(record ? 'ready' : 'choose');
-    }).catch(() => {
+    (async () => {
+      const verified = await AsyncStorage.getItem(handleCacheKey).catch(() => null);
+      if (!active) return;
+      if (verified === 'yes') {
+        setStage('ready');
+        return;
+      }
+      const record = await request.current();
+      if (!active) return;
+      if (record?.handle) {
+        void AsyncStorage.setItem(handleCacheKey, 'yes').catch(() => {});
+        setStage('ready');
+      } else {
+        setStage('choose');
+      }
+    })().catch(() => {
       if (active) setStage('failed');
     });
     return () => { active = false; };
-  }, [attempt]);
+  }, [attempt, handleCacheKey]);
 
   const claim = async () => {
     if (saving.current) return;
@@ -519,6 +533,7 @@ function RequiredHandle({ requestHandle, children }) {
     setMessage('');
     try {
       await request.current('POST', handle);
+      await AsyncStorage.setItem(handleCacheKey, 'yes').catch(() => {});
       setStage('ready');
     } catch (error) {
       setMessage(error.message);
@@ -529,14 +544,16 @@ function RequiredHandle({ requestHandle, children }) {
   };
 
   if (stage === 'ready') return children;
+  if (stage === 'loading') {
+    return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
+  }
   return (
     <SafeAreaView style={styles.screen} accessibilityViewIsModal>
       <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Image source={require('./icon.png')} style={styles.icon} />
-          <Text accessibilityRole="header" style={styles.title}>Choose your @username</Text>
-          {stage === 'loading' ? <ActivityIndicator color="#FF2D95" accessibilityLabel="Checking username" />
-            : stage === 'failed' ? <Text style={styles.detail}>We couldn’t check your username. Check your connection and try again.</Text>
+          <Text accessibilityRole="header" style={styles.title}>{stage === 'failed' ? 'Could not load profile' : 'Choose your @username'}</Text>
+          {stage === 'failed' ? <Text style={styles.detail}>We couldn’t check your username. Check your connection and try again.</Text>
             : <>
               <Text style={styles.detail}>Pick a unique handle for JOYRYDE. You can change it once every 30 days.</Text>
               <TextInput accessibilityLabel="Username" placeholder="@username" placeholderTextColor="#a0a0a8"
