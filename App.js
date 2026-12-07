@@ -867,7 +867,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const { height: windowHeight } = useWindowDimensions();
   const navigating = Boolean(navigation && !navigation.arrived);
   const followsCourse = navigating || riding;
-  const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.30), 0, 0, 0] : 0;
+  const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.22), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
   const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
@@ -2430,11 +2430,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </Pressable>
           </View>
         )}
-        {accountId && riding && <View pointerEvents="box-none" style={styles.rideSharingControl}>
-          <Pill label={friends.starting ? 'Starting share…' : friends.sharing ? 'Sharing · Go ghost' : 'Ghost Mode · Share ride'}
-            disabled={friends.starting} onPress={friends.toggle} />
-        </View>}
-
         {explore && !navigation && !routePreview && (
           <View style={styles.explorePanel}>
             <FrostedBackdrop tintStyle={styles.exploreGlassTint} />
@@ -2531,12 +2526,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
-        {riding && !screenLockRecording && (
+        {riding && !navigation && !screenLockRecording && (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>Keep JOYRYDE open to record this ride.</Text>
           </View>
         )}
-        {riding && (
+        {riding && !navigation && (
           <View style={styles.statsBar}>
             <Stat label="Time" value={fmtTime(stats.seconds)} />
             <Stat label="Distance" value={formatDistance(stats.meters)} />
@@ -2554,6 +2549,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             )}
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
             <View style={styles.previewCloseRow}>
+              {accountId && riding && <GhostButton friends={friends} />}
               {routePreview.id && <Pill destructive label="Delete route" disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
               <Pressable accessibilityRole="button" accessibilityLabel="Close route preview" disabled={savingRoute}
                 style={styles.previewClose} onPress={() => {
@@ -2620,6 +2616,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <View style={styles.rideEndHeader}>
                 <Text style={styles.rowTitle}>{rideEndPrompt === 'arrival' ? 'Destination reached' : 'Still riding?'}</Text>
                 <Text style={styles.rideEndSpeed}>{liveSpeed == null ? '–' : formatSpeed(liveSpeed)}</Text>
+                {accountId && <GhostButton friends={friends} />}
               </View>
               <Pressable accessibilityRole="button" style={styles.rideEndSave} onPress={endRide}>
                 <Text style={styles.rideEndSaveText}>End &amp; save ride</Text>
@@ -2636,6 +2633,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); }} />
               <Pill label="Undo" disabled={savingRoute || !draft.length} onPress={() => setDraft((d) => d.slice(0, -1))} />
               <SaveRouteButton busy={savingRoute} disabled={draft.length < 2} onPress={saveRoute} />
+              {accountId && riding && <GhostButton friends={friends} />}
             </>
           ) : riding ? (
             <>
@@ -2643,7 +2641,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <RoundBtn label="End ride" onPress={endRide} />
               </View>
               <RideSpeedometer speed={liveSpeed} />
-              <View style={styles.speedometerSideRight} pointerEvents="none" />
+              <View style={styles.speedometerSideRight} pointerEvents="box-none">
+                {accountId && <GhostButton friends={friends} />}
+              </View>
             </>
           ) : pendingRideSave ? (
             <Pill label="Retry save" primary onPress={retryRideSave} />
@@ -3300,7 +3300,27 @@ function KeepRideAwake() {
   return null;
 }
 
+function GhostButton({ friends }) {
+  const ghost = !friends.sharing;
+  const color = ghost ? '#82dbff' : '#ffd176';
+  return (
+    <Pressable accessibilityRole="switch" accessibilityLabel="Ghost Mode"
+      accessibilityHint={ghost ? 'Opens ride sharing confirmation' : 'Stops sharing your location'}
+      accessibilityState={{ checked: ghost, busy: friends.starting, disabled: friends.starting }}
+      disabled={friends.starting} onPress={friends.toggle}
+      style={[styles.ghostButton, ghost && styles.ghostEnabled]}>
+      {friends.starting ? <ActivityIndicator size="small" color={color} /> : (
+        <Svg width={24} height={24} viewBox="0 0 24 24">
+          <Path d="M4 20v-8a8 8 0 1 1 16 0v8l-4-2-4 2-4-2-4 2Z M9 11v1 M15 11v1"
+            fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+        </Svg>
+      )}
+    </Pressable>
+  );
+}
+
 function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate }) {
+  const [showOptions, setShowOptions] = useState(false);
   const step = navigation.steps[navigation.index];
   const remaining = Math.max(0, navigation.totalMeters - navigation.progress);
   const travelSeconds = remainingTravelSeconds(navigation);
@@ -3312,20 +3332,25 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate
   const distance = formatTurnDistance(step.meters - navigation.progress);
   return (
     <View style={styles.navigationPanel}>
-      <View style={styles.navigationMain} accessible accessibilityLabel={status || `${distance}, ${step.text}`}>
+      <View style={styles.navigationMain}>
         <Text style={styles.maneuverArrow}>
           {navigation.arrived ? '⚑' : rerouteStatus ? '↻' : maneuverArrow(step.type)}
         </Text>
-        <View style={styles.maneuverDetails}>
+        <View style={styles.maneuverDetails} accessible accessibilityLabel={status || `${distance}, ${step.text}`}>
           {status ? <Text style={styles.maneuverStatus}>{status}</Text> : (
             <>
               <Text style={styles.maneuverDistance}>{distance}</Text>
-              <Text style={styles.maneuverInstruction} numberOfLines={3}>{step.text}</Text>
+              <Text style={styles.maneuverInstruction} numberOfLines={1}>{step.text}</Text>
             </>
           )}
         </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Directions options"
+          accessibilityState={{ expanded: showOptions }} style={styles.navOptions}
+          onPress={() => setShowOptions((value) => !value)}>
+          <Text style={styles.navOptionsText}>{showOptions ? '×' : '⋯'}</Text>
+        </Pressable>
       </View>
-      <View style={styles.navigationFooter}>
+      {showOptions && <View style={styles.navigationFooter}>
         {!navigation.arrived && (
           <Text style={styles.navigationRemaining}>
             {formatTurnDistance(remaining)} left{eta ? ` · Est. arrival ${eta}` : ''}
@@ -3345,7 +3370,7 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate
           style={styles.endDirections} onPress={onEnd}>
           <Text style={styles.endDirectionsText}>End</Text>
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
 }
@@ -4057,7 +4082,9 @@ const styles = StyleSheet.create({
   friendPinCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: '#292330',
     borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6 },
   friendPinAction: { minHeight: 44, minWidth: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  rideSharingControl: { alignItems: 'center', paddingTop: 8 },
+  ghostButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#231e28', borderWidth: 1,
+    borderColor: '#806244', alignItems: 'center', justifyContent: 'center' },
+  ghostEnabled: { backgroundColor: '#172c3c', borderColor: '#69ccff' },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -4265,12 +4292,14 @@ const styles = StyleSheet.create({
   savedRouteAddress: { color: '#fff', fontSize: 19, fontWeight: '700' },
   savedRouteChevron: { color: '#FF80BE', fontSize: 29, fontWeight: '600' },
   libraryRow: { padding: 16, borderRadius: 14, backgroundColor: PANEL, gap: 5 },
-  navigationPanel: { margin: 12, paddingHorizontal: 16, paddingTop: 12, backgroundColor: '#1d1923', borderRadius: 22, borderWidth: 1, borderColor: '#494050' },
+  navigationPanel: { marginHorizontal: 12, marginTop: 8, paddingHorizontal: 10, paddingVertical: 5, backgroundColor: '#1d1923', borderRadius: 18, borderWidth: 1, borderColor: '#494050' },
+  navOptions: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  navOptionsText: { color: '#fff', fontSize: 26, fontWeight: '700' },
   navigationMain: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  maneuverArrow: { color: '#fff', fontSize: 62, lineHeight: 72, fontWeight: '700', minWidth: 66, textAlign: 'center' },
+  maneuverArrow: { color: '#fff', fontSize: 44, lineHeight: 51, fontWeight: '700', minWidth: 52, textAlign: 'center' },
   maneuverDetails: { flex: 1 },
-  maneuverDistance: { color: '#fff', fontSize: 44, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  maneuverInstruction: { color: '#f4f4f6', fontSize: 19, fontWeight: '600' },
+  maneuverDistance: { color: '#fff', fontSize: 36, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  maneuverInstruction: { color: '#f4f4f6', fontSize: 17, fontWeight: '600' },
   maneuverStatus: { color: '#fff', fontSize: 23, fontWeight: '700' },
   navigationFooter: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
   navigationRemaining: { color: '#d2d2d8', fontSize: 15, flex: 1 },
