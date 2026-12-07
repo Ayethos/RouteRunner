@@ -12,6 +12,7 @@ import { useKeepAwake } from 'expo-keep-awake';
 import * as TaskManager from 'expo-task-manager';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as Sharing from 'expo-sharing';
 import Svg, { Path, Polyline } from 'react-native-svg';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
@@ -111,6 +112,20 @@ function rideRank(roads) {
 function profilePhotoUri(file) {
   return FileSystem.documentDirectory && /^rider-avatar-\d+\.(jpg|png|webp|heic)$/.test(file ?? '')
     ? FileSystem.documentDirectory + file : null;
+}
+
+async function friendAvatarThumbnail(uri) {
+  const { width, height } = await new Promise((resolve, reject) => {
+    Image.getSize(uri, (width, height) => resolve({ width, height }), reject);
+  });
+  const resize = width >= height ? { width: Math.min(160, width) } : { height: Math.min(160, height) };
+  const thumbnail = await manipulateAsync(uri, [{ resize }], { base64: true, compress: 0.65, format: SaveFormat.JPEG });
+  try {
+    if (!thumbnail.base64 || thumbnail.base64.length > 98304) throw new Error('Profile thumbnail unavailable');
+    return thumbnail.base64;
+  } finally {
+    if (thumbnail.uri !== uri) void FileSystem.deleteAsync(thumbnail.uri, { idempotent: true }).catch(() => {});
+  }
 }
 
 const LEGACY_TRAIL_KEY = 'trail:matched:v1';
@@ -721,12 +736,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         key: profileKey,
         name: typeof stored?.name === 'string' ? stored.name.slice(0, 32) : '',
         photo: profilePhotoUri(stored?.photo) ? stored.photo : null,
+        sharePhoto: stored?.sharePhoto === true,
       });
     }).catch(() => { if (active) setProfile({ key: profileKey, name: '', photo: null }); });
     return () => { active = false; };
   }, [profileKey]);
 
-  const saveProfile = async (name, asset, removePhoto) => {
+  const saveProfile = async (name, asset, removePhoto, sharePhoto) => {
     if (!profileKey || !profile || profileWrite.current) return false;
     profileWrite.current = true;
     let copiedUri;
@@ -739,7 +755,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         if (!copiedUri) throw new Error('Photo storage unavailable');
         await FileSystem.copyAsync({ from: asset.uri, to: copiedUri });
       }
-      const next = { name: name.trim().slice(0, 32), photo };
+      const next = { name: name.trim().slice(0, 32), photo, sharePhoto };
       await AsyncStorage.setItem(profileKey, JSON.stringify(next));
       setProfile({ ...next, key: profileKey });
       const previous = profilePhotoUri(profile.photo);
@@ -2330,20 +2346,31 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const rank = rideRank(rankRoads);
   const friendCardName = profile?.name;
+  const sharedPhoto = profile?.sharePhoto ? profilePhotoUri(profile.photo) : null;
+  const friendAvatar = useRef(null);
   const lastFriendCard = useRef(null);
   const friendCardWrites = useRef(Promise.resolve());
   useEffect(() => {
     if (!accountId || !trailLoaded || friendCardName == null) return;
     let active = true;
-    const card = { display_name: friendCardName, rank_level: rank.level };
-    const key = JSON.stringify(card);
+    const card = { display_name: friendCardName, rank_level: rank.level, xp: rank.xp };
+    const key = JSON.stringify([card, sharedPhoto]);
     friendCardWrites.current = friendCardWrites.current.then(async () => {
       if (!active || lastFriendCard.current === key) return;
-      await requestSocial('publishCard', card);
-      lastFriendCard.current = key;
+      if (sharedPhoto && friendAvatar.current?.uri !== sharedPhoto) {
+        try {
+          friendAvatar.current = { uri: sharedPhoto, data: await friendAvatarThumbnail(sharedPhoto) };
+        } catch {
+          // Keep name and rank sync independent of local photo decoding.
+        }
+      }
+      if (!active) return;
+      const image = friendAvatar.current?.uri === sharedPhoto ? friendAvatar.current.data : null;
+      await requestSocial('publishCard', { ...card, avatar_jpeg: image });
+      if (!sharedPhoto || image) lastFriendCard.current = key;
     }).catch(() => {});
     return () => { active = false; };
-  }, [accountId, trailLoaded, friendCardName, rank.level, requestSocial, libraryView]);
+  }, [accountId, trailLoaded, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
   const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
   return (
     <View style={styles.root} onLayout={({ nativeEvent: { layout: { width, height } } }) => {
@@ -2959,7 +2986,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} ranks={ROAD_RANKS} />
+            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+              renderProfileCard={(card, handle) => {
+                const hasXp = Number.isInteger(card.xp) && card.xp >= 0;
+                const rank = hasXp ? rideRank(card.xp) : { ...ROAD_RANKS[card.rank_level - 1], level: card.rank_level };
+                return <RiderProfileCard profile={{ name: card.display_name || `@${handle}` }}
+                  handle={card.display_name ? handle : null} rank={rank} roads={hasXp ? card.xp : null}
+                  photo={card.avatar_jpeg ? `data:image/jpeg;base64,${card.avatar_jpeg}` : undefined} />;
+              }} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && (libraryView === 'profile' || libraryView === 'profileRanks') ? (
@@ -3798,7 +3832,7 @@ function RiderHandle({ requestHandle }) {
   );
 }
 
-function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, nameControl }) {
+function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, nameControl, handle }) {
   const avatar = <ProfileAvatar profile={profile} photo={photo} />;
   const badge = <RankBadge rank={rank} />;
   return (
@@ -3818,8 +3852,9 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, 
         ) : badge}
       </View>
       {nameControl ?? <Text style={styles.rankTitle}>{profile?.name?.trim() || 'Rider'}</Text>}
-      <Text style={styles.rowTitle}>{rank.name} · {roads.toLocaleString()} sections unlocked</Text>
-      <RankProgress rank={rank} />
+      {handle && <Text style={styles.rowDetail}>@{handle}</Text>}
+      <Text style={styles.rowTitle}>{rank.name}{roads != null ? ` · ${roads.toLocaleString()} sections unlocked` : ''}</Text>
+      {roads != null && <RankProgress rank={rank} />}
     </View>
   );
 }
@@ -3829,10 +3864,12 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
   const [editingName, setEditingName] = useState(false);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
+  const [sharePhoto, setSharePhoto] = useState(null);
   const [busy, setBusy] = useState(false);
   if (!profile) return <ActivityIndicator color={PINK} style={styles.libraryList} />;
   const draftName = name ?? profile.name;
-  const changed = name !== null || photo !== null || removePhoto;
+  const photoShared = sharePhoto ?? Boolean(profile.sharePhoto);
+  const changed = name !== null || photo !== null || removePhoto || sharePhoto !== null;
 
   const choosePhoto = async () => {
     setBusy(true);
@@ -3852,10 +3889,11 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
   const save = async () => {
     setBusy(true);
     try {
-      if (await onSave(draftName, photo, removePhoto)) {
+      if (await onSave(draftName, photo, removePhoto, photoShared)) {
         Keyboard.dismiss();
         setName(null);
         setEditingName(false);
+        setSharePhoto(null);
         setPhoto(null);
         setRemovePhoto(false);
       }
@@ -3879,10 +3917,15 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
           </Pressable>
         )} />
       <RiderHandle requestHandle={requestHandle} />
+      <Pressable accessibilityRole="switch" accessibilityState={{ checked: photoShared, disabled: busy }}
+        disabled={busy} style={styles.libraryRow} onPress={() => setSharePhoto(!photoShared)}>
+        <Text style={styles.rowTitle}>Share profile photo · {photoShared ? 'On' : 'Off'}</Text>
+        <Text style={styles.rowDetail}>When enabled and saved, accepted friends can see your photo.</Text>
+      </Pressable>
       {(profile.photo || photo) && !removePhoto && <Pill destructive label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
-      <Text style={styles.rowDetail}>Your name and photo are saved on this device.</Text>
+      <Text style={styles.rowDetail}>Your display name and rank sync to accepted friends. Your profile photo is shared only when enabled.</Text>
     </ScrollView>
   );
 }
