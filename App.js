@@ -33,14 +33,14 @@ const SHOW_DISCOVERED_ROADS_KEY = 'show-discovered-roads:v1';
 function styleBasemap(style, dark) {
   if (style?.version !== 8 || !style.sources || !Array.isArray(style.layers)) throw new Error('Invalid map style');
   const fills = dark
-    ? { water: '#373f4b', park: '#50545a', landcover: '#4c5056', landuse: '#484c52', building: '#565b63' }
+    ? { water: '#182330', park: '#171f1c', landcover: '#161b20', landuse: '#14171d', building: '#242831' }
     : { water: '#808b96', park: '#abadb0', landcover: '#a8acaf', landuse: '#a8acaf', building: '#92979d' };
   return {
     ...style,
     layers: style.layers.flatMap((layer) => {
       const source = layer['source-layer'];
       const paint = { ...layer.paint };
-      if (layer.type === 'background') paint['background-color'] = dark ? '#45484f' : '#a1a5aa';
+      if (layer.type === 'background') paint['background-color'] = dark ? '#111318' : '#a1a5aa';
       if (layer.type === 'fill' && fills[source]) paint['fill-color'] = fills[source];
       if (layer.type === 'line' && source === 'waterway') paint['line-color'] = fills.water;
       if (layer.type === 'symbol' && source === 'transportation_name' && layer.layout?.['text-field']) {
@@ -2845,7 +2845,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Pressable accessibilityRole="switch" accessibilityState={{ checked: !lightMap, disabled: !mapTheme || savingMapTheme }}
                   disabled={!mapTheme || savingMapTheme} style={styles.libraryRow} onPress={toggleDarkMap}>
                   <Text style={styles.rowTitle}>Dark map · {lightMap ? 'Off' : 'On'}</Text>
-                  <Text style={styles.rowDetail}>Use a darker grey basemap.</Text>
+                  <Text style={styles.rowDetail}>Use a near-black basemap.</Text>
                 </Pressable>
                 <Pressable accessibilityRole="switch" accessibilityState={{ checked: simplifiedMap === true }}
                   disabled={simplifiedMap === null} style={styles.libraryRow} onPress={toggleSimplifiedMap}>
