@@ -6,6 +6,8 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   const [starting, setStarting] = useState(false);
   const [pins, setPins] = useState([]);
   const share = useRef(null);
+  const optedIn = useRef(false);
+  const resume = useRef(null);
   const pending = useRef(false);
   const generation = useRef(0);
   const request = useRef(requestSocial);
@@ -13,6 +15,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
 
   const stop = useCallback(() => {
     generation.current += 1;
+    optedIn.current = false;
     const id = share.current;
     share.current = null;
     setSharing(false);
@@ -26,27 +29,28 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     return { lon: Number(lon.toFixed(4)), lat: Number(lat.toFixed(4)) };
   };
 
-  const start = async () => {
+  const start = async (resuming = false) => {
     if (!enabled || !riding || pending.current || share.current || AppState.currentState !== 'active') return;
     const position = currentPosition();
     if (!position) {
-      Alert.alert('Waiting for GPS', 'Try sharing again once JOYRYDE has your location.');
+      if (!resuming) Alert.alert('Waiting for GPS', 'Try sharing again once JOYRYDE has your location.');
       return;
     }
     const version = ++generation.current;
     pending.current = true;
-    setStarting(true);
+    if (!resuming) setStarting(true);
     try {
       const id = await request.current('start', position);
       if (!id) throw new Error('No sharing session');
-      if (version !== generation.current || AppState.currentState !== 'active') {
+      if (version !== generation.current || AppState.currentState === 'background') {
         void request.current('stop', { share_id: id }).catch(() => {});
         return;
       }
       share.current = id;
+      optedIn.current = true;
       setSharing(true);
     } catch {
-      if (version === generation.current && AppState.currentState === 'active') {
+      if (!resuming && version === generation.current && AppState.currentState === 'active') {
         Alert.alert('Could not share your location', 'Ghost Mode is still on. Try again when you have a connection.');
       }
     } finally {
@@ -54,6 +58,8 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
       setStarting(false);
     }
   };
+
+  resume.current = () => { if (optedIn.current) void start(true); };
 
   useEffect(() => {
     if (!riding) stop();
@@ -68,18 +74,19 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     const tick = async () => {
       if (AppState.currentState !== 'active') return;
       const id = share.current;
-      if (id && !posting) {
-        const position = currentPosition();
-        if (!position) {
-          stop();
-        } else {
-          posting = true;
-          void request.current('update', { ...position, share_id: id }).then((ok) => {
-            if (!ok && share.current === id) stop();
-          }).catch(() => {
-            if (share.current === id) stop();
-          }).finally(() => { posting = false; });
-        }
+      const position = id && !posting ? currentPosition() : null;
+      if (!id) {
+        resume.current?.();
+      } else if (position) {
+        posting = true;
+        void request.current('update', { ...position, share_id: id }).then((ok) => {
+          if (!ok && share.current === id) {
+            share.current = null;
+            resume.current?.();
+          }
+        }).catch(() => {
+          // Keep this ride's opt-in. A later heartbeat can recover after a brief network interruption.
+        }).finally(() => { posting = false; });
       }
       if (reading) return;
       reading = true;
@@ -100,7 +107,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     const subscription = AppState.addEventListener('change', (state) => {
       foregroundVersion += 1;
       if (state !== 'active') {
-        stop();
+        if (state !== 'inactive') stop();
         setPins([]);
       } else {
         void tick();
@@ -126,9 +133,9 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
       stop();
       return;
     }
-    Alert.alert('Share this ride with friends?', 'Accepted friends can see your current location on the map. Sharing stops when you turn on Ghost Mode, end the ride, or leave the app, including when you lock your phone.', [
+    Alert.alert('Share this ride with friends?', 'Accepted friends can see your current location on the map. Sharing pauses during brief system interruptions and stops when you turn on Ghost Mode, end the ride, switch apps, or lock your phone.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Share this ride', onPress: start },
+      { text: 'Share this ride', onPress: () => start() },
     ]);
   };
 
