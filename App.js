@@ -3000,6 +3000,8 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
     : name === 'kfc' || name === 'kentuckyfriedchicken' ? 'KFC' : null;
   const lookup = chain ?? query.replace(/’/g, "'");
   const shoppingCentre = /^westfield\b/i.test(query);
+  const streetAddress = /^\d+[a-z]?\s/i.test(query);
+  const canSearchLocality = !chain && !shoppingCentre && !streetAddress && name.length >= 3;
   const isChainName = (value) => {
     const normalized = searchName(value);
     return chain === 'KFC'
@@ -3008,23 +3010,76 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
   };
   const bias = near ? `&bias=${encodeURIComponent(`proximity:${near.join(',')}`)}` : '';
   const key = encodeURIComponent(GEOAPIFY_TEST_KEY);
-  const fetchPlaces = async (filter = '') => {
+  const fetchPlaces = async (filter = '', endpoint = 'autocomplete') => {
     const params = `text=${encodeURIComponent(lookup)}&format=json&limit=8${bias}&apiKey=${key}`;
-    const response = await fetch(`https://api.geoapify.com/v1/geocode/autocomplete?${params}${filter}`, { signal });
+    const response = await fetch(`https://api.geoapify.com/v1/geocode/${endpoint}?${params}${filter}`, { signal });
     if (!response.ok) throw Object.assign(new Error('Place search failed'), { status: response.status });
     const result = await response.json();
     return (result.results ?? []).flatMap((place) => {
       const { formatted, lon, lat, name: placeName, result_type } = place;
       if (!formatted || !Number.isFinite(lon) || !Number.isFinite(lat)) return [];
-      const namedBusiness = result_type === 'amenity' && placeName;
+      const namedBusiness = result_type === 'amenity' ? placeName : null;
+      const locality = ['suburb', 'district', 'city', 'town', 'village', 'hamlet'].includes(result_type)
+        ? placeName || place.address_line1 || formatted.split(',')[0].trim() : null;
       if (chain && (!namedBusiness || !isChainName(placeName))) return [];
       return [{ label: formatted, point: [lon, lat], businessName: namedBusiness || null,
+        localityMatch: locality, placeId: place.place_id,
         ...placeResultDetails(place, namedBusiness, formatted) }];
     });
   };
 
+  const fetchBusinesses = async (categories, filter, proximity, businessQuery) => {
+    const business = businessQuery ? `&name=${encodeURIComponent(businessQuery)}` : '';
+    const response = await fetch(`https://api.geoapify.com/v2/places?categories=${categories}&limit=8${business}${proximity}${filter}&apiKey=${key}`, { signal });
+    if (!response.ok) throw Object.assign(new Error('Business search failed'), { status: response.status });
+    const data = await response.json();
+    return (data.features ?? []).flatMap(({ properties, geometry }) => {
+      const point = geometry?.coordinates;
+      if (!properties?.name || !Array.isArray(point) ||
+          !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return [];
+      if (chain && !isChainName(properties.name)) return [];
+      const address = properties.address_line2 || properties.formatted;
+      const label = address && !address.startsWith(properties.name)
+        ? `${properties.name}, ${address}` : address || properties.name;
+      return [{ label, point, businessName: properties.name, categories: properties.categories ?? [],
+        ...placeResultDetails(properties, properties.name, label) }];
+    });
+  };
+
+  const withSuburbSuggestions = async (places) => {
+    if (!canSearchLocality || signal?.aborted) return places;
+    const matches = (place) => place.localityMatch && searchName(place.localityMatch) === name;
+    const hasExactBusiness = places.some((place) => place.businessName && searchName(place.businessName).startsWith(name));
+    let suburb = places.find(matches);
+    if (!suburb && !hasExactBusiness) {
+      suburb = (await fetchPlaces('', 'search').catch(() => [])).find(matches);
+    }
+    if (!suburb || signal?.aborted) return places;
+    const centre = { ...suburb, title: suburb.localityMatch, locality: null, suburbName: suburb.localityMatch,
+      placeHint: 'Suburb centre' };
+    const remaining = places.filter((place) => !matches(place) && place.label !== centre.label);
+    const initial = [centre, ...remaining].slice(0, 8);
+    onResults?.(initial);
+    const filter = suburb.placeId ? `place:${suburb.placeId}` : `circle:${suburb.point.join(',')},2500`;
+    const nearby = await fetchBusinesses('commercial.shopping_mall,tourism.sights,entertainment.museum',
+      `&filter=${encodeURIComponent(filter)}`, `&bias=${encodeURIComponent(`proximity:${suburb.point.join(',')}`)}`).catch(() => []);
+    if (signal?.aborted) return [];
+    const isMall = (place) => place.categories.includes('commercial.shopping_mall');
+    const seen = new Set();
+    const landmarks = nearby.filter((place) => suburb.placeId || searchName(place.suburbName ?? '') === name)
+      .sort((a, b) => Number(isMall(b)) - Number(isMall(a)) || distM(suburb.point, a.point) - distM(suburb.point, b.point))
+      .filter((place) => {
+        const id = searchName(place.businessName);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      }).slice(0, 2);
+    return [...landmarks, centre, ...remaining.filter((place) =>
+      !landmarks.some((landmark) => searchName(landmark.businessName) === searchName(place.businessName ?? '') &&
+        distM(landmark.point, place.point) < 150))].slice(0, 8);
+  };
+
   if (near && (nearbyFirst || chain || shoppingCentre)) {
-    const streetAddress = /^\d+[a-z]?\s/i.test(query);
     const radius = nearbyFirst ? 25000 : 50000;
     const circle = encodeURIComponent(`circle:${near.join(',')},${radius}`);
     const localFilter = `&filter=${circle}`;
@@ -3032,23 +3087,7 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
     if (!streetAddress) {
       const categories = shoppingCentre ? 'commercial.shopping_mall'
         : chain ? 'catering' : 'catering,commercial,sport.fitness';
-      const url = `https://api.geoapify.com/v2/places?categories=${categories}&name=${encodeURIComponent(lookup)}&limit=8${bias}${localFilter}&apiKey=${key}`;
-      queries.push((async () => {
-        const response = await fetch(url, { signal });
-        if (!response.ok) throw Object.assign(new Error('Business search failed'), { status: response.status });
-        const data = await response.json();
-        return (data.features ?? []).flatMap(({ properties, geometry }) => {
-          const point = geometry?.coordinates;
-          if (!properties?.name || !Array.isArray(point) ||
-              !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return [];
-          if (chain && !isChainName(properties.name)) return [];
-          const address = properties.address_line2 || properties.formatted;
-          const label = address && !address.startsWith(properties.name)
-            ? `${properties.name}, ${address}` : address || properties.name;
-          return [{ label, point, businessName: properties.name,
-            ...placeResultDetails(properties, properties.name, label) }];
-        });
-      })());
+      queries.push(fetchBusinesses(categories, localFilter, bias, lookup));
     }
     const rank = ({ businessName }) => {
       if (!businessName) return 0;
@@ -3083,9 +3122,9 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
       }
       throw error;
     }) : [];
-    return signal?.aborted ? [] : rankResults([...local, ...expanded]);
+    return signal?.aborted ? [] : withSuburbSuggestions(rankResults([...local, ...expanded]));
   }
-  return fetchPlaces();
+  return withSuburbSuggestions(await fetchPlaces());
 }
 
 function RouteEstimateMarker({ preview }) {
@@ -3298,14 +3337,14 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
         const distance = meters == null ? null : `${(meters / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
         return (
           <Pressable accessibilityRole="button"
-            accessibilityLabel={[place.title, place.locality, place.address, distance && `${distance} straight-line distance`].filter(Boolean).join(', ')}
+            accessibilityLabel={[place.title, place.placeHint, place.locality, place.address, distance && `${distance} straight-line distance`].filter(Boolean).join(', ')}
             key={`${place.label}-${index}`}
             style={({ pressed }) => [styles.placeResult, styles.placeResultRow, pressed && styles.placeResultPressed]}
             disabled={disabled} onPress={() => onSelect(place)}>
             <View style={styles.placeMarker} accessible={false}><Text style={styles.placeMarkerText}>⌖</Text></View>
             <View style={styles.placeResultCopy}>
               <Text style={styles.placeResultTitle}>{place.title}</Text>
-              {place.locality && <Text style={styles.placeResultLocality}>{place.locality}</Text>}
+              {(place.placeHint || place.locality) && <Text style={styles.placeResultLocality}>{place.placeHint || place.locality}</Text>}
               {place.address && <Text style={styles.placeResultAddress}>{place.address}</Text>}
             </View>
             {distance && <Text style={styles.placeResultDistance}>{distance}</Text>}
