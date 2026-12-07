@@ -1706,7 +1706,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         setOriginReset((value) => value + 1);
         setDestination(place);
       }
-      setRoutePreview({ name: place.label, lines, seconds, waypoints: [start, place.point] });
+      setRoutePreview({ name: place.label, lines, seconds, waypoints: [start, place.point],
+        originType: !fromCurrent && origin?.point ? 'fixed' : 'current' });
       setNavigation(null);
       setSelectedRide(null);
       setAddressPlanner(false);
@@ -3368,19 +3369,21 @@ function KeepRideAwake() {
 
 function GhostButton({ friends }) {
   const ghost = !friends.sharing;
-  const color = ghost ? '#82dbff' : '#ffd176';
+  const paused = !ghost && friends.paused;
+  const color = ghost ? '#82dbff' : paused ? '#e5dce9' : '#ffd176';
   return (
-    <Pressable accessibilityRole="switch" accessibilityLabel="Ghost Mode"
+    <Pressable accessibilityRole="switch" accessibilityLabel={paused ? 'Location sharing paused' : 'Ghost Mode'}
       accessibilityHint={ghost ? 'Opens ride sharing confirmation' : 'Stops sharing your location'}
       accessibilityState={{ checked: ghost, busy: friends.starting, disabled: friends.starting }}
       disabled={friends.starting} onPress={friends.toggle}
-      style={[styles.ghostButton, ghost && styles.ghostEnabled]}>
+      style={[styles.ghostButton, ghost && styles.ghostEnabled, paused && styles.ghostPaused]}>
       {friends.starting ? <ActivityIndicator size="small" color={color} /> : (
         <Svg width={24} height={24} viewBox="0 0 24 24">
           <Path d="M4 20v-8a8 8 0 1 1 16 0v8l-4-2-4 2-4-2-4 2Z M9 11v1 M15 11v1"
             fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
         </Svg>
       )}
+      {paused && <Text style={styles.ghostPausedText}>Paused</Text>}
     </Pressable>
   );
 }
@@ -4041,6 +4044,7 @@ function isSameSavedRoute(route, preview) {
   }
   const addressRoute = first.length === 2 && second.length === 2 && !/^Route \d+$/.test(route.name ?? '');
   if (!addressRoute) return false;
+  if ((route.originType === 'fixed' || preview.originType === 'fixed') && distM(first[0], second[0]) > 40) return false;
   const sameAddress = searchName(route.name ?? '') === searchName(preview.name ?? '');
   return distM(first.at(-1), second.at(-1)) <= (sameAddress ? 40 : 8);
 }
@@ -4161,6 +4165,8 @@ const styles = StyleSheet.create({
   ghostButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#231e28', borderWidth: 1,
     borderColor: '#806244', alignItems: 'center', justifyContent: 'center' },
   ghostEnabled: { backgroundColor: '#172c3c', borderColor: '#69ccff' },
+  ghostPaused: { borderColor: '#bdb1c0' },
+  ghostPausedText: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
