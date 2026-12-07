@@ -169,6 +169,8 @@ export default function AccountGate({ children, backupActions }) {
       : await accountData('rpc/rider_social', 'POST', { action, args }, action !== 'start' && action !== 'update');
     if (result.ok) return result.data;
     if (result.data?.message === 'social_handle_not_found') throw new Error('No rider found with that username.');
+    if (result.data?.message === 'social_report_limit') throw new Error('You’ve reached the report limit for today.');
+    if (result.data?.message === 'social_report_unavailable') throw new Error('This rider is no longer connected to your account.');
     if (result.data?.message === 'social_pending_limit') throw new Error('You have too many pending friend requests.');
     throw new Error('Friends are temporarily unavailable. Try again.');
   }, [accountData]);
@@ -341,7 +343,7 @@ export default function AccountGate({ children, backupActions }) {
 
   const confirmDelete = () => {
     Alert.alert('Delete your JOYRYDE account?',
-      'This permanently deletes your account and cloud road backup. Rides and discovered roads saved on this phone will remain available as a guest.', [
+      'This permanently deletes your account and its cloud road backup. Your ride history stays on this phone. Discoveries linked to this account won’t appear in Guest mode.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: deleteAccount },
       ]);
