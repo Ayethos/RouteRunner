@@ -152,7 +152,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   return { pins, sharing, paused, starting, toggle, stop };
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, ranks }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard }) {
   const [handle, setHandle] = useState('');
   const [rows, setRows] = useState([]);
   const [cards, setCards] = useState(new Map());
@@ -200,21 +200,19 @@ export function FriendsPanel({ requestSocial, onIncomingCount, ranks }) {
         const accepted = row.status === 'friend';
         const card = accepted ? cards.get(row.user_id) : null;
         const name = card?.display_name || '';
-        const rank = ranks[(card?.rank_level ?? 0) - 1];
         const handleLabel = `@${row.handle}`;
         return (
-          <View key={row.user_id} style={styles.card}>
-            <View style={styles.identity}>
+          <View key={row.user_id} style={card ? styles.sharedCard : styles.card}>
+            {card ? renderProfileCard(card, row.handle) : <View style={styles.identity}>
               <View style={styles.avatar} accessible={false}>
                 <Text style={styles.avatarLetter}>{Array.from(name || row.handle)[0].toUpperCase()}</Text>
               </View>
               <View style={styles.identityCopy}>
                 <Text style={styles.profileName} numberOfLines={2}>{name || handleLabel}</Text>
                 {name ? <Text style={styles.detail}>{handleLabel}</Text> : null}
-                {rank ? <Text style={[styles.rank, { color: rank.color }]}>Rank {card.rank_level} · {rank.name}</Text>
-                  : !accepted && <Text style={styles.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
+                {!accepted && <Text style={styles.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
               </View>
-            </View>
+            </View>}
             <View style={styles.actions}>
               {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
                 onPress={() => change('accept', { user_id: row.user_id })} />}
@@ -241,13 +239,13 @@ const styles = StyleSheet.create({
   list: { padding: 16, gap: 12 },
   card: { backgroundColor: 'rgba(45,35,56,0.64)', padding: 14, borderRadius: 20, gap: 10,
     borderWidth: 1, borderColor: 'rgba(235,215,255,0.22)' },
+  sharedCard: { gap: 8 },
   identity: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   identityCopy: { flex: 1, gap: 3 },
   avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
     backgroundColor: 'rgba(208,154,255,0.16)', borderWidth: 1, borderColor: 'rgba(208,154,255,0.4)' },
   avatarLetter: { color: '#f4e5ff', fontSize: 19, fontWeight: '800' },
   profileName: { color: '#fff', fontSize: 18, fontWeight: '800' },
-  rank: { fontSize: 13, fontWeight: '700' },
   detail: { color: '#ddd4e0', fontSize: 14 },
   name: { color: '#fff', fontWeight: '700', fontSize: 15 },
   input: { backgroundColor: '#292330', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16 },
