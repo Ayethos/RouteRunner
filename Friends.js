@@ -155,6 +155,8 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
 export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard }) {
   const [handle, setHandle] = useState('');
   const [rows, setRows] = useState([]);
+  const [blocked, setBlocked] = useState([]);
+  const [reporting, setReporting] = useState(null);
   const [cards, setCards] = useState(new Map());
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -169,10 +171,17 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
     setMessage('');
     try {
       if (action) await request.current(action, args);
-      const [next, profiles] = await Promise.all([
+      if (action === 'report') {
+        setReporting(null);
+        setMessage('Report sent for review.');
+        return;
+      }
+      const [next, profiles, blocks] = await Promise.all([
         request.current('list'),
         request.current('cards').catch(() => null),
+        request.current('blocks'),
       ]);
+      setBlocked(blocks);
       setCards(new Map((profiles ?? []).map((card) => [card.user_id, card])));
       setRows(next);
       onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
@@ -218,11 +227,39 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
                 onPress={() => change('accept', { user_id: row.user_id })} />}
               <FriendAction destructive label={accepted ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
                 disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
+              <FriendAction label="Report" disabled={busy} onPress={() => setReporting(row.user_id)} />
+              <FriendAction destructive label="Block" disabled={busy} onPress={() => {
+                Alert.alert(`Block @${row.handle}?`, 'This removes the connection. You can unblock them from the Friends tab.', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Block', style: 'destructive', onPress: () => change('block', { user_id: row.user_id }) },
+                ]);
+              }} />
             </View>
+            {reporting === row.user_id && (
+              <View style={styles.card}>
+                <Text style={styles.name}>Why are you reporting this rider?</Text>
+                <View style={styles.actions}>
+                  {[['harassment', 'Harassment'], ['profile', 'Offensive profile'], ['spam', 'Spam'], ['other', 'Other']]
+                    .map(([reason, label]) => (
+                      <FriendAction key={reason} label={label} disabled={busy}
+                        onPress={() => change('report', { user_id: row.user_id, reason })} />
+                    ))}
+                  <FriendAction label="Cancel" disabled={busy} onPress={() => setReporting(null)} />
+                </View>
+              </View>
+            )}
           </View>
         );
       })}
       <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
+      <Text accessibilityRole="header" style={styles.profileName}>Blocked riders</Text>
+      {!blocked.length && <Text style={styles.detail}>No blocked riders.</Text>}
+      {blocked.map((row) => (
+        <View key={row.user_id} style={[styles.card, styles.identity]}>
+          <Text style={[styles.name, styles.identityCopy]}>@{row.handle}</Text>
+          <FriendAction label="Unblock" disabled={busy} onPress={() => change('unblock', { user_id: row.user_id })} />
+        </View>
+      ))}
     </ScrollView>
   );
 }
