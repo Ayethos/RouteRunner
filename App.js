@@ -2619,14 +2619,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
         {!explore && !exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
-          <View style={styles.mapSearch}>
+          <View style={[styles.mapSearch, !riding && styles.mapSearchWithRide]}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
               style={styles.mapSearchTarget} onPress={() => { setDestination(null); openPlanner(true); }}>
               <Text style={styles.mapSearchText}>⌕   Where to?</Text>
             </Pressable>
-            {!riding && <Pill label={pendingRideSave ? 'Retry save' : 'Start ride'} primary
-              onPress={pendingRideSave ? retryRideSave : startRide} />}
+            {!riding && (
+              <Pressable accessibilityRole="button" onPress={pendingRideSave ? retryRideSave : startRide}
+                style={({ pressed }) => [styles.mapSearchRide, pressed && { opacity: 0.82 }]}>
+                <Text style={styles.pillText}>{pendingRideSave ? 'Retry save' : 'Start ride'}</Text>
+              </Pressable>
+            )}
           </View>
         )}
         {riding && !rideEndPrompt && (drawing || (routePreview && !navigation)) && (
@@ -4235,9 +4239,11 @@ const styles = StyleSheet.create({
   plannerScroll: { flexGrow: 0, flexShrink: 1 },
   plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
   plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
-  mapSearch: { marginHorizontal: 16, marginBottom: 10, paddingRight: 5, borderRadius: 20,
+  mapSearch: { marginHorizontal: 16, marginBottom: 10, borderRadius: 20,
     overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)',
     flexDirection: 'row', alignItems: 'center' },
+  mapSearchWithRide: { borderRightWidth: 0 },
+  mapSearchRide: { alignSelf: 'stretch', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 22, backgroundColor: PINK },
   mapSearchTarget: { flex: 1, minWidth: 0, minHeight: 56, justifyContent: 'center', paddingHorizontal: 15 },
   searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
