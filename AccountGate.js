@@ -163,7 +163,10 @@ export default function AccountGate({ children, backupActions }) {
   }, [accountData, session?.user?.id]);
 
   const requestSocial = useCallback(async (action, args = {}) => {
-    const result = await accountData('rpc/rider_social', 'POST', { action, args }, action !== 'start' && action !== 'update');
+    const profileCard = action === 'cards' || action === 'publishCard';
+    const result = profileCard
+      ? await accountData('rpc/rider_friend_cards', 'POST', { card: action === 'publishCard' ? args : null })
+      : await accountData('rpc/rider_social', 'POST', { action, args }, action !== 'start' && action !== 'update');
     if (result.ok) return result.data;
     if (result.data?.message === 'social_handle_not_found') throw new Error('No rider found with that username.');
     if (result.data?.message === 'social_pending_limit') throw new Error('You have too many pending friend requests.');
