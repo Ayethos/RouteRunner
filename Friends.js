@@ -3,6 +3,7 @@ import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, Vi
 
 export function useFriendSharing(enabled, riding, location, requestSocial) {
   const [sharing, setSharing] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [starting, setStarting] = useState(false);
   const [pins, setPins] = useState([]);
   const share = useRef(null);
@@ -19,6 +20,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     const id = share.current;
     share.current = null;
     setSharing(false);
+    setPaused(false);
     if (id) void request.current('stop', { share_id: id }).catch(() => {});
   }, []);
 
@@ -49,6 +51,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
       share.current = id;
       optedIn.current = true;
       setSharing(true);
+      setPaused(AppState.currentState !== 'active');
     } catch {
       if (!resuming && version === generation.current && AppState.currentState === 'active') {
         Alert.alert('Could not share your location', 'Ghost Mode is still on. Try again when you have a connection.');
@@ -80,13 +83,19 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
       } else if (position) {
         posting = true;
         void request.current('update', { ...position, share_id: id }).then((ok) => {
-          if (!ok && share.current === id) {
+          if (share.current !== id) return;
+          if (ok) {
+            setPaused(AppState.currentState !== 'active');
+          } else {
+            setPaused(true);
             share.current = null;
             resume.current?.();
           }
         }).catch(() => {
-          // Keep this ride's opt-in. A later heartbeat can recover after a brief network interruption.
+          if (share.current === id) setPaused(true);
         }).finally(() => { posting = false; });
+      } else if (!posting) {
+        setPaused(true);
       }
       if (reading) return;
       reading = true;
@@ -108,6 +117,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
       foregroundVersion += 1;
       if (state !== 'active') {
         if (state !== 'inactive') stop();
+        else if (optedIn.current) setPaused(true);
         setPins([]);
       } else {
         void tick();
@@ -139,7 +149,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     ]);
   };
 
-  return { pins, sharing, starting, toggle, stop };
+  return { pins, sharing, paused, starting, toggle, stop };
 }
 
 export function FriendsPanel({ requestSocial, onIncomingCount, ranks }) {
