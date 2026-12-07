@@ -2253,6 +2253,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const rank = rideRank(rankRoads);
+  const friendCardName = profile?.name;
+  const lastFriendCard = useRef(null);
+  const friendCardWrites = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!accountId || !trailLoaded || friendCardName == null) return;
+    let active = true;
+    const card = { display_name: friendCardName, rank_level: rank.level };
+    const key = JSON.stringify(card);
+    friendCardWrites.current = friendCardWrites.current.then(async () => {
+      if (!active || lastFriendCard.current === key) return;
+      await requestSocial('publishCard', card);
+      lastFriendCard.current = key;
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [accountId, trailLoaded, friendCardName, rank.level, requestSocial, libraryView]);
   const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
   return (
     <View style={styles.root}>
@@ -2828,7 +2843,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </SafeAreaView>
           </View>
         ) : (
-        <SafeAreaView style={styles.root}>
+        <SafeAreaView style={libraryView === 'friends' ? styles.friendsRoot : styles.root}>
+          {libraryView === 'friends' && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           <View style={styles.libraryHeader}>
             <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
@@ -2837,7 +2853,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} />
+            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} ranks={ROAD_RANKS} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && (libraryView === 'profile' || libraryView === 'profileRanks') ? (
@@ -4311,6 +4327,8 @@ const styles = StyleSheet.create({
 
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
+  friendsRoot: { flex: 1 },
+  friendsTint: { backgroundColor: 'rgba(17,14,24,0.78)' },
   libraryList: { padding: 16, gap: 10 },
   savedRouteCard: { minHeight: 76, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 12,
     backgroundColor: '#222227', borderRadius: 16, borderWidth: 1, borderColor: '#3d3a43' },
