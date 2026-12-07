@@ -274,6 +274,33 @@ function formatTurnDistance(meters) {
   return `${(distance / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
 }
 
+function friendEdgePosition(point, viewport, topInset, bottomInset) {
+  const [x, y] = point;
+  const { width, height } = viewport;
+  if (![x, y].every(Number.isFinite) || (x >= 0 && x <= width && y >= 0 && y <= height)) return null;
+  const left = 56;
+  const right = width - left;
+  const top = topInset;
+  const bottom = height - bottomInset;
+  if (right <= left || bottom - top < 100) return null;
+  const centerX = width / 2;
+  const centerY = (top + bottom) / 2;
+  const dx = x - centerX;
+  const dy = y - centerY;
+  const horizontal = dx === 0 ? Infinity : ((dx > 0 ? right : left) - centerX) / dx;
+  const vertical = dy === 0 ? Infinity : ((dy > 0 ? bottom : top) - centerY) / dy;
+  const side = horizontal <= vertical;
+  const edge = side ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
+  const scale = Math.min(horizontal, vertical);
+  const anchorY = centerY + dy * scale;
+  return {
+    edge,
+    x: Math.round(centerX + dx * scale),
+    y: Math.round(side ? Math.min(bottom - 48, Math.max(top + 48, anchorY)) : anchorY),
+    rotation: Math.round(Math.atan2(dx, -dy) * 180 / Math.PI),
+  };
+}
+
 function maneuverArrow(type) {
   if (type?.startsWith('DestinationReached')) return '⚑';
   if (type === 'Roundabout') return '⟳';
@@ -671,6 +698,8 @@ export default function App() {
 function JoyRyde({ openAccount, accountId, backupActions, requestHandle, requestSocial }) {
   const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
   const cameraRef = useRef(null);
+  const mapViewRef = useRef(null);
+  const [mapViewport, setMapViewport] = useState(null);
   const startupCameraPending = useRef(true);
   const [startupLocation, setStartupLocation] = useState(null);
   const [hasLiveLocation, setHasLiveLocation] = useState(false);
@@ -881,6 +910,47 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.22), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
   const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
+  const [friendEdges, setFriendEdges] = useState([]);
+  useEffect(() => {
+    if (!mapViewport || !friends.pins.length) {
+      setFriendEdges((previous) => previous.length ? [] : previous);
+      return;
+    }
+    let active = true;
+    let projecting = false;
+    const updateEdges = async () => {
+      const map = mapViewRef.current;
+      const here = navigationFix.current?.point;
+      if (!map || !here || projecting) return;
+      projecting = true;
+      try {
+        const candidates = await Promise.allSettled(friends.pins.map(async (pin) => {
+          const coordinate = [pin.lon, pin.lat];
+          const point = await map.getPointInView(coordinate);
+          const position = friendEdgePosition(point, mapViewport, hasNavigation ? 158 : 104, riding ? 180 : 110);
+          return position && { ...position, id: pin.user_id, meters: distM(here, coordinate) };
+        }));
+        if (!active) return;
+        const nearestPerEdge = new Map();
+        for (const candidate of candidates) {
+          if (candidate.status !== 'fulfilled' || !candidate.value) continue;
+          const marker = candidate.value;
+          if (!nearestPerEdge.has(marker.edge) || nearestPerEdge.get(marker.edge).meters > marker.meters) {
+            nearestPerEdge.set(marker.edge, marker);
+          }
+        }
+        const next = [...nearestPerEdge.values()].map(({ meters, ...marker }) => ({
+          ...marker, distance: formatTurnDistance(meters),
+        }));
+        setFriendEdges((previous) => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+      } finally {
+        projecting = false;
+      }
+    };
+    void updateEdges();
+    const timer = setInterval(updateEdges, 500);
+    return () => { active = false; clearInterval(timer); };
+  }, [mapViewport, mapAttempt, friends.pins, riding, hasNavigation]);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
@@ -2276,10 +2346,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, [accountId, trailLoaded, friendCardName, rank.level, requestSocial, libraryView]);
   const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onLayout={({ nativeEvent: { layout: { width, height } } }) => {
+      setMapViewport((previous) => previous?.width === width && previous?.height === height ? previous : { width, height });
+    }}>
       <StatusBar style="light" />
       {(riding || navigating) && <KeepRideAwake />}
       <MapLibreGL.MapView
+        ref={mapViewRef}
         key={mapAttempt}
         contentInset={navigationInset}
         onDidFailLoadingMap={() => setMapFailed(true)}
@@ -2426,6 +2499,22 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </MapLibreGL.ShapeSource>
         )}
       </MapLibreGL.MapView>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {friendEdges.map((edge) => {
+          const pin = friends.pins.find(({ user_id }) => user_id === edge.id);
+          if (!pin || pin.expires <= Date.now()) return null;
+          return (
+            <View key={edge.edge} accessible accessibilityLabel={`@${pin.handle}, ${edge.distance} straight-line distance, off-screen`}
+              style={[styles.friendEdge, { left: edge.x - 50, top: edge.y - 22 }]}>
+              <Text style={[styles.friendEdgeArrow, { transform: [{ rotate: `${edge.rotation}deg` }] }]}>↑</Text>
+              <View style={styles.friendEdgeCopy}>
+                <Text style={styles.friendEdgeHandle} numberOfLines={1}>@{pin.handle}</Text>
+                <Text style={styles.friendEdgeDistance}>{edge.distance}</Text>
+              </View>
+            </View>
+          );
+        })}
+      </View>
 
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
@@ -4163,6 +4252,13 @@ function Stat({ label, value }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#161616' },
+  friendEdge: { position: 'absolute', width: 100, height: 44, paddingHorizontal: 7, gap: 5,
+    flexDirection: 'row', alignItems: 'center', borderRadius: 13, borderWidth: 1,
+    borderColor: '#bf9bff', backgroundColor: '#241a33' },
+  friendEdgeArrow: { color: '#d4baff', fontSize: 20, fontWeight: '900' },
+  friendEdgeCopy: { flex: 1, minWidth: 0 },
+  friendEdgeHandle: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  friendEdgeDistance: { color: '#d4baff', fontSize: 13, fontWeight: '800' },
   friendPinCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: '#292330',
     borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6 },
   friendPinAction: { minHeight: 44, minWidth: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
