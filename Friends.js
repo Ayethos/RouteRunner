@@ -142,9 +142,10 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   return { pins, sharing, starting, toggle, stop };
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, ranks }) {
   const [handle, setHandle] = useState('');
   const [rows, setRows] = useState([]);
+  const [cards, setCards] = useState(new Map());
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -158,7 +159,11 @@ export function FriendsPanel({ requestSocial, onIncomingCount }) {
     setMessage('');
     try {
       if (action) await request.current(action, args);
-      const next = await request.current('list');
+      const [next, profiles] = await Promise.all([
+        request.current('list'),
+        request.current('cards').catch(() => null),
+      ]);
+      setCards(new Map((profiles ?? []).map((card) => [card.user_id, card])));
       setRows(next);
       onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
       if (action === 'request') setHandle('');
@@ -174,24 +179,41 @@ export function FriendsPanel({ requestSocial, onIncomingCount }) {
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      <Text style={styles.detail}>Add a friend by their exact @username. Only accepted friends can see you when you share a ride.</Text>
+      <Text style={styles.detail}>Add riders by @username. Accepted friends can see your profile card and your live pin when you share a ride.</Text>
       <TextInput accessibilityLabel="Friend username" placeholder="@username" placeholderTextColor="#aaa"
         autoCapitalize="none" autoCorrect={false} maxLength={25} value={handle} onChangeText={setHandle} style={styles.input} />
       <FriendAction label="Send request" disabled={busy || !/^[a-z0-9_]{3,24}$/.test(clean)}
         onPress={() => change('request', { handle: clean })} />
       {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
-      {rows.map((row) => (
-        <View key={row.user_id} style={styles.card}>
-          <Text style={styles.name}>@{row.handle}</Text>
-          <Text style={styles.detail}>{row.status === 'friend' ? 'Friend' : row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>
-          <View style={styles.actions}>
-            {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
-              onPress={() => change('accept', { user_id: row.user_id })} />}
-            <FriendAction destructive label={row.status === 'friend' ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
-              disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
+      {!busy && !rows.length && !message && <Text style={styles.detail}>No friends or requests yet.</Text>}
+      {rows.map((row) => {
+        const accepted = row.status === 'friend';
+        const card = accepted ? cards.get(row.user_id) : null;
+        const name = card?.display_name || '';
+        const rank = ranks[(card?.rank_level ?? 0) - 1];
+        const handleLabel = `@${row.handle}`;
+        return (
+          <View key={row.user_id} style={styles.card}>
+            <View style={styles.identity}>
+              <View style={styles.avatar} accessible={false}>
+                <Text style={styles.avatarLetter}>{Array.from(name || row.handle)[0].toUpperCase()}</Text>
+              </View>
+              <View style={styles.identityCopy}>
+                <Text style={styles.profileName} numberOfLines={2}>{name || handleLabel}</Text>
+                {name ? <Text style={styles.detail}>{handleLabel}</Text> : null}
+                {rank ? <Text style={[styles.rank, { color: rank.color }]}>Rank {card.rank_level} · {rank.name}</Text>
+                  : !accepted && <Text style={styles.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
+              </View>
+            </View>
+            <View style={styles.actions}>
+              {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
+                onPress={() => change('accept', { user_id: row.user_id })} />}
+              <FriendAction destructive label={accepted ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
+                disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
+            </View>
           </View>
-        </View>
-      ))}
+        );
+      })}
       <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
     </ScrollView>
   );
@@ -207,12 +229,20 @@ function FriendAction({ label, disabled, onPress, destructive }) {
 
 const styles = StyleSheet.create({
   list: { padding: 16, gap: 12 },
-  card: { backgroundColor: '#292330', padding: 14, borderRadius: 14, gap: 6 },
+  card: { backgroundColor: 'rgba(45,35,56,0.64)', padding: 14, borderRadius: 20, gap: 10,
+    borderWidth: 1, borderColor: 'rgba(235,215,255,0.22)' },
+  identity: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  identityCopy: { flex: 1, gap: 3 },
+  avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(208,154,255,0.16)', borderWidth: 1, borderColor: 'rgba(208,154,255,0.4)' },
+  avatarLetter: { color: '#f4e5ff', fontSize: 19, fontWeight: '800' },
+  profileName: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  rank: { fontSize: 13, fontWeight: '700' },
   detail: { color: '#ddd4e0', fontSize: 14 },
   name: { color: '#fff', fontWeight: '700', fontSize: 15 },
   input: { backgroundColor: '#292330', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  button: { backgroundColor: '#50334c', alignSelf: 'flex-start', padding: 12, borderRadius: 12, minHeight: 44 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
+  button: { backgroundColor: 'rgba(100,72,105,0.45)', alignSelf: 'flex-start', padding: 12, borderRadius: 12, minHeight: 44 },
   destructive: { color: '#ff7b85' },
   disabled: { opacity: 0.5 },
 });
