@@ -782,7 +782,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [rideMenu, setRideMenu] = useState(null);
   const [recapRide, setRecapRide] = useState(null);
   const [shareRide, setShareRide] = useState(null);
-  const [explore, setExplore] = useState(false);
+  const [explore, setExploreVisible] = useState(false);
+  const exploreOpen = useRef(false);
+  const setExplore = (open) => {
+    exploreOpen.current = open;
+    setExploreVisible(open);
+  };
   const [exploreLoops, setExploreLoops] = useState([]);
   const [avoidExploreTolls, setAvoidExploreTolls] = useState(false);
   const [findingLoops, setFindingLoops] = useState(false);
@@ -1902,12 +1907,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const toggleExplore = () => {
-    if (findingLoops) return;
     setLibraryView(null);
     setExploration(null);
     if (explore && routePreview?.loop) setRoutePreview(null);
     setExplore(!explore);
-    if (!explore && !navigation && !routePreview) {
+    if (!explore && !findingLoops && !navigation && !routePreview) {
       if (exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
       else if (currentPoint.current && GEOAPIFY_TEST_KEY) generateLoops();
     }
@@ -1945,10 +1949,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setExploreLoops(options);
       if (previous.length && options.every((option) => previous.includes(option))) {
         setLoopMessage('No different loops found nearby. Your current loops are still available.');
-      } else if (options.length) showOnMap(options.flatMap(({ route }) => route.lines));
-      else setLoopMessage(avoidTolls ? 'No loops found with toll roads avoided.' : 'No loops found from this starting location.');
+      } else if (options.length) {
+        if (exploreOpen.current) showOnMap(options.flatMap(({ route }) => route.lines));
+      } else setLoopMessage(avoidTolls ? 'No loops found with toll roads avoided.' : 'No loops found from this starting location.');
     } catch {
-      Alert.alert('Could not plan loops', 'Check your connection and try again.');
+      setLoopMessage('Could not plan loops. Check your connection and try again.');
     } finally {
       savingRouteRef.current = false;
       setFindingLoops(false);
@@ -2306,7 +2311,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
         {/* Unlocked roads use a contrasting trail color for each map theme. */}
         <MapLibreGL.ShapeSource id="explore-shade" shape={exploreShade}>
-          <MapLibreGL.FillLayer id="explore-dim" style={{ fillColor: '#0b0b0d', fillOpacity: explore ? 0.48 : 0 }} />
+          <MapLibreGL.FillLayer id="explore-dim" style={{ fillColor: '#0b0b0d', fillOpacity: explore && !navigation ? 0.24 : 0 }} />
         </MapLibreGL.ShapeSource>
         {exploration && (
           <MapLibreGL.ShapeSource id="exploration-areas" shape={regionAreas} onPress={({ features }) => {
@@ -2451,48 +2456,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </Pressable>
           </View>
         )}
-        {explore && !navigation && !routePreview && (
-          <View style={styles.explorePanel}>
-            <FrostedBackdrop tintStyle={styles.exploreGlassTint} />
-            <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
-            <Text style={styles.rowDetail}>
-              {junctionTilesEnabled
-                ? `${junctionCount} junction sections unlocked`
-                : `${knownRoads.current.size - junctionCount} road sections unlocked`}
-            </Text>
-            <RouteSegments label="Toll roads" selected={avoidExploreTolls} disabled={findingLoops}
-              options={[[false, 'Allow tolls'], [true, 'Avoid tolls']]}
-              onChange={(avoidTolls) => { if (avoidTolls !== avoidExploreTolls) void generateLoops(false, avoidTolls); }} />
-            <View style={styles.exploreCards}>
-              {LOOP_MODES.map(({ label, minutes, color }) => {
-                const option = exploreLoops.find((loop) => loop.minutes === minutes);
-                return (
-                  <Pressable key={minutes} accessibilityRole="button"
-                    accessibilityLabel={option && !findingLoops
-                      ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${Math.round(option.novel * 100)} percent new roads estimated`
-                      : `${label} loop, ${findingLoops ? 'finding route' : 'none found nearby'}`}
-                    disabled={!option || findingLoops} onPress={() => previewLoop(option)}
-                    style={({ pressed }) => [styles.exploreCard, { borderTopColor: color }, pressed && styles.exploreCardPressed]}>
-                    <Text style={[styles.exploreSize, { color }]}>{label}</Text>
-                    {option && !findingLoops ? (
-                      <>
-                        <Text style={styles.exploreTime}>~{Math.round(option.route.seconds / 60)} min</Text>
-                        <Text style={styles.exploreMetric}>{Math.round(option.novel * 100)}% new*</Text>
-                      </>
-                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : `No ${label.toLowerCase()} loop found nearby`}</Text>}
-                  </Pressable>
-                );
-              })}
-            </View>
-            {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*New roads estimated from your unlocked map.</Text>}
-            {!!loopMessage && <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{loopMessage}</Text>}
-            <View style={styles.exploreActions}>
-              <Pressable accessibilityRole="button" disabled={findingLoops} onPress={() => generateLoops(exploreLoops.length > 0)}>
-                <Text style={styles.retryText}>{findingLoops ? 'Finding loops…' : exploreLoops.length ? 'Try different loops' : 'Find loops'}</Text>
-              </Pressable>
-            </View>
-          </View>
-        )}
         {selectedRide && (
           <View style={styles.banner}>
             <Text style={[styles.bannerText, { color: '#69DBF5' }]}>
@@ -2606,7 +2569,55 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             onSelect={selectRegion} onOverview={() => setExploration('overview')} onRetry={openExploration}
             onClose={() => { setExploration(null); setFollow(true); }} />
         )}
-        {!exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
+        {explore && !navigation && !routePreview && !rideEndPrompt && (
+          <View style={styles.explorePanel}>
+            <FrostedBackdrop tintStyle={styles.exploreGlassTint} />
+            <View style={styles.exploreHeader}>
+              <Text accessibilityRole="header" style={styles.exploreTitle}>Explore loops</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close Explore loops"
+                style={styles.exploreClose} onPress={() => setExplore(false)}>
+                <Text style={styles.previewCloseText}>×</Text>
+              </Pressable>
+            </View>
+            <View style={styles.exploreCards}>
+              {LOOP_MODES.map(({ label, minutes, color }) => {
+                const option = exploreLoops.find((loop) => loop.minutes === minutes);
+                return (
+                  <Pressable key={minutes} accessibilityRole="button"
+                    accessibilityLabel={option && !findingLoops
+                      ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${Math.round(option.novel * 100)} percent new roads estimated`
+                      : `${label} loop, ${findingLoops ? 'finding route' : 'none found nearby'}`}
+                    disabled={!option || findingLoops} onPress={() => previewLoop(option)}
+                    style={({ pressed }) => [styles.exploreCard, pressed && styles.exploreCardPressed]}>
+                    <View style={styles.exploreCardLabel}>
+                      <View style={[styles.exploreDot, { backgroundColor: color }]} />
+                      <Text style={styles.exploreSize}>{label}</Text>
+                    </View>
+                    {option && !findingLoops ? (
+                      <>
+                        <Text style={styles.exploreTime}>~{Math.round(option.route.seconds / 60)} min</Text>
+                        <Text style={styles.exploreMetric}>{Math.round(option.novel * 100)}% new*</Text>
+                      </>
+                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : 'No loop nearby'}</Text>}
+                  </Pressable>
+                );
+              })}
+            </View>
+            {exploreLoops.length > 0 && <Text style={styles.exploreMetric}>*New roads estimated from your unlocked map.</Text>}
+            {!!loopMessage && <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{loopMessage}</Text>}
+            <View style={styles.exploreActions}>
+              <View style={styles.exploreAction}>
+                <PreviewToggle label="Avoid tolls" active={avoidExploreTolls} disabled={findingLoops}
+                  onPress={() => void generateLoops(false, !avoidExploreTolls)} />
+              </View>
+              <View style={styles.exploreAction}>
+                <Pill label={findingLoops ? 'Finding loops…' : exploreLoops.length ? 'Try different loops' : 'Find loops'}
+                  disabled={findingLoops} onPress={() => generateLoops(exploreLoops.length > 0)} />
+              </View>
+            </View>
+          </View>
+        )}
+        {!explore && !exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
           <View style={styles.mapSearch}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
@@ -3096,21 +3107,6 @@ function RouteEstimateMarker({ preview }) {
         <Text style={styles.routeEstimateTime}>{eta} ETA</Text>
       </View>
     </MapLibreGL.MarkerView>
-  );
-}
-
-function RouteSegments({ label, options, selected, onChange, disabled }) {
-  return (
-    <View style={styles.directionOptions}>
-      {options.map(([value, title]) => (
-        <Pressable key={title} accessibilityRole="radio" accessibilityLabel={`${label}: ${title}`}
-          accessibilityState={{ checked: selected === value, disabled }}
-          disabled={disabled} onPress={() => onChange(value)}
-          style={[styles.directionSegment, selected === value && styles.directionSegmentSelected]}>
-          <Text style={[styles.directionSegmentText, selected === value && styles.directionSegmentTextSelected]}>{title}</Text>
-        </Pressable>
-      ))}
-    </View>
   );
 }
 
@@ -4148,15 +4144,23 @@ const styles = StyleSheet.create({
   discoveryFill: { height: '100%', backgroundColor: '#a0c6e4' },
   discoveryAttribution: { color: '#b1afbc', fontSize: 10 },
   exploreGlassTint: { backgroundColor: 'rgba(24,20,32,0.4)' },
-  explorePanel: { marginHorizontal: 12, marginTop: 8, borderRadius: 22, padding: 12, gap: 9, overflow: 'hidden', borderWidth: 1, borderColor: '#494050' },
+  explorePanel: { marginHorizontal: 16, marginBottom: 12, borderRadius: 24, padding: 12, gap: 10,
+    overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.26)' },
+  exploreHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingLeft: 4 },
+  exploreClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.10)' },
   exploreTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   exploreCards: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  exploreCard: { flex: 1, minWidth: 84, padding: 9, borderRadius: 14, borderWidth: 1, borderTopWidth: 3, borderColor: '#44394c', gap: 3, backgroundColor: 'rgba(38,32,46,0.64)' },
+  exploreCard: { flex: 1, minWidth: 84, minHeight: 84, padding: 9, borderRadius: 14,
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)', gap: 4, backgroundColor: 'rgba(20,19,29,0.58)' },
+  exploreCardLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  exploreDot: { width: 6, height: 6, borderRadius: 3 },
   exploreCardPressed: { backgroundColor: '#3a3045' },
-  exploreSize: { fontSize: 14, fontWeight: '800' },
+  exploreSize: { color: '#fff', fontSize: 14, fontWeight: '800' },
   exploreTime: { color: '#fff', fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
   exploreMetric: { color: '#d2d2d8', fontSize: 12 },
-  exploreActions: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
+  exploreActions: { flexDirection: 'row', gap: 8 },
+  exploreAction: { flex: 1, minHeight: 46 },
   loopEstimate: { color: "#fff", textAlign: "center", marginBottom: 6, backgroundColor: PANEL },
   startDirections: { marginHorizontal: 16, marginBottom: 8, gap: 8 },
   previewCloseRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
@@ -4166,8 +4170,6 @@ const styles = StyleSheet.create({
   previewActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   previewToggle: { flex: 1, minHeight: 46, paddingHorizontal: 12, alignItems: 'center',
     justifyContent: 'center', borderRadius: 23, backgroundColor: '#222126', borderWidth: 1, borderColor: '#5b5862' },
-  directionOptions: { flexDirection: 'row', padding: 3, gap: 3, backgroundColor: '#201b27', borderWidth: 1, borderColor: '#53495b', borderRadius: 16 },
-  directionSegment: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 8, borderRadius: 12 },
   directionSegmentSelected: { backgroundColor: '#69ccff' },
   directionSegmentText: { color: '#e0dce6', fontSize: 14, fontWeight: '700', textAlign: 'center' },
   directionSegmentTextSelected: { color: '#101d2c' },
