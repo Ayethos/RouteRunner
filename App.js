@@ -2562,7 +2562,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {navigation ? (
-          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} onAddStop={openStopSearch} onLocate={follow ? undefined : () => setFollow(true)} />
+          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => setNavigation(null)} onAddStop={openStopSearch} onLocate={() => setFollow(true)} following={follow} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <Pressable accessibilityRole="button" accessibilityLabel="Open side menu" style={styles.round}
@@ -3538,7 +3538,7 @@ function GhostButton({ friends }) {
   );
 }
 
-function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate }) {
+function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate, following }) {
   const [showOptions, setShowOptions] = useState(false);
   const step = navigation.steps[navigation.index];
   const remaining = Math.max(0, navigation.totalMeters - navigation.progress);
@@ -3563,6 +3563,13 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate
             </>
           )}
         </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Locate me"
+          style={styles.navOptions} onPress={onLocate}>
+          <Svg width={24} height={24} viewBox="0 0 24 24">
+            <Path d="M12 2v4m0 12v4M2 12h4m12 0h4m-4 0a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z"
+              stroke={following ? '#69ccff' : '#fff'} strokeWidth={2} strokeLinecap="round" fill="none" />
+          </Svg>
+        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Directions options"
           accessibilityState={{ expanded: showOptions }} style={styles.navOptions}
           onPress={() => setShowOptions((value) => !value)}>
@@ -3578,11 +3585,6 @@ function NavigationPanel({ navigation, rerouteStatus, onEnd, onAddStop, onLocate
         {!navigation.arrived && (
           <Pressable accessibilityRole="button" style={[styles.endDirections, { minWidth: 66, paddingHorizontal: 4 }]} onPress={onAddStop}>
             <Text style={styles.endDirectionsText}>Add stop</Text>
-          </Pressable>
-        )}
-        {onLocate && (
-          <Pressable accessibilityRole="button" style={styles.endDirections} onPress={onLocate}>
-            <Text style={styles.endDirectionsText}>Locate</Text>
           </Pressable>
         )}
         <Pressable accessibilityRole="button" accessibilityLabel="End directions"
