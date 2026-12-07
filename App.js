@@ -2363,6 +2363,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         attributionPosition={{ bottom: 8, left: 8 }}
         compassEnabled={false}
         rotateEnabled={false}
+        pitchEnabled={false}
         onPress={onMapPress}
         onRegionWillChange={(f) => {
           if (f?.properties?.isUserInteraction) {
