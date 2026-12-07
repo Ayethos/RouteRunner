@@ -864,6 +864,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [searchNear, setSearchNear] = useState(null);
   const placeSearchCache = useRef(new Map()).current;
   const [navigation, setNavigation] = useState(null);
+  const [showSpeedometerStats, setShowSpeedometerStats] = useState(false);
+
+  const hasNavigation = Boolean(navigation);
+  useEffect(() => {
+    if (!riding || !hasNavigation) setShowSpeedometerStats(false);
+  }, [riding, hasNavigation]);
   const { height: windowHeight } = useWindowDimensions();
   const navigating = Boolean(navigation && !navigation.arrived);
   const followsCourse = navigating || riding;
@@ -2607,6 +2613,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <Text style={styles.peakBadgeText}>Ride top speed · {formatSpeed(peakBadge.speed)}</Text>
           </View>
         )}
+        {riding && navigation && showSpeedometerStats && !rideEndPrompt && !drawing && (
+          <View style={[styles.statsBar, styles.speedometerStats]}>
+            <Stat label="Time" value={fmtTime(stats.seconds)} />
+            <Stat label="Distance" value={formatDistance(stats.meters)} />
+            <Stat label="Average" value={formatSpeed(averageSpeed(stats))} />
+            <Stat label="Top" value={formatSpeed(stats.top)} />
+          </View>
+        )}
         {/* Bottom controls */}
         {((riding || drawing || pendingRideSave && (exploration || navigation)) &&
           (!routePreview || navigation || rideEndPrompt)) && (
@@ -2640,7 +2654,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <View style={styles.speedometerSideLeft}>
                 <RoundBtn label="End ride" onPress={endRide} />
               </View>
-              <RideSpeedometer speed={liveSpeed} />
+              <RideSpeedometer speed={liveSpeed} expanded={showSpeedometerStats}
+                onToggleStats={navigation ? () => setShowSpeedometerStats((value) => !value) : undefined} />
               <View style={styles.speedometerSideRight} pointerEvents="box-none">
                 {accountId && <GhostButton friends={friends} />}
               </View>
@@ -4051,11 +4066,12 @@ function RidePeakPin({ point }) {
   );
 }
 
-function RideSpeedometer({ speed: metersPerSecond }) {
+function RideSpeedometer({ speed: metersPerSecond, expanded, onToggleStats }) {
   const { speed, fill } = speedometerReading(metersPerSecond);
   const hasSpeed = metersPerSecond != null;
-  return (
-    <View style={styles.speedometer} accessible accessibilityLabel={hasSpeed ? `Current speed ${speed} ${useMiles ? 'miles per hour' : 'kilometres per hour'}` : 'Waiting for GPS speed'}>
+  const speedLabel = hasSpeed ? `Current speed ${speed} ${useMiles ? 'miles per hour' : 'kilometres per hour'}` : 'Waiting for GPS speed';
+  const dial = (
+    <View style={styles.speedometer} accessible={!onToggleStats} accessibilityLabel={speedLabel}>
       <View pointerEvents="none" style={styles.speedometerDial} accessible={false}>
         <Svg width={SPEEDOMETER_SIZE} height={SPEEDOMETER_SIZE} viewBox={`0 0 ${SPEEDOMETER_SIZE} ${SPEEDOMETER_SIZE}`}>
           <Path d={speedometerArc(1)} stroke="#49414c" strokeWidth={7} fill="none" strokeLinecap="round" />
@@ -4064,7 +4080,16 @@ function RideSpeedometer({ speed: metersPerSecond }) {
       </View>
       <Text style={styles.speedometerValue} numberOfLines={1} adjustsFontSizeToFit>{hasSpeed ? speed : '–'}</Text>
       <Text style={styles.speedometerUnit}>{speedUnit}</Text>
+      {onToggleStats && <Text style={styles.speedometerStatsHint}>{expanded ? 'Stats ▾' : 'Stats ▴'}</Text>}
     </View>
+  );
+  if (!onToggleStats) return dial;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={speedLabel}
+      accessibilityHint={expanded ? 'Hide ride stats' : 'Show ride stats'}
+      accessibilityState={{ expanded: Boolean(expanded) }} onPress={onToggleStats}>
+      {dial}
+    </Pressable>
   );
 }
 
@@ -4204,6 +4229,8 @@ const styles = StyleSheet.create({
   pillDestructive: { color: '#ff7b85' },
   pillPrimary: { backgroundColor: PINK, borderColor: PINK },
   pillText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  speedometerStats: { marginTop: 0, marginBottom: 8 },
+  speedometerStatsHint: { position: 'absolute', bottom: 8, color: '#e2c3d5', fontSize: 11, fontWeight: '700' },
   statsBar: {
     flexDirection: 'row',
     marginHorizontal: 16,
