@@ -4,7 +4,7 @@ import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './expl
 import AccountGate from './AccountGate';
 import { FriendsPanel, useFriendSharing } from './Friends';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, Linking, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
@@ -85,6 +85,13 @@ function simplifyMapStyle(style) {
 }
 
 const PROFILE_KEY = 'rider-profile:v1';
+const supportEmail = process.env.EXPO_PUBLIC_JOYRYDE_SUPPORT_EMAIL?.trim();
+const openSupport = () => {
+  if (!supportEmail) return;
+  void Linking.openURL(`mailto:${supportEmail}`).catch(() => {
+    Alert.alert('Contact JOYRYDE support', supportEmail);
+  });
+};
 const ROAD_RANKS = [
   { name: 'Squid', xp: 0, color: '#b6bacc' },
   { name: 'L-Plate Legend', xp: 100, color: '#70d4ff' },
@@ -747,6 +754,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     profileWrite.current = true;
     let copiedUri;
     try {
+      const displayName = name.trim().slice(0, 32);
+      if (displayName && displayName !== profile.name &&
+          !(await requestSocial('checkDisplayName', { display_name: displayName }))) {
+        Alert.alert('Choose another display name', 'Your display name contains banned words. Please try another.');
+        return false;
+      }
       let photo = removePhoto ? null : profile.photo;
       if (asset) {
         const extension = ({ 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' })[asset.mimeType] ?? 'jpg';
@@ -755,7 +768,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         if (!copiedUri) throw new Error('Photo storage unavailable');
         await FileSystem.copyAsync({ from: asset.uri, to: copiedUri });
       }
-      const next = { name: name.trim().slice(0, 32), photo, sharePhoto };
+      const next = { name: displayName, photo, sharePhoto };
       await AsyncStorage.setItem(profileKey, JSON.stringify(next));
       setProfile({ ...next, key: profileKey });
       const previous = profilePhotoUri(profile.photo);
@@ -3008,7 +3021,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
               renderProfileCard={(card, handle) => {
                 const hasXp = Number.isInteger(card.xp) && card.xp >= 0;
                 const rank = hasXp ? rideRank(card.xp) : { ...ROAD_RANKS[card.rank_level - 1], level: card.rank_level };
@@ -3057,6 +3070,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                     : <Text style={styles.rowDetail}>Loading map style…</Text>
                 )}
                 <Pill label="Privacy" onPress={() => setLibraryView('privacy')} />
+                {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
               </>
             ) : libraryView === 'privacy' ? (
               <View style={styles.libraryRow}>
