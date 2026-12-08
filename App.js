@@ -85,7 +85,7 @@ function simplifyMapStyle(style) {
 }
 
 const PROFILE_KEY = 'rider-profile:v1';
-const supportEmail = process.env.EXPO_PUBLIC_JOYRYDE_SUPPORT_EMAIL?.trim();
+const supportEmail = process.env.EXPO_PUBLIC_JOYRYDE_SUPPORT_EMAIL?.trim() || 'support@joyrydeapp.com';
 const openSupport = () => {
   if (!supportEmail) return;
   void Linking.openURL(`mailto:${supportEmail}`).catch(() => {
