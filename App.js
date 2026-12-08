@@ -2431,7 +2431,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#a0c6e4', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
           </MapLibreGL.ShapeSource>
         )}
-        <MapLibreGL.ShapeSource id="trail" shape={fc(showDiscoveredRoads === false ? [] : trail)}>
+        <MapLibreGL.ShapeSource id="trail" shape={fc(selectedRide || showDiscoveredRoads === false ? [] : trail)}>
           <MapLibreGL.LineLayer id="trail-outline"
             style={{
               lineColor: '#ffffff', lineOpacity: 0.95,
@@ -2449,7 +2449,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           />
         </MapLibreGL.ShapeSource>
 
-        {explore && !routePreview && !navigation && [...exploreLoops].reverse().map(({ minutes, color, route }) => (
+        {!selectedRide && explore && !routePreview && !navigation && [...exploreLoops].reverse().map(({ minutes, color, route }) => (
           <MapLibreGL.ShapeSource key={minutes} id={`explore-loop-${minutes}`} shape={fc(route.lines)}>
             <MapLibreGL.LineLayer id={`explore-loop-line-${minutes}`}
               style={{ ...pinkLayerStyle.core, lineColor: color, lineWidth: minutes === 90 ? 8 : minutes === 60 ? 6 : 4 }} />
@@ -2458,20 +2458,23 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
         {selectedRide && (
           <MapLibreGL.ShapeSource id="recorded-ride" shape={fc(selectedRide.lines)}>
+            <MapLibreGL.LineLayer id="recorded-ride-outline" style={{
+              lineColor: '#fff', lineWidth: 8, lineCap: 'round', lineJoin: 'round',
+            }} />
             <MapLibreGL.LineLayer id="recorded-ride-line" style={{
-              lineColor: '#69DBF5', lineWidth: 4, lineCap: 'round', lineJoin: 'round',
+              lineColor: PINK, lineWidth: 5, lineCap: 'round', lineJoin: 'round',
             }} />
           </MapLibreGL.ShapeSource>
         )}
 
-        {navigation && !navigation.arrived && (
+        {!selectedRide && navigation && !navigation.arrived && (
           <MapLibreGL.ShapeSource id="navigation-route"
             shape={fc(remainingRouteLines(navigation.lines, navigation.offsets, navigation.progress))}>
             <MapLibreGL.LineLayer id="navigation-outline" style={directionOutline} />
             <MapLibreGL.LineLayer id="navigation-core" style={directionStyle} />
           </MapLibreGL.ShapeSource>
         )}
-        {routePreview && !navigation && (
+        {!selectedRide && routePreview && !navigation && (
           <MapLibreGL.ShapeSource id="address-preview" shape={fc(routePreview.lines)}>
             {!routePreview.loop && <MapLibreGL.LineLayer id="address-preview-outline" style={directionOutline} />}
             <MapLibreGL.LineLayer id="address-preview-core"
@@ -2479,13 +2482,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </MapLibreGL.ShapeSource>
         )}
 
-        {routePreview && !navigation && <RouteEstimateMarker preview={routePreview} />}
-
-        {selectedRide?.unlockLines?.length > 0 && (
-          <MapLibreGL.ShapeSource id="ride-unlocks" shape={fc(selectedRide.unlockLines)}>
-            <MapLibreGL.LineLayer id="ride-unlocks-line" style={{ lineColor: '#77F2AE', lineWidth: 5, lineCap: 'round' }} />
-          </MapLibreGL.ShapeSource>
-        )}
+        {!selectedRide && routePreview && !navigation && <RouteEstimateMarker preview={routePreview} />}
 
         {/* Route being drawn */}
         <MapLibreGL.ShapeSource id="draft" shape={fc([draft])}>
@@ -2581,10 +2578,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         )}
         {selectedRide && (
           <View style={styles.banner}>
-            <Text style={[styles.bannerText, { color: '#69DBF5' }]}>
+            <Text style={[styles.bannerText, { color: '#ff8ccc' }]}>
               {new Date(selectedRide.date).toLocaleDateString()} · Recorded GPS path
             </Text>
-            {selectedRide.unlockCount != null && <Text style={styles.rowDetail}>{selectedRide.unlockCount} new road sections{selectedRide.unlocksIncomplete ? ' (partial)' : ''} · Green on map</Text>}
+            {selectedRide.unlockCount != null && <Text style={styles.rowDetail}>{selectedRide.unlockCount} new road sections{selectedRide.unlocksIncomplete ? ' (partial)' : ''}</Text>}
             <Pressable accessibilityRole="button" style={styles.retryButton} onPress={() => setSelectedRide(null)}>
               <Text style={styles.retryText}>Hide ride</Text>
             </Pressable>
@@ -4019,7 +4016,11 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
           </View>
         )}
         {paths.length > 0 ? (
-          <RecapMap key={rideKey(ride)} lines={lines} paths={paths} mapStyle={mapStyle} />
+          <Pressable accessibilityRole="button" accessibilityLabel="View this ride on the map" onPress={onReplay}>
+            <View pointerEvents="none">
+              <RecapMap key={rideKey(ride)} lines={lines} paths={paths} mapStyle={mapStyle} />
+            </View>
+          </Pressable>
         ) : <Text style={styles.rowDetail}>No connected GPS path was saved for this ride.</Text>}
       </View>
       <View style={styles.recapMetrics}>
@@ -4050,6 +4051,17 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
 function HistoryRouteThumbnail({ ride, mapStyle, visible }) {
   const lines = useMemo(() => splitRecordedPath(ride.line), [ride.line]);
   const paths = useMemo(() => rideArtwork(ride), [ride.line]);
+  const photo = ridePhotoUri(ride.photoFile);
+  const [failedPhoto, setFailedPhoto] = useState(null);
+  if (photo && photo !== failedPhoto) {
+    return (
+      <View style={[styles.recapTrace, styles.historyMap]} pointerEvents="none">
+        <Image source={{ uri: photo }} style={StyleSheet.absoluteFill} resizeMode="cover"
+          onError={() => setFailedPhoto(photo)} accessible={false} />
+        <RideLine paths={paths} withPhoto height="100%" />
+      </View>
+    );
+  }
   if (visible && lines.length) return <RecapMap thumbnail lines={lines} paths={paths} mapStyle={mapStyle} />;
   return (
     <View style={[styles.recapTrace, styles.historyMap]} pointerEvents="none">
