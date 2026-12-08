@@ -153,6 +153,7 @@ export default function AccountGate({ children, backupActions }) {
     const result = await accountData(`rider_handles?select=handle,changed_at${filter}`, method,
       method === 'GET' ? undefined : method === 'POST' ? { user_id: userId, handle } : { handle });
     if (!result.ok) {
+      if (result.data?.message === 'profile_name_banned') throw new Error('That username contains banned words. Please try another.');
       if (result.data?.code === '23505') throw new Error('That username is already taken. Try another or reload your profile.');
       if (result.data?.message === 'handle_cooldown') throw new Error('You can change your username once every 30 days.');
       throw new Error('Could not access your username. Try again.');
@@ -163,6 +164,11 @@ export default function AccountGate({ children, backupActions }) {
   }, [accountData, session?.user?.id]);
 
   const requestSocial = useCallback(async (action, args = {}) => {
+    if (action === 'checkDisplayName') {
+      const result = await accountData('rpc/check_rider_display_name', 'POST', args);
+      if (!result.ok) throw new Error('Could not check your display name.');
+      return result.data === true;
+    }
     const profileCard = action === 'cards' || action === 'publishCard';
     const result = profileCard
       ? await accountData('rpc/rider_friend_cards', 'POST', { card: action === 'publishCard' ? args : null })
