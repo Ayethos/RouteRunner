@@ -4048,6 +4048,10 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
   );
 }
 
+const RIDE_SHARE_SIZE = 360;
+const HISTORY_SHARE_SIZE = 88;
+const HISTORY_SHARE_OFFSET = (HISTORY_SHARE_SIZE - RIDE_SHARE_SIZE) / 2;
+
 function HistoryRouteThumbnail({ ride, mapStyle, visible }) {
   const lines = useMemo(() => splitRecordedPath(ride.line), [ride.line]);
   const paths = useMemo(() => rideArtwork(ride), [ride.line]);
@@ -4055,10 +4059,10 @@ function HistoryRouteThumbnail({ ride, mapStyle, visible }) {
   const [failedPhoto, setFailedPhoto] = useState(null);
   if (photo && photo !== failedPhoto) {
     return (
-      <View style={[styles.recapTrace, styles.historyMap]} pointerEvents="none">
-        <Image source={{ uri: photo }} style={StyleSheet.absoluteFill} resizeMode="cover"
-          onError={() => setFailedPhoto(photo)} accessible={false} />
-        <RideLine paths={paths} withPhoto height="100%" />
+      <View style={styles.historyShareThumbnail} pointerEvents="none"
+        accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <RideShareArtwork ride={ride} paths={paths} photo={photo} size={RIDE_SHARE_SIZE}
+          onPhotoError={() => setFailedPhoto(photo)} style={styles.historyShareArtwork} />
       </View>
     );
   }
@@ -4113,6 +4117,40 @@ function RideHistory({ rides, selectedRide, onOpen, onMenu, scrollOffset, mapSty
   );
 }
 
+function RideShareArtwork({ ride, paths, photo, size, onPhotoLoad, onPhotoError, style }) {
+  const metrics = [
+    ['Distance', Number.isFinite(ride.meters) ? formatDistance(ride.meters) : '–'],
+    ['Time', Number.isFinite(ride.seconds) ? fmtTime(ride.seconds) : '–'],
+    ['Avg speed', Number.isFinite(ride.meters) && ride.seconds > 0 ? formatSpeed(averageSpeed(ride)) : '–'],
+    ['Top speed', Number.isFinite(ride.top) ? formatSpeed(ride.top) : '–'],
+  ];
+  return (
+    <View style={[styles.shareCanvas, { width: size, height: size }, style]}>
+      {photo && (
+        <Image key={photo} source={{ uri: photo }} style={StyleSheet.absoluteFill} resizeMode="cover"
+          onLoad={onPhotoLoad} onError={onPhotoError} />
+      )}
+      <View style={styles.shareHeading}>
+        <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}
+          style={[styles.shareInk, styles.shareTitle]}>{rideTitle(ride)}</Text>
+        <View style={styles.shareAccent} />
+      </View>
+      <View style={styles.shareRoute}>
+        <RideLine paths={paths} withPhoto={Boolean(photo)} height="100%" />
+      </View>
+      <View style={styles.shareStats}>
+        {metrics.map(([label, value]) => (
+          <View key={label} style={styles.shareStat}>
+            <Text numberOfLines={1} adjustsFontSizeToFit
+              style={[styles.shareInk, styles.shareMetric]}>{value}</Text>
+            <Text style={[styles.shareInk, styles.shareLabel]}>{label}</Text>
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 function RideShare({ ride, onPhoto }) {
   const { width } = useWindowDimensions();
   const [photo, setPhoto] = useState(() => ridePhotoUri(ride.photoFile));
@@ -4121,13 +4159,7 @@ function RideShare({ ride, onPhoto }) {
   const canvas = useRef(null);
   const working = useRef(false);
   const paths = React.useMemo(() => rideArtwork(ride), [ride]);
-  const size = Math.min(width - 32, 360);
-  const metrics = [
-    ['Distance', Number.isFinite(ride.meters) ? formatDistance(ride.meters) : '–'],
-    ['Time', Number.isFinite(ride.seconds) ? fmtTime(ride.seconds) : '–'],
-    ['Avg speed', Number.isFinite(ride.meters) && ride.seconds > 0 ? formatSpeed(averageSpeed(ride)) : '–'],
-    ['Top speed', Number.isFinite(ride.top) ? formatSpeed(ride.top) : '–'],
-  ];
+  const size = Math.min(width - 32, RIDE_SHARE_SIZE);
 
   const chooseBackgroundPhoto = async (fromCamera) => {
     if (working.current) return;
@@ -4188,32 +4220,13 @@ function RideShare({ ride, onPhoto }) {
     <ScrollView contentContainerStyle={styles.libraryList}>
       <Text style={styles.rowDetail}>{photo ? 'Photo background' : 'Transparent background'}{!photoReady && ' · Loading photo…'}</Text>
       <View style={styles.sharePreview}>
-        <View ref={canvas} collapsable={false} style={[styles.shareCanvas, { width: size, height: size }]}>
-          {photo && (
-            <Image key={photo} source={{ uri: photo }} style={StyleSheet.absoluteFill} resizeMode="cover"
-              onLoad={() => setPhotoReady(true)} onError={() => {
-                setPhoto(null);
-                setPhotoReady(true);
-                Alert.alert('Photo could not load', 'Choose another photo or share the transparent image.');
-              }} />
-          )}
-          <View style={styles.shareHeading}>
-            <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}
-              style={[styles.shareInk, styles.shareTitle]}>{rideTitle(ride)}</Text>
-            <View style={styles.shareAccent} />
-          </View>
-          <View style={styles.shareRoute}>
-            <RideLine paths={paths} withPhoto={Boolean(photo)} height="100%" />
-          </View>
-          <View style={styles.shareStats}>
-            {metrics.map(([label, value]) => (
-              <View key={label} style={styles.shareStat}>
-                <Text numberOfLines={1} adjustsFontSizeToFit
-                  style={[styles.shareInk, styles.shareMetric]}>{value}</Text>
-                <Text style={[styles.shareInk, styles.shareLabel]}>{label}</Text>
-              </View>
-            ))}
-          </View>
+        <View ref={canvas} collapsable={false} style={{ width: size, height: size }}>
+          <RideShareArtwork ride={ride} paths={paths} photo={photo} size={size}
+            onPhotoLoad={() => setPhotoReady(true)} onPhotoError={() => {
+              setPhoto(null);
+              setPhotoReady(true);
+              Alert.alert('Photo could not load', 'Choose another photo or share the transparent image.');
+            }} />
         </View>
       </View>
       <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
@@ -4513,6 +4526,8 @@ const styles = StyleSheet.create({
   recapUnlock: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, borderRadius: 15, backgroundColor: '#142c23' },
   recapUnlockValue: { color: '#77F2AE', fontWeight: '800', fontSize: 32 },
   recapUnlockLabel: { flex: 1, gap: 4 },
+  historyShareThumbnail: { width: HISTORY_SHARE_SIZE, height: HISTORY_SHARE_SIZE, borderRadius: 10, overflow: 'hidden' },
+  historyShareArtwork: { position: 'absolute', left: HISTORY_SHARE_OFFSET, top: HISTORY_SHARE_OFFSET, transform: [{ scale: HISTORY_SHARE_SIZE / RIDE_SHARE_SIZE }] },
   historyMap: { width: 88, height: 72, borderRadius: 10, overflow: 'hidden' },
   historyHeading: { color: '#e6e6ea', fontSize: 16, fontWeight: '800', marginTop: 4 },
   historyCard: { padding: 14, borderWidth: 1, borderColor: '#3e3542', flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 16, backgroundColor: '#222227' },
