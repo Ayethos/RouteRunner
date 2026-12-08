@@ -863,9 +863,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const latestSpeed = useRef(null);
   const [rideEndPrompt, setRideEndPrompt] = useState(null);
   const rideStop = useRef({ since: null, checkedAt: 0, dismissed: false });
-  const [ridePeak, setRidePeak] = useState(null);
-  const [peakBadge, setPeakBadge] = useState(null);
-  const lastPeakBadgeAt = useRef(0);
   const [liveSpeed, setLiveSpeed] = useState(null);
   const ridingRef = useRef(false);
   const rideStartedAt = useRef(0);
@@ -1450,14 +1447,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         statsRef.current.speed = speed;
         if (speed > statsRef.current.top) {
           statsRef.current.top = speed;
-          statsRef.current.topPoint = pt;
-          setRidePeak(pt);
-          const now = Date.now();
-          if (!finishingRideRef.current && speed >= 15 / 3.6 &&
-              now - loc.timestamp <= LIVE_SPEED_MAX_AGE_MS && now - lastPeakBadgeAt.current >= 8000) {
-            lastPeakBadgeAt.current = now;
-            setPeakBadge({ speed });
-          }
         }
       }
     },
@@ -1615,12 +1604,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { clearInterval(timer); clearInterval(retry); };
   }, [trailLoaded, flushSamples, processMatches]);
 
-  useEffect(() => {
-    if (!peakBadge) return;
-    const timer = setTimeout(() => setPeakBadge(null), 2400);
-    return () => clearTimeout(timer);
-  }, [peakBadge]);
-
   const startRide = async () => {
     if (!trailLoaded || ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
@@ -1670,9 +1653,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     rideStop.current = { since: null, checkedAt: 0, dismissed: false };
     setRideEndPrompt(null);
     setLiveSpeed(null);
-    setRidePeak(null);
-    setPeakBadge(null);
-    lastPeakBadgeAt.current = 0;
     rideUnlocks.current = new Map();
     appliedRideBatches.current = new Set();
     rideMatchingFailed.current = false;
@@ -1751,7 +1731,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     friends.stop();
     setRiding(false);
     setRideEndPrompt(null);
-    setPeakBadge(null);
     flushSamples();
     const date = Date.now();
     await matchQueue.current;
@@ -2526,7 +2505,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         >
           <MapLibreGL.CircleLayer id="draft-pins" style={{ circleColor: PINK, circleRadius: 5, circleStrokeColor: '#fff', circleStrokeWidth: 1.5 }} />
         </MapLibreGL.ShapeSource>
-        <RidePeakPin point={selectedRide?.topPoint ?? (riding ? ridePeak : null)} />
         {exploration === 'overview' && (
           <MapLibreGL.ShapeSource id="exploration-labels" shape={regionLabels} onPress={({ features }) => {
             const region = regionProgress.find(({ id }) => id === features?.[0]?.properties?.id);
@@ -2666,7 +2644,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <Stat label="Time" value={fmtTime(stats.seconds)} />
             <Stat label="Distance" value={formatDistance(stats.meters)} />
             <Stat label="Average" value={formatSpeed(averageSpeed(stats))} />
-            <Stat label="Top" value={formatSpeed(stats.top)} />
           </View>
         )}
 
@@ -2790,18 +2767,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideSpeedometer speed={liveSpeed} />
           </View>
         )}
-        {riding && peakBadge && (
-          <View pointerEvents="none" style={styles.peakBadge} accessible accessibilityLabel={`Ride top speed ${formatSpeed(peakBadge.speed)}`}>
-            <Text style={styles.peakBadgeIcon}>★</Text>
-            <Text style={styles.peakBadgeText}>Ride top speed · {formatSpeed(peakBadge.speed)}</Text>
-          </View>
-        )}
         {riding && navigation && showSpeedometerStats && !rideEndPrompt && !drawing && (
           <View style={[styles.statsBar, styles.speedometerStats]}>
             <Stat label="Time" value={fmtTime(stats.seconds)} />
             <Stat label="Distance" value={formatDistance(stats.meters)} />
             <Stat label="Average" value={formatSpeed(averageSpeed(stats))} />
-            <Stat label="Top" value={formatSpeed(stats.top)} />
           </View>
         )}
         {/* Bottom controls */}
@@ -4322,21 +4292,6 @@ function speedometerArc(fill) {
   return `M ${point(angle)} A ${radius} ${radius} 0 ${sweep > Math.PI ? 1 : 0} 1 ${point(angle + sweep)}`;
 }
 
-function RidePeakPin({ point }) {
-  if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)) return null;
-  const shape = {
-    type: 'Feature',
-    properties: {},
-    geometry: { type: 'Point', coordinates: point },
-  };
-  return (
-    <MapLibreGL.ShapeSource id="ride-peak" shape={shape}>
-      <MapLibreGL.CircleLayer id="ride-peak-pin" style={{ circleRadius: 10, circleColor: '#1c1920', circleStrokeColor: '#ffd36d', circleStrokeWidth: 2 }} />
-      <MapLibreGL.SymbolLayer id="ride-peak-star" style={{ textField: '★', textSize: 14, textColor: '#ffd36d', textAllowOverlap: true, textIgnorePlacement: true }} />
-    </MapLibreGL.ShapeSource>
-  );
-}
-
 function RideSpeedometer({ speed: metersPerSecond, expanded, onToggleStats }) {
   const { speed, fill } = speedometerReading(metersPerSecond);
   const hasSpeed = metersPerSecond != null;
@@ -4467,9 +4422,6 @@ const styles = StyleSheet.create({
   mapSearchTarget: { flex: 1, minWidth: 0, minHeight: 56, justifyContent: 'center', paddingHorizontal: 15 },
   searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
-  peakBadge: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#1c1920', borderColor: '#ffd36d', borderWidth: 1 },
-  peakBadgeIcon: { color: '#ffd36d', fontSize: 15 },
-  peakBadgeText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   rideEndCard: { flex: 1, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: '#45404b', backgroundColor: '#17141b', gap: 8 },
   rideEndHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rideEndSpeed: { color: '#ded3df', fontSize: 14, fontWeight: '700' },
