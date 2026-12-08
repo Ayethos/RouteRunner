@@ -152,7 +152,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   return { pins, sharing, paused, starting, toggle, stop };
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {
   const [handle, setHandle] = useState('');
   const [rows, setRows] = useState([]);
   const [blocked, setBlocked] = useState([]);
@@ -252,6 +252,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
         );
       })}
       <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
+      {onSupport && <FriendAction label="Contact support" onPress={onSupport} />}
       <Text accessibilityRole="header" style={styles.profileName}>Blocked riders</Text>
       {!blocked.length && <Text style={styles.detail}>No blocked riders.</Text>}
       {blocked.map((row) => (
