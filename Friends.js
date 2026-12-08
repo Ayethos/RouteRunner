@@ -154,6 +154,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
 
 export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {
   const [handle, setHandle] = useState('');
+  const [handleFocused, setHandleFocused] = useState(false);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
   const [showPhotoQueue, setShowPhotoQueue] = useState(false);
   const [rows, setRows] = useState([]);
@@ -205,6 +206,8 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
     return () => { active = false; };
   }, [change]);
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
+  const canSend = !busy && /^[a-z0-9_]{3,24}$/.test(clean);
+  const sendRequest = () => { if (canSend) void change('request', { handle: clean }); };
   if (canReviewPhotos && showPhotoQueue) {
     return <PhotoModerationPanel requestSocial={requestSocial} onBack={() => {
       setShowPhotoQueue(false);
@@ -213,12 +216,20 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   }
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      <Text style={styles.detail}>Add riders by @username. Accepted friends can see your profile card and your live pin when you share a ride.</Text>
-      <TextInput accessibilityLabel="Friend username" placeholder="@username" placeholderTextColor="#aaa"
-        autoCapitalize="none" autoCorrect={false} maxLength={25} value={handle} onChangeText={setHandle} style={styles.input} />
-      <FriendAction label="Send request" disabled={busy || !/^[a-z0-9_]{3,24}$/.test(clean)}
-        onPress={() => change('request', { handle: clean })} />
-      {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
+      <View style={styles.addCard}>
+        <Text accessibilityRole="header" style={styles.profileName}>Add a friend</Text>
+        <TextInput accessibilityLabel="Friend username" placeholder="Enter @username" placeholderTextColor="#d4c6d9"
+          autoCapitalize="none" autoCorrect={false} maxLength={25} value={handle} onChangeText={setHandle}
+          onFocus={() => setHandleFocused(true)} onBlur={() => setHandleFocused(false)}
+          returnKeyType="send" onSubmitEditing={sendRequest}
+          style={[styles.input, handleFocused && styles.inputFocused]} />
+        <FriendAction label="Send request" primary disabled={!canSend} onPress={sendRequest} />
+        <Text style={styles.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
+        {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
+      </View>
+      <View style={styles.sectionHeader}>
+        <Text accessibilityRole="header" style={styles.profileName}>Friends and requests</Text>
+      </View>
       {!busy && !rows.length && !message && <Text style={styles.detail}>No friends or requests yet.</Text>}
       {rows.map((row) => {
         const accepted = row.status === 'friend';
@@ -329,10 +340,10 @@ function PhotoModerationPanel({ requestSocial, onBack }) {
   );
 }
 
-function FriendAction({ label, disabled, onPress, destructive }) {
+function FriendAction({ label, disabled, onPress, destructive, primary }) {
   return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && styles.disabled]}>
-      <Text style={[styles.name, destructive && styles.destructive]}>{label}</Text>
+    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, primary && (disabled ? styles.primaryDisabled : styles.primary), disabled && !primary && styles.disabled]}>
+      <Text style={[styles.name, primary && !disabled && styles.primaryText, destructive && styles.destructive]}>{label}</Text>
     </Pressable>
   );
 }
@@ -351,7 +362,15 @@ const styles = StyleSheet.create({
   profileName: { color: '#fff', fontSize: 18, fontWeight: '800' },
   detail: { color: '#ddd4e0', fontSize: 14 },
   name: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  input: { backgroundColor: '#292330', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16 },
+  addCard: { backgroundColor: 'rgba(68,45,72,0.88)', borderColor: '#9b6d99', borderWidth: 1,
+    borderRadius: 20, padding: 14, gap: 10 },
+  input: { backgroundColor: '#201923', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16,
+    minHeight: 48, borderWidth: 1, borderColor: '#b49ab8' },
+  inputFocused: { borderColor: '#ff8bd0' },
+  primary: { backgroundColor: '#ff8bd0' },
+  primaryText: { color: '#281125' },
+  primaryDisabled: { backgroundColor: '#624963' },
+  sectionHeader: { borderTopWidth: 1, borderTopColor: '#69566e', marginTop: 6, paddingTop: 14 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
   button: { backgroundColor: 'rgba(100,72,105,0.45)', alignSelf: 'flex-start', padding: 12, borderRadius: 12, minHeight: 44 },
   destructive: { color: '#ff7b85' },
