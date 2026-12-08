@@ -3035,7 +3035,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <>
               <View style={{ flex: 1, display: libraryView === 'profile' ? 'flex' : 'none' }}>
                 <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile}
-                  requestHandle={requestHandle} onOpenRank={() => setLibraryView('profileRanks')} />
+                  requestHandle={requestHandle} requestSocial={requestSocial} onOpenRank={() => setLibraryView('profileRanks')} />
               </View>
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
@@ -3897,13 +3897,32 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, 
   );
 }
 
-function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank }) {
+function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSocial, onOpenRank }) {
   const [name, setName] = useState(null);
   const [editingName, setEditingName] = useState(false);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [photoReview, setPhotoReview] = useState(null);
+  const sharedPhotoFile = profile?.sharePhoto ? profile.photo : null;
+  useEffect(() => {
+    if (!sharedPhotoFile) {
+      setPhotoReview(null);
+      return;
+    }
+    let active = true;
+    const refresh = () => {
+      void requestSocial('photo:status').then((status) => {
+        if (active) setPhotoReview(status);
+      }).catch(() => {});
+    };
+    setPhotoReview(null);
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [sharedPhotoFile, requestSocial]);
+
   if (!profile) return <ActivityIndicator color={PINK} style={styles.libraryList} />;
   const draftName = name ?? profile.name;
   const photoShared = sharePhoto ?? Boolean(profile.sharePhoto);
@@ -3958,8 +3977,13 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, onOpenRank 
       <Pressable accessibilityRole="switch" accessibilityState={{ checked: photoShared, disabled: busy }}
         disabled={busy} style={styles.libraryRow} onPress={() => setSharePhoto(!photoShared)}>
         <Text style={styles.rowTitle}>Share profile photo · {photoShared ? 'On' : 'Off'}</Text>
-        <Text style={styles.rowDetail}>When enabled and saved, accepted friends can see your photo.</Text>
+        <Text style={styles.rowDetail}>Accepted friends can see your photo after it’s approved.</Text>
       </Pressable>
+      {sharedPhotoFile && <Text style={styles.rowDetail}>
+        {photoReview === 'approved' ? 'Photo approved'
+          : photoReview === 'rejected' ? 'Photo wasn’t approved. Choose a different one.'
+          : photoReview === 'pending' ? 'Photo pending review' : 'Waiting for photo sync'}
+      </Text>}
       {(profile.photo || photo) && !removePhoto && <Pill destructive label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
