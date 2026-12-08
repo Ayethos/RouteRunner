@@ -169,6 +169,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Could not check your display name.');
       return result.data === true;
     }
+    if (action.startsWith('photo:')) {
+      const result = await accountData('rpc/rider_photo_review', 'POST', { action: action.slice(6), args });
+      if (!result.ok) throw new Error('Photo review is temporarily unavailable.');
+      return result.data;
+    }
     const profileCard = action === 'cards' || action === 'publishCard';
     const result = profileCard
       ? await accountData('rpc/rider_friend_cards', 'POST', { card: action === 'publishCard' ? args : null })
