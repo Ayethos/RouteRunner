@@ -11,6 +11,7 @@ import * as Location from 'expo-location';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as TaskManager from 'expo-task-manager';
 import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
 import * as FileSystem from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as Sharing from 'expo-sharing';
@@ -4156,6 +4157,7 @@ function RideShare({ ride, onPhoto }) {
   const [photo, setPhoto] = useState(() => ridePhotoUri(ride.photoFile));
   const [photoReady, setPhotoReady] = useState(() => !ridePhotoUri(ride.photoFile));
   const [busy, setBusy] = useState(false);
+  const [editingBackground, setEditingBackground] = useState(false);
   const canvas = useRef(null);
   const working = useRef(false);
   const paths = React.useMemo(() => rideArtwork(ride), [ride]);
@@ -4178,6 +4180,7 @@ function RideShare({ ride, onPhoto }) {
         ? await ImagePicker.launchCameraAsync(options)
         : await ImagePicker.launchImageLibraryAsync(options);
       if (!result.canceled && result.assets[0]?.uri) {
+        setEditingBackground(false);
         setPhotoReady(false);
         const snapshot = result.assets[0].uri;
         try {
@@ -4195,20 +4198,46 @@ function RideShare({ ride, onPhoto }) {
     }
   };
 
-  const share = async () => {
+  const exportPng = async (download) => {
     if (working.current || !photoReady) return;
     working.current = true;
     setBusy(true);
     let uri;
     try {
-      if (!(await Sharing.isAvailableAsync())) {
+      if (download && Platform.OS === 'ios') {
+        const { granted } = await MediaLibrary.requestPermissionsAsync(true);
+        if (!granted) {
+          Alert.alert('Photos access needed', 'Allow JOYRYDE to add photos in Settings, then try again.');
+          return;
+        }
+      }
+      if (!download && !(await Sharing.isAvailableAsync())) {
         Alert.alert('Sharing unavailable', 'This device does not support the share sheet.');
         return;
       }
       uri = await captureRef(canvas.current, { format: 'png', useRenderInContext: true });
+      if (download) {
+        if (Platform.OS === 'android') {
+          const storage = FileSystem.StorageAccessFramework;
+          const folder = await storage.requestDirectoryPermissionsAsync();
+          if (!folder.granted) return;
+          const data = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+          const destination = await storage.createFileAsync(folder.directoryUri, `JOYRYDE-${Date.now()}.png`, 'image/png');
+          try {
+            await storage.writeAsStringAsync(destination, data, { encoding: FileSystem.EncodingType.Base64 });
+          } catch (error) {
+            await storage.deleteAsync(destination, { idempotent: true }).catch(() => {});
+            throw error;
+          }
+        } else {
+          await MediaLibrary.saveToLibraryAsync(uri);
+        }
+        Alert.alert('Ride card saved', Platform.OS === 'ios' ? 'Find your PNG in Photos.' : 'Your PNG was saved to the folder you chose.');
+        return;
+      }
       await Sharing.shareAsync(uri, { mimeType: 'image/png', UTI: 'public.png', dialogTitle: 'Share ride' });
     } catch {
-      Alert.alert('Could not share ride', 'Try again.');
+      Alert.alert(download ? 'Could not save ride card' : 'Could not share ride', 'Try again.');
     } finally {
       if (uri) releaseCapture(uri);
       working.current = false;
@@ -4229,10 +4258,17 @@ function RideShare({ ride, onPhoto }) {
             }} />
         </View>
       </View>
-      <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
-      <Pill label="Choose from photo library" disabled={busy} onPress={() => chooseBackgroundPhoto(false)} />
-      {photo && <Pill label="Use transparent background" disabled={busy} onPress={() => { setPhoto(null); setPhotoReady(true); }} />}
-      <Pill label="Share PNG" primary disabled={busy || !photoReady} onPress={share} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        <Pill label="Edit" disabled={busy} onPress={() => setEditingBackground((open) => !open)} />
+        <Pill label="Download" disabled={busy || !photoReady} onPress={() => exportPng(true)} />
+        <Pill label="Share" primary disabled={busy || !photoReady} onPress={() => exportPng(false)} />
+      </View>
+      {editingBackground && <View style={styles.libraryRow}>
+        <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
+        <Pill label="Choose from photo library" disabled={busy} onPress={() => chooseBackgroundPhoto(false)} />
+        <Pill label="Use transparent background" disabled={busy || !photo}
+          onPress={() => { setPhoto(null); setPhotoReady(true); setEditingBackground(false); }} />
+      </View>}
     </ScrollView>
   );
 }
