@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 export function useFriendSharing(enabled, riding, location, requestSocial) {
   const [sharing, setSharing] = useState(false);
@@ -154,6 +154,8 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
 
 export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {
   const [handle, setHandle] = useState('');
+  const [canReviewPhotos, setCanReviewPhotos] = useState(false);
+  const [showPhotoQueue, setShowPhotoQueue] = useState(false);
   const [rows, setRows] = useState([]);
   const [blocked, setBlocked] = useState([]);
   const [reporting, setReporting] = useState(null);
@@ -194,8 +196,21 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
     }
   }, [onIncomingCount]);
 
-  useEffect(() => { void change(); }, [change]);
+  useEffect(() => {
+    void change();
+    let active = true;
+    void request.current('photo:access').then((allowed) => {
+      if (active) setCanReviewPhotos(allowed === true);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [change]);
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
+  if (canReviewPhotos && showPhotoQueue) {
+    return <PhotoModerationPanel requestSocial={requestSocial} onBack={() => {
+      setShowPhotoQueue(false);
+      void change();
+    }} />;
+  }
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
       <Text style={styles.detail}>Add riders by @username. Accepted friends can see your profile card and your live pin when you share a ride.</Text>
@@ -252,6 +267,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
         );
       })}
       <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
+      {canReviewPhotos && <FriendAction label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
       {onSupport && <FriendAction label="Contact support" onPress={onSupport} />}
       <Text accessibilityRole="header" style={styles.profileName}>Blocked riders</Text>
       {!blocked.length && <Text style={styles.detail}>No blocked riders.</Text>}
@@ -265,6 +281,54 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   );
 }
 
+function PhotoModerationPanel({ requestSocial, onBack }) {
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const pending = useRef(false);
+  const request = useRef(requestSocial);
+  request.current = requestSocial;
+  const review = useCallback(async (action, row) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      if (action) {
+        const saved = await request.current(`photo:${action}`, { user_id: row.user_id, revision: row.revision });
+        if (!saved) setMessage('This photo changed or has already been reviewed.');
+      }
+      setRows(await request.current('photo:queue'));
+    } catch (error) {
+      setMessage(error.message || 'Could not load the photo queue.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => { void review(); }, [review]);
+  return (
+    <ScrollView contentContainerStyle={styles.list}>
+      <Text accessibilityRole="header" style={styles.profileName}>Profile photo review</Text>
+      <FriendAction label="Back to Friends" onPress={onBack} />
+      {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
+      {!busy && !rows.length && !message && <Text style={styles.detail}>No photos waiting for review.</Text>}
+      {rows.map((row) => (
+        <View key={row.revision} style={styles.card}>
+          <Text style={styles.name}>@{row.handle}</Text>
+          <Image source={{ uri: `data:image/jpeg;base64,${row.avatar_jpeg}` }} style={styles.reviewPhoto}
+            resizeMode="contain" accessibilityLabel={`Pending photo for @${row.handle}`} />
+          <View style={styles.actions}>
+            <FriendAction label="Approve" disabled={busy} onPress={() => review('approve', row)} />
+            <FriendAction label="Reject" destructive disabled={busy} onPress={() => review('reject', row)} />
+          </View>
+        </View>
+      ))}
+      <FriendAction label={busy ? 'Working…' : 'Refresh queue'} disabled={busy} onPress={() => review()} />
+    </ScrollView>
+  );
+}
+
 function FriendAction({ label, disabled, onPress, destructive }) {
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && styles.disabled]}>
@@ -274,6 +338,7 @@ function FriendAction({ label, disabled, onPress, destructive }) {
 }
 
 const styles = StyleSheet.create({
+  reviewPhoto: { width: 160, height: 160, alignSelf: 'center', borderRadius: 12, backgroundColor: '#201923' },
   list: { padding: 16, gap: 12 },
   card: { backgroundColor: 'rgba(45,35,56,0.64)', padding: 14, borderRadius: 20, gap: 10,
     borderWidth: 1, borderColor: 'rgba(235,215,255,0.22)' },
