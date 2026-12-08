@@ -743,13 +743,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         key: profileKey,
         name: typeof stored?.name === 'string' ? stored.name.slice(0, 32) : '',
         photo: profilePhotoUri(stored?.photo) ? stored.photo : null,
-        sharePhoto: stored?.sharePhoto === true,
       });
     }).catch(() => { if (active) setProfile({ key: profileKey, name: '', photo: null }); });
     return () => { active = false; };
   }, [profileKey]);
 
-  const saveProfile = async (name, asset, removePhoto, sharePhoto) => {
+  const saveProfile = async (name, asset, removePhoto) => {
     if (!profileKey || !profile || profileWrite.current) return false;
     profileWrite.current = true;
     let copiedUri;
@@ -768,7 +767,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         if (!copiedUri) throw new Error('Photo storage unavailable');
         await FileSystem.copyAsync({ from: asset.uri, to: copiedUri });
       }
-      const next = { name: displayName, photo, sharePhoto };
+      const next = { name: displayName, photo };
       await AsyncStorage.setItem(profileKey, JSON.stringify(next));
       setProfile({ ...next, key: profileKey });
       const previous = profilePhotoUri(profile.photo);
@@ -2353,7 +2352,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const rank = rideRank(rankRoads);
   const friendCardName = profile?.name;
-  const sharedPhoto = profile?.sharePhoto ? profilePhotoUri(profile.photo) : null;
+  const sharedPhoto = profilePhotoUri(profile?.photo);
   const friendAvatar = useRef(null);
   const lastFriendCard = useRef(null);
   const friendCardWrites = useRef(Promise.resolve());
@@ -2361,7 +2360,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!accountId || !trailLoaded || friendCardName == null) return;
     let active = true;
     const card = { display_name: friendCardName, rank_level: rank.level, xp: rank.xp };
-    const key = JSON.stringify([card, sharedPhoto]);
+    const key = JSON.stringify([accountId, card, sharedPhoto]);
     friendCardWrites.current = friendCardWrites.current.then(async () => {
       if (!active || lastFriendCard.current === key) return;
       if (sharedPhoto && friendAvatar.current?.uri !== sharedPhoto) {
@@ -2372,7 +2371,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         }
       }
       if (!active) return;
-      const image = friendAvatar.current?.uri === sharedPhoto ? friendAvatar.current.data : null;
+      const image = friendAvatar.current?.uri === sharedPhoto ? friendAvatar.current?.data ?? null : null;
       await requestSocial('publishCard', { ...card, avatar_jpeg: image });
       if (!sharedPhoto || image) lastFriendCard.current = key;
     }).catch(() => {});
@@ -3872,10 +3871,9 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
   const [editingName, setEditingName] = useState(false);
   const [photo, setPhoto] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
-  const [sharePhoto, setSharePhoto] = useState(null);
   const [busy, setBusy] = useState(false);
   const [photoReview, setPhotoReview] = useState(null);
-  const sharedPhotoFile = profile?.sharePhoto ? profile.photo : null;
+  const sharedPhotoFile = profile?.photo;
   useEffect(() => {
     if (!sharedPhotoFile) {
       setPhotoReview(null);
@@ -3895,8 +3893,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
 
   if (!profile) return <ActivityIndicator color={PINK} style={styles.libraryList} />;
   const draftName = name ?? profile.name;
-  const photoShared = sharePhoto ?? Boolean(profile.sharePhoto);
-  const changed = name !== null || photo !== null || removePhoto || sharePhoto !== null;
+  const changed = name !== null || photo !== null || removePhoto;
 
   const choosePhoto = async () => {
     setBusy(true);
@@ -3916,11 +3913,10 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
   const save = async () => {
     setBusy(true);
     try {
-      if (await onSave(draftName, photo, removePhoto, photoShared)) {
+      if (await onSave(draftName, photo, removePhoto)) {
         Keyboard.dismiss();
         setName(null);
         setEditingName(false);
-        setSharePhoto(null);
         setPhoto(null);
         setRemovePhoto(false);
       }
@@ -3944,12 +3940,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
           </Pressable>
         )} />
       <RiderHandle requestHandle={requestHandle} />
-      <Pressable accessibilityRole="switch" accessibilityState={{ checked: photoShared, disabled: busy }}
-        disabled={busy} style={styles.libraryRow} onPress={() => setSharePhoto(!photoShared)}>
-        <Text style={styles.rowTitle}>Share profile photo · {photoShared ? 'On' : 'Off'}</Text>
-        <Text style={styles.rowDetail}>Accepted friends can see your photo after it’s approved.</Text>
-      </Pressable>
-      {sharedPhotoFile && <Text style={styles.rowDetail}>
+      {sharedPhotoFile && !photo && !removePhoto && <Text style={styles.rowDetail}>
         {photoReview === 'approved' ? 'Photo approved'
           : photoReview === 'rejected' ? 'Photo wasn’t approved. Choose a different one.'
           : photoReview === 'pending' ? 'Photo pending review' : 'Waiting for photo sync'}
@@ -3957,7 +3948,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
       {(profile.photo || photo) && !removePhoto && <Pill destructive label="Remove photo" disabled={busy}
         onPress={() => { setPhoto(null); setRemovePhoto(Boolean(profile.photo)); }} />}
       <Pill label={busy ? 'Please wait…' : 'Save profile'} primary disabled={busy || !changed} onPress={save} />
-      <Text style={styles.rowDetail}>Your display name and rank sync to accepted friends. Your profile photo is shared only when enabled.</Text>
+      <Text style={styles.rowDetail}>Accepted friends can see your display name and rank. Profile photos are sent for review when saved and only appear to friends after approval.</Text>
     </ScrollView>
   );
 }
