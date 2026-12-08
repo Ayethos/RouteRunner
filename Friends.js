@@ -160,6 +160,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   const [rows, setRows] = useState([]);
   const [blocked, setBlocked] = useState([]);
   const [reporting, setReporting] = useState(null);
+  const [customReport, setCustomReport] = useState(null);
   const [cards, setCards] = useState(new Map());
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -176,6 +177,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
       if (action) await request.current(action, args);
       if (action === 'report') {
         setReporting(null);
+        setCustomReport(null);
         setMessage('Report sent for review.');
         return;
       }
@@ -253,7 +255,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
                 onPress={() => change('accept', { user_id: row.user_id })} />}
               <FriendAction destructive label={accepted ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
                 disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
-              <FriendAction label="Report" disabled={busy} onPress={() => setReporting(row.user_id)} />
+              <FriendAction label="Report" disabled={busy} onPress={() => { setReporting(row.user_id); setCustomReport(null); }} />
               <FriendAction destructive label="Block" disabled={busy} onPress={() => {
                 Alert.alert(`Block @${row.handle}?`, 'This removes the connection. You can unblock them from the Friends tab.', [
                   { text: 'Cancel', style: 'cancel' },
@@ -265,13 +267,22 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
               <View style={styles.card}>
                 <Text style={styles.name}>Why are you reporting this rider?</Text>
                 <View style={styles.actions}>
-                  {[['harassment', 'Harassment'], ['profile', 'Offensive profile'], ['spam', 'Spam'], ['other', 'Other']]
+                  {[['harassment', 'Harassment'], ['profile', 'Offensive profile'], ['spam', 'Spam']]
                     .map(([reason, label]) => (
                       <FriendAction key={reason} label={label} disabled={busy}
                         onPress={() => change('report', { user_id: row.user_id, reason })} />
                     ))}
-                  <FriendAction label="Cancel" disabled={busy} onPress={() => setReporting(null)} />
+                  <FriendAction label="Other" disabled={busy || customReport !== null} onPress={() => setCustomReport('')} />
+                  <FriendAction label="Cancel" disabled={busy} onPress={() => { setReporting(null); setCustomReport(null); }} />
                 </View>
+                {customReport !== null && <>
+                  <Text style={styles.detail}>Describe what happened. Your message is sent privately for review.</Text>
+                  <TextInput accessibilityLabel="Report details" placeholder="What happened?" placeholderTextColor="#d4c6d9"
+                    multiline maxLength={500} editable={!busy} value={customReport} onChangeText={setCustomReport}
+                    style={[styles.input, styles.reportInput]} />
+                  <FriendAction label="Send report" primary disabled={busy || !customReport.trim()}
+                    onPress={() => change('report', { user_id: row.user_id, reason: 'other', details: customReport.trim() })} />
+                </>}
               </View>
             )}
           </View>
@@ -366,6 +377,7 @@ const styles = StyleSheet.create({
     borderRadius: 20, padding: 14, gap: 10 },
   input: { backgroundColor: '#201923', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16,
     minHeight: 48, borderWidth: 1, borderColor: '#b49ab8' },
+  reportInput: { minHeight: 96, textAlignVertical: 'top' },
   inputFocused: { borderColor: '#ff8bd0' },
   primary: { backgroundColor: '#ff8bd0' },
   primaryText: { color: '#281125' },
