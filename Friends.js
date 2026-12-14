@@ -157,6 +157,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   const [handleFocused, setHandleFocused] = useState(false);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
   const [showPhotoQueue, setShowPhotoQueue] = useState(false);
+  const [showReportInbox, setShowReportInbox] = useState(false);
   const [rows, setRows] = useState([]);
   const [blocked, setBlocked] = useState([]);
   const [reporting, setReporting] = useState(null);
@@ -210,6 +211,9 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
   const canSend = !busy && /^[a-z0-9_]{3,24}$/.test(clean);
   const sendRequest = () => { if (canSend) void change('request', { handle: clean }); };
+  if (canReviewPhotos && showReportInbox) {
+    return <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />;
+  }
   if (canReviewPhotos && showPhotoQueue) {
     return <PhotoModerationPanel requestSocial={requestSocial} onBack={() => {
       setShowPhotoQueue(false);
@@ -289,6 +293,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
         );
       })}
       <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
+      {canReviewPhotos && <FriendAction label="Report inbox" onPress={() => setShowReportInbox(true)} />}
       {canReviewPhotos && <FriendAction label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
       {onSupport && <FriendAction label="Contact support" onPress={onSupport} />}
       <Text accessibilityRole="header" style={styles.profileName}>Blocked riders</Text>
@@ -299,6 +304,55 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
           <FriendAction label="Unblock" disabled={busy} onPress={() => change('unblock', { user_id: row.user_id })} />
         </View>
       ))}
+    </ScrollView>
+  );
+}
+
+function ReportInbox({ requestSocial, onBack }) {
+  const [reports, setReports] = useState([]);
+  const [busy, setBusy] = useState(true);
+  const [message, setMessage] = useState('');
+  const pending = useRef(false);
+  const request = useRef(requestSocial);
+  request.current = requestSocial;
+
+  const refresh = useCallback(async (reportId) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      if (reportId) {
+        const resolved = await request.current('reportReview:resolve', { report_id: reportId });
+        setReports((current) => current.filter(({ id }) => id !== reportId));
+        setMessage(resolved ? 'Report marked resolved.' : 'This report was already resolved.');
+      }
+      setReports(await request.current('reportReview:queue'));
+    } catch (error) {
+      setMessage(error.message || 'Could not load reports. Try again.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const labels = { harassment: 'Harassment', profile: 'Offensive profile', spam: 'Spam', other: 'Other' };
+  return (
+    <ScrollView contentContainerStyle={styles.list}>
+      <Text accessibilityRole="header" style={styles.profileName}>Report inbox</Text>
+      <FriendAction label="Back to Friends" onPress={onBack} />
+      {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
+      {!busy && !reports.length && !message && <Text style={styles.detail}>No reports waiting for review.</Text>}
+      {reports.map((report) => (
+        <View key={report.id} style={styles.card}>
+          <Text style={styles.name}>@{report.reported_handle}</Text>
+          <Text style={styles.detail}>{labels[report.reason] ?? report.reason} · {new Date(report.created_at).toLocaleString()}</Text>
+          {report.details ? <Text selectable style={styles.detail}>{report.details}</Text> : null}
+          <FriendAction label="Mark resolved" disabled={busy} onPress={() => refresh(report.id)} />
+        </View>
+      ))}
+      <FriendAction label={busy ? 'Working…' : 'Refresh reports'} disabled={busy} onPress={() => refresh()} />
     </ScrollView>
   );
 }
