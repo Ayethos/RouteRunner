@@ -60,7 +60,7 @@ workflows:
         script: npm install
       - name: Set build number
         script: |
-          node -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync('app.json'));a.expo.ios.buildNumber=process.env.BUILD_NUMBER;fs.writeFileSync('app.json',JSON.stringify(a,null,2));"
+          node -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync('app.json'));a.expo.ios.buildNumber=process.env.BUILD_NUMBER;a.expo.ios.entitlements={...a.expo.ios.entitlements,'aps-environment':'production'};fs.writeFileSync('app.json',JSON.stringify(a,null,2));"
       - name: Generate native iOS project
         script: npx expo prebuild --platform ios --clean --no-install
       - name: Install CocoaPods
