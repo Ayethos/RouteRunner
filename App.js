@@ -916,6 +916,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
   const [routePreview, setRoutePreview] = useState(null);
   const [routeToShare, setRouteToShare] = useState(null);
+  const [groupRide, setGroupRide] = useState(null);
   const [directionsMode, setDirectionsMode] = useState('direct');
   const [avoidDirectionTolls, setAvoidDirectionTolls] = useState(false);
   const [quickPlaces, setQuickPlaces] = useState({});
@@ -2148,6 +2149,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     try {
+      const group = await requestSocial('groupRide:open', { id });
+      if (group) {
+        setGroupRide({ ...group, inviteId: id });
+        setLibraryView('groupRide');
+        void refreshRouteNotices();
+        return;
+      }
       const result = await requestSocial('routeNotice:open', { id });
       const route = sharedRoutePayload(result?.route);
       void refreshRouteNotices();
@@ -2169,6 +2177,52 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setPendingFriendNotice(false);
     setLibraryView('friends');
   }, [pendingFriendNotice, riding, navigation]);
+
+  const openHostedRide = async (group_id) => {
+    const plan = await requestSocial('groupRide:open', { group_id });
+    if (!plan) throw new Error('This ride plan is no longer available.');
+    setGroupRide(plan);
+    setLibraryView('groupRide');
+  };
+
+  const navigateToMeetup = async (plan) => {
+    if (navigation || ridingRef.current || savingRouteRef.current) {
+      Alert.alert('Finish your ride first', 'Open meetup directions when your current ride has ended.');
+      return;
+    }
+    const here = currentPoint.current;
+    const route = sharedRoutePayload(plan.route);
+    const meetup = route?.waypoints[plan.meetup_index];
+    if (!here || !meetup) {
+      Alert.alert('Meetup directions unavailable', 'Wait for a GPS fix and try again.');
+      return;
+    }
+    if (distM(here, meetup) < 35) {
+      Alert.alert('You’re at the meetup', 'Open the group route when you’re ready to leave.');
+      return;
+    }
+    savingRouteRef.current = true;
+    setSavingRoute(true);
+    try {
+      const directions = await buildDirections(here, [meetup], undefined, false, {
+        mode: 'direct', avoidTolls: route.avoidTolls, unlockedLines: trailRef.current,
+      });
+      if (!directions) throw new Error('No directions returned');
+      setSelectedRide(null);
+      setExplore(false);
+      setRoutePreview(null);
+      setLibraryView(null);
+      setRerouteStatus(null);
+      setNavigation(directions);
+      setFollow(true);
+      if (!ridingRef.current && !finishingRideRef.current) await startRide();
+    } catch {
+      Alert.alert('Could not get meetup directions', 'Check your connection and try again.');
+    } finally {
+      savingRouteRef.current = false;
+      setSavingRoute(false);
+    }
+  };
 
   const updateRoutePreferences = async (mode, avoidTolls) => {
     if (!routePreview || savingRouteRef.current) return;
@@ -2428,6 +2482,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const closeLibrary = () => {
+    if (libraryView === 'groupRide') { setGroupRide(null); setLibraryView('sharedRoutes'); return; }
     if (libraryView === 'shareRoute') { setRouteToShare(null); setLibraryView(null); return; }
     if (libraryView === 'sharedRoutes') { setLibraryView('friends'); return; }
     if (libraryView === 'profileRanks') { setLibraryView('profile'); return; }
@@ -3121,15 +3176,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </SafeAreaView>
           </View>
         ) : (
-        <SafeAreaView style={['friends', 'shareRoute', 'sharedRoutes'].includes(libraryView) ? styles.friendsRoot : styles.root}>
-          {['friends', 'shareRoute', 'sharedRoutes'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
+        <SafeAreaView style={['friends', 'shareRoute', 'sharedRoutes', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
+          {['friends', 'shareRoute', 'sharedRoutes', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{libraryView === 'shareRoute' ? 'Share route' : libraryView === 'sharedRoutes' ? 'Shared routes' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'sharedRoutes' ? 'Shared routes' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
-          {libraryView === 'shareRoute' || libraryView === 'sharedRoutes' ? (
+          {libraryView === 'groupRide' && groupRide ? (
+            <GroupRidePlan plan={groupRide} requestSocial={requestSocial}
+              onUpdate={setGroupRide} onOpenRoute={openSharedRoute} onMeetup={navigateToMeetup} />
+          ) : libraryView === 'shareRoute' || libraryView === 'sharedRoutes' ? (
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
-              requestSocial={requestSocial} onOpen={openRouteNotice} onRefreshNotices={refreshRouteNotices}
+              requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices}
               onEnableAlerts={pushProjectId && libraryView === 'sharedRoutes' ? () => registerRoutePush(true) : null} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
@@ -3193,7 +3251,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rides also store your meetup, departure time and RSVPs. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -4446,9 +4504,82 @@ function sharedRoutePayload(route) {
   return JSON.stringify(shared).length <= 200000 ? shared : null;
 }
 
-function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onEnableAlerts }) {
+function groupDeparture(date, time) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  const value = new Date(`${date}T${time}:00`);
+  if (!Number.isFinite(value.getTime()) || value.getTime() <= Date.now()) return null;
+  const localDate = [value.getFullYear(), value.getMonth() + 1, value.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+  const localTime = [value.getHours(), value.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
+  return date === localDate && time === localTime ? value.toISOString() : null;
+}
+
+function meetupLabel(route, index) {
+  if (index === 0) return route.originLabel || 'Route start';
+  if (index === route.waypoints.length - 1) return route.loop ? 'Loop finish' : 'Destination';
+  return `Stop ${index}`;
+}
+
+function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const route = sharedRoutePayload(plan.route);
+  const departed = Date.parse(plan.departure_at) <= Date.now();
+  const reply = async (rsvp) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await requestSocial('groupRide:reply', { id: plan.inviteId, rsvp });
+      if (!result) throw new Error('This invitation is no longer available.');
+      onUpdate({ ...result, inviteId: plan.inviteId });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <ScrollView contentContainerStyle={styles.libraryList}>
+      <View style={[styles.libraryRow, styles.groupRideCard]}>
+        <Text style={styles.rowTitle}>{route?.name ?? 'Group ride'}</Text>
+        <Text style={styles.rowDetail}>{plan.is_host ? 'You’re hosting' : `Hosted by @${plan.host}`}</Text>
+        <Text style={styles.savedRouteAddress}>{new Date(plan.departure_at).toLocaleString(undefined, {
+          weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+        })}</Text>
+        {route && <Text style={styles.rowDetail}>Meetup · {meetupLabel(route, plan.meetup_index)}</Text>}
+      </View>
+      {error ? <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{error}</Text> : null}
+      {!plan.is_host && !departed && <View style={styles.previewActionRow}>
+        <PreviewToggle label="Going" active={plan.rsvp === 'going'} disabled={busy} onPress={() => reply('going')} />
+        <PreviewToggle label="Can’t make it" active={plan.rsvp === 'declined'} disabled={busy} onPress={() => reply('declined')} />
+      </View>}
+      {plan.is_host && <View style={styles.libraryRow}>
+        <Text style={styles.rowTitle}>RSVPs</Text>
+        {(plan.guests ?? []).map((guest) => (
+          <Text key={guest.handle} style={styles.rowDetail}>
+            @{guest.handle} · {guest.rsvp === 'going' ? 'Going' : guest.rsvp === 'declined' ? 'Can’t make it' : 'Awaiting reply'}
+          </Text>
+        ))}
+      </View>}
+      {route && <Pill label="Navigate to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
+      {route && <Pill label="Open ride route" disabled={busy} onPress={() => onOpenRoute(route)} />}
+    </ScrollView>
+  );
+}
+
+function SharedRoutesPanel({ route, requestSocial, onOpen, onOpenGroup, onRefreshNotices, onEnableAlerts }) {
   const [rows, setRows] = useState([]);
   const [recipient, setRecipient] = useState(null);
+  const [planning, setPlanning] = useState(false);
+  const [invitees, setInvitees] = useState([]);
+  const [hosting, setHosting] = useState([]);
+  const [meetupIndex, setMeetupIndex] = useState(0);
+  const [rideDate, setRideDate] = useState('');
+  const [rideTime, setRideTime] = useState('');
+  const departure = groupDeparture(rideDate, rideTime);
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -4462,7 +4593,11 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onE
     setBusy(true);
     setMessage('');
     try {
-      const entries = await request.current(route ? 'list' : 'sharedRoute:list');
+      const [entries, plans] = await Promise.all([
+        request.current(route ? 'list' : 'sharedRoute:list'),
+        route ? Promise.resolve([]) : request.current('groupRide:hosting'),
+      ]);
+      setHosting(plans);
       setRows(route ? entries.filter((entry) => entry.status === 'friend') : entries);
       setLoaded(true);
     } catch (error) {
@@ -4482,7 +4617,10 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onE
     setMessage('');
     try {
       await request.current(action, args);
-      if (action === 'sharedRoute:send') {
+      if (action === 'groupRide:create') {
+        setSent(true);
+        setMessage('Invites sent. Open Shared routes to see replies.');
+      } else if (action === 'sharedRoute:send') {
         setSent(true);
         setMessage(`Route sent to @${recipient.handle}.`);
       } else {
@@ -4506,16 +4644,54 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onE
       {message ? <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{message}</Text> : null}
       {!loaded && busy && <ActivityIndicator color={PINK} />}
       {!busy && !loaded && <Pill label="Retry" onPress={refresh} />}
-      {loaded && !rows.length && <Text style={styles.rowDetail}>{route ? 'Add a friend before sending a route.' : 'No shared routes yet.'}</Text>}
-      {route && !sent && rows.map((entry) => (
-        <Pressable key={entry.user_id} accessibilityRole="radio" accessibilityState={{ checked: recipient?.user_id === entry.user_id }}
-          disabled={busy} onPress={() => setRecipient(entry)}
-          style={[styles.libraryRow, recipient?.user_id === entry.user_id && styles.sharedRouteSelected]}>
-          <Text style={styles.rowTitle}>@{entry.handle}{recipient?.user_id === entry.user_id ? '  ✓' : ''}</Text>
+      {route && !sent && <Pill label={planning ? 'Share route instead' : 'Plan a group ride'} disabled={busy}
+        onPress={() => { setPlanning(!planning); setMessage(''); }} />}
+      {planning && !sent && <View style={[styles.libraryRow, styles.groupRideCard]}>
+        <Text style={styles.rowTitle}>Meetup and departure</Text>
+        <Text style={styles.rowDetail}>Meet at {meetupLabel(route, meetupIndex)}</Text>
+        {route.waypoints.length > 2 && <Pill label="Choose next route stop" disabled={busy}
+          onPress={() => setMeetupIndex((index) => (index + 1) % route.waypoints.length)} />}
+        {route.waypoints.length === 2 && !route.loop && <Pill label={meetupIndex ? 'Meet at route start' : 'Meet at destination'}
+          disabled={busy} onPress={() => setMeetupIndex(meetupIndex ? 0 : 1)} />}
+        <Pill label="Tomorrow at 8 am" disabled={busy} onPress={() => {
+          const tomorrow = new Date();
+          tomorrow.setDate(tomorrow.getDate() + 1);
+          const parts = [tomorrow.getFullYear(), tomorrow.getMonth() + 1, tomorrow.getDate()];
+          setRideDate(parts.map((part) => String(part).padStart(2, '0')).join('-'));
+          setRideTime('08:00');
+        }} />
+        <TextInput style={styles.placeInput} accessibilityLabel="Departure date" placeholder="Date · YYYY-MM-DD"
+          placeholderTextColor="#aaa" value={rideDate} onChangeText={setRideDate} editable={!busy} maxLength={10} />
+        <TextInput style={styles.placeInput} accessibilityLabel="Departure time" placeholder="Time · HH:MM"
+          placeholderTextColor="#aaa" value={rideTime} onChangeText={setRideTime} editable={!busy} maxLength={5} />
+        <Text style={styles.rowDetail}>Use your local time in 24-hour format.</Text>
+      </View>}
+      {!route && hosting.map((plan) => (
+        <Pressable key={plan.group_id} accessibilityRole="button" disabled={busy} style={styles.libraryRow}
+          onPress={() => { void onOpenGroup(plan.group_id).catch((err) => setMessage(err.message)); }}>
+          <Text style={styles.rowTitle}>{plan.name}</Text>
+          <Text style={styles.rowDetail}>Hosting · {new Date(plan.departure_at).toLocaleString()}</Text>
         </Pressable>
       ))}
-      {route && !sent && rows.length > 0 && <Pill label={busy ? 'Sending…' : 'Send route'} primary disabled={busy || !recipient}
-        onPress={() => update('sharedRoute:send', { recipient: recipient.user_id, route })} />}
+      {loaded && !rows.length && !hosting.length && <Text style={styles.rowDetail}>{route ? 'Add a friend before sending a route.' : 'No shared routes yet.'}</Text>}
+      {route && !sent && rows.map((entry) => (
+        <Pressable key={entry.user_id} accessibilityRole={planning ? 'checkbox' : 'radio'}
+          accessibilityState={{ checked: planning ? invitees.includes(entry.user_id) : recipient?.user_id === entry.user_id }}
+          disabled={busy || (planning && invitees.length >= 10 && !invitees.includes(entry.user_id))}
+          onPress={() => {
+            if (planning) setInvitees((current) => current.includes(entry.user_id)
+              ? current.filter((id) => id !== entry.user_id) : [...current, entry.user_id]);
+            else setRecipient(entry);
+          }}
+          style={[styles.libraryRow, (planning ? invitees.includes(entry.user_id) : recipient?.user_id === entry.user_id) && styles.sharedRouteSelected]}>
+          <Text style={styles.rowTitle}>@{entry.handle}{(planning ? invitees.includes(entry.user_id) : recipient?.user_id === entry.user_id) ? '  ✓' : ''}</Text>
+        </Pressable>
+      ))}
+      {route && !sent && rows.length > 0 && <Pill label={busy ? 'Sending…' : planning ? 'Send invites' : 'Send route'}
+        primary disabled={busy || (planning ? !departure || !invitees.length : !recipient)}
+        onPress={() => planning
+          ? update('groupRide:create', { recipients: invitees, route, departure_at: departure, meetup_index: meetupIndex })
+          : update('sharedRoute:send', { recipient: recipient.user_id, route })} />}
       {!route && rows.map((entry) => {
         const preview = sharedRoutePayload(entry.route);
         return (
@@ -4523,7 +4699,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onE
             <Text style={styles.rowTitle}>{preview?.name ?? 'Route unavailable'}</Text>
             <Text style={styles.rowDetail}>From @{entry.handle} · {new Date(entry.created_at).toLocaleDateString()}</Text>
             <View style={styles.previewActionRow}>
-              {preview && <Pill label="Open on map" primary disabled={busy} onPress={() => onOpen(entry.id)} />}
+              {preview && <Pill label="View" primary disabled={busy} onPress={() => onOpen(entry.id)} />}
               <Pill label="Dismiss" disabled={busy} onPress={() => update('sharedRoute:dismiss', { id: entry.id })} />
             </View>
           </View>
@@ -4869,6 +5045,7 @@ const styles = StyleSheet.create({
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   friendsRoot: { flex: 1 },
+  groupRideCard: { borderWidth: 1, borderColor: 'rgba(255,128,190,0.35)', backgroundColor: 'rgba(40,27,45,0.72)' },
   sharedRouteSelected: { borderColor: PINK, borderWidth: 1, backgroundColor: 'rgba(105,44,80,0.78)' },
   routeNoticeCard: { overflow: 'hidden' },
   friendsTint: { backgroundColor: 'rgba(17,14,24,0.78)' },
