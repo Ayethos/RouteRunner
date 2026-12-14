@@ -2737,10 +2737,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           <View style={[styles.friendPinCard, styles.routeNoticeCard]}>
             <FrostedBackdrop tintStyle={styles.friendsTint} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Shared route</Text>
+              <Text style={styles.rowTitle}>{routeNotice.group_id ? 'Group ride invite' : 'Shared route'}</Text>
               <Text style={styles.rowDetail} numberOfLines={1}>From @{routeNotice.handle}</Text>
             </View>
-            <Pill label="View route" primary onPress={() => setPendingRouteNotice(routeNotice.id)} />
+            <Pill label={routeNotice.group_id ? 'View invite' : 'View route'} primary onPress={() => setPendingRouteNotice(routeNotice.id)} />
             <Pressable accessibilityRole="button" accessibilityLabel="Hide route notification"
               onPress={() => setHiddenRouteNotices(routeNotices.map(({ id }) => id))} style={styles.friendPinAction}>
               <Text style={styles.rowTitle}>×</Text>
@@ -3193,7 +3193,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel onSharedRoutes={() => setLibraryView('sharedRoutes')} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
+            <FriendsPanel unreadRoutes={routeNotices.length} onSharedRoutes={() => setLibraryView('sharedRoutes')} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
               renderProfileCard={(card, handle) => {
                 const hasXp = Number.isInteger(card.xp) && card.xp >= 0;
                 const rank = hasXp ? rideRank(card.xp) : { ...ROAD_RANKS[card.rank_level - 1], level: card.rank_level };
@@ -4519,6 +4519,8 @@ function meetupLabel(route, index) {
   return `Stop ${index}`;
 }
 
+const RSVP_LABELS = { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' };
+
 function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -4554,17 +4556,18 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup })
       {error ? <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{error}</Text> : null}
       {!plan.is_host && !departed && <View style={styles.previewActionRow}>
         <PreviewToggle label="Going" active={plan.rsvp === 'going'} disabled={busy} onPress={() => reply('going')} />
+        <PreviewToggle label="Maybe" active={plan.rsvp === 'maybe'} disabled={busy} onPress={() => reply('maybe')} />
         <PreviewToggle label="Can’t make it" active={plan.rsvp === 'declined'} disabled={busy} onPress={() => reply('declined')} />
       </View>}
       {plan.is_host && <View style={styles.libraryRow}>
         <Text style={styles.rowTitle}>RSVPs</Text>
         {(plan.guests ?? []).map((guest) => (
           <Text key={guest.handle} style={styles.rowDetail}>
-            @{guest.handle} · {guest.rsvp === 'going' ? 'Going' : guest.rsvp === 'declined' ? 'Can’t make it' : 'Awaiting reply'}
+            @{guest.handle} · {RSVP_LABELS[guest.rsvp] ?? 'Awaiting reply'}
           </Text>
         ))}
       </View>}
-      {route && <Pill label="Navigate to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
+      {route && (plan.is_host || plan.rsvp === 'going') && <Pill label="Directions to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
       {route && <Pill label="Open ride route" disabled={busy} onPress={() => onOpenRoute(route)} />}
     </ScrollView>
   );
@@ -4697,9 +4700,12 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onOpenGroup, onRefres
         return (
           <View key={entry.id} style={styles.libraryRow}>
             <Text style={styles.rowTitle}>{preview?.name ?? 'Route unavailable'}</Text>
-            <Text style={styles.rowDetail}>From @{entry.handle} · {new Date(entry.created_at).toLocaleDateString()}</Text>
+            <Text style={styles.rowDetail}>
+              {entry.group_id ? 'Group ride invite' : 'Shared route'}{entry.read_at === null ? ' · Unread' : ''}
+            </Text>
+            <Text style={styles.rowDetail}>From @{entry.handle} · {new Date(entry.departure_at ?? entry.created_at).toLocaleString()}</Text>
             <View style={styles.previewActionRow}>
-              {preview && <Pill label="View" primary disabled={busy} onPress={() => onOpen(entry.id)} />}
+              {preview && <Pill label={entry.group_id ? 'View invite' : 'View route'} primary disabled={busy} onPress={() => onOpen(entry.id)} />}
               <Pill label="Dismiss" disabled={busy} onPress={() => update('sharedRoute:dismiss', { id: entry.id })} />
             </View>
           </View>
