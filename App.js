@@ -8,6 +8,7 @@ import { AppState, AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoid
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as TaskManager from 'expo-task-manager';
 import * as ImagePicker from 'expo-image-picker';
@@ -984,6 +985,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [routeNotices, setRouteNotices] = useState([]);
   const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
   const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
+  const pushProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
   const routeNotice = routeNotices.find(({ id }) => !hiddenRouteNotices.includes(id));
   const refreshRouteNotices = useCallback(async () => {
     if (!accountId || AppState.currentState !== 'active') return;
@@ -1005,6 +1007,46 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { clearInterval(timer); subscription.remove(); };
   }, [accountId, refreshRouteNotices]);
 
+  useEffect(() => {
+    if (!accountId) return;
+    const openResponse = (response) => {
+      const id = response?.notification.request.content.data?.sharedRouteId;
+      if (typeof id === 'string') {
+        setPendingRouteNotice(id);
+        void Notifications.clearLastNotificationResponseAsync().catch(() => {});
+      }
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(openResponse);
+    let active = true;
+    void Notifications.getLastNotificationResponseAsync().then((response) => {
+      if (active) openResponse(response);
+    }).catch(() => {});
+    return () => { active = false; subscription.remove(); };
+  }, [accountId]);
+
+  const registerRoutePush = useCallback(async (prompt) => {
+    if (!accountId || !pushProjectId) return;
+    try {
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync('shared-routes', {
+          name: 'Shared routes', importance: Notifications.AndroidImportance.DEFAULT,
+        });
+      }
+      const permission = prompt ? await Notifications.requestPermissionsAsync() : await Notifications.getPermissionsAsync();
+      if (!permission.granted) {
+        if (prompt) Alert.alert('Notifications are off', 'You can enable them for JOYRYDE in Settings. Shared routes still appear in Friends.');
+        return;
+      }
+      const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: pushProjectId });
+      await requestSocial('routePush:register', { token });
+      await AsyncStorage.setItem(`joyryde.route-push:${accountId}`, token);
+      if (prompt) Alert.alert('Route alerts enabled', 'You’ll get a notification when a friend shares a route.');
+    } catch {
+      if (prompt) Alert.alert('Could not enable route alerts', 'Try again. You can still find shared routes in Friends.');
+    }
+  }, [accountId, pushProjectId, requestSocial]);
+
+  useEffect(() => { void registerRoutePush(false); }, [registerRoutePush]);
   const selectedFriendPin = friends.pins.find((pin) => pin.user_id === selectedFriendId);
 
   useEffect(() => {
@@ -3077,7 +3119,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
           {libraryView === 'shareRoute' || libraryView === 'sharedRoutes' ? (
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
-              requestSocial={requestSocial} onOpen={openRouteNotice} onRefreshNotices={refreshRouteNotices} />
+              requestSocial={requestSocial} onOpen={openRouteNotice} onRefreshNotices={refreshRouteNotices}
+              onEnableAlerts={pushProjectId && libraryView === 'sharedRoutes' ? () => registerRoutePush(true) : null} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
@@ -3140,7 +3183,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it. If you enable route alerts, Expo receives a device notification token and a route reference to deliver and open the alert.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -4393,7 +4436,7 @@ function sharedRoutePayload(route) {
   return JSON.stringify(shared).length <= 200000 ? shared : null;
 }
 
-function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices }) {
+function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onEnableAlerts }) {
   const [rows, setRows] = useState([]);
   const [recipient, setRecipient] = useState(null);
   const [busy, setBusy] = useState(true);
@@ -4476,6 +4519,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices }) {
           </View>
         );
       })}
+      {onEnableAlerts && <Pill label="Enable route alerts" disabled={busy} onPress={onEnableAlerts} />}
       {!route && loaded && <Pill label="Refresh" disabled={busy} onPress={refresh} />}
     </ScrollView>
   );
