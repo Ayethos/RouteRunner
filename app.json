@@ -38,6 +38,7 @@
         "photosPermission": false,
         "savePhotosPermission": "JOYRYDE adds your ride card to Photos when you tap Download."
       }],
+      "expo-notifications",
       ["expo-location", {
         "isIosBackgroundLocationEnabled": true,
         "locationAlwaysAndWhenInUsePermission": "JOYRYDE records your GPS path during a ride you start, even while your screen is locked.",
