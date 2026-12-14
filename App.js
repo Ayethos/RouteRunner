@@ -985,6 +985,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [routeNotices, setRouteNotices] = useState([]);
   const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
   const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
+  const [pendingFriendNotice, setPendingFriendNotice] = useState(false);
   const pushProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
   const routeNotice = routeNotices.find(({ id }) => !hiddenRouteNotices.includes(id));
   const refreshRouteNotices = useCallback(async () => {
@@ -1010,11 +1011,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     if (!accountId) return;
     const openResponse = (response) => {
-      const id = response?.notification.request.content.data?.sharedRouteId;
-      if (typeof id === 'string') {
-        setPendingRouteNotice(id);
-        void Notifications.clearLastNotificationResponseAsync().catch(() => {});
-      }
+      const data = response?.notification.request.content.data;
+      if (data?.kind === 'friendRequest') setPendingFriendNotice(true);
+      else if (typeof data?.sharedRouteId === 'string') setPendingRouteNotice(data.sharedRouteId);
+      else return;
+      void Notifications.clearLastNotificationResponseAsync().catch(() => {});
     };
     const subscription = Notifications.addNotificationResponseReceivedListener(openResponse);
     let active = true;
@@ -1031,6 +1032,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         await Notifications.setNotificationChannelAsync('shared-routes', {
           name: 'Shared routes', importance: Notifications.AndroidImportance.DEFAULT,
         });
+        await Notifications.setNotificationChannelAsync('friend-requests', {
+          name: 'Friend requests', importance: Notifications.AndroidImportance.DEFAULT,
+        });
       }
       const permission = prompt ? await Notifications.requestPermissionsAsync() : await Notifications.getPermissionsAsync();
       if (!permission.granted) {
@@ -1040,7 +1044,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: pushProjectId });
       await requestSocial('routePush:register', { token });
       await AsyncStorage.setItem(`joyryde.route-push:${accountId}`, token);
-      if (prompt) Alert.alert('Route alerts enabled', 'You’ll get a notification when a friend shares a route.');
+      if (prompt) Alert.alert('Friend alerts enabled', 'You’ll get notifications for shared routes and new friend requests.');
     } catch {
       if (prompt) Alert.alert('Could not enable route alerts', 'Try again. You can still find shared routes in Friends.');
     }
@@ -2160,6 +2164,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     void openRouteNotice(pendingRouteNotice);
   }, [pendingRouteNotice, riding, navigation]);
 
+  useEffect(() => {
+    if (!pendingFriendNotice || riding || navigation) return;
+    setPendingFriendNotice(false);
+    setLibraryView('friends');
+  }, [pendingFriendNotice, riding, navigation]);
+
   const updateRoutePreferences = async (mode, avoidTolls) => {
     if (!routePreview || savingRouteRef.current) return;
     const firstLine = (routePreview.lines ?? [routePreview.line])[0];
@@ -3183,7 +3193,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it. If you enable route alerts, Expo receives a device notification token and a route reference to deliver and open the alert.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -4519,7 +4529,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices, onE
           </View>
         );
       })}
-      {onEnableAlerts && <Pill label="Enable route alerts" disabled={busy} onPress={onEnableAlerts} />}
+      {onEnableAlerts && <Pill label="Enable friend alerts" disabled={busy} onPress={onEnableAlerts} />}
       {!route && loaded && <Pill label="Refresh" disabled={busy} onPress={refresh} />}
     </ScrollView>
   );
