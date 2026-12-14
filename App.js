@@ -4,7 +4,7 @@ import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './expl
 import AccountGate from './AccountGate';
 import { FriendsPanel, useFriendSharing } from './Friends';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, Linking, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
+import { AppState, AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, Linking, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
@@ -981,6 +981,30 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
+  const [routeNotices, setRouteNotices] = useState([]);
+  const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
+  const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
+  const routeNotice = routeNotices.find(({ id }) => !hiddenRouteNotices.includes(id));
+  const refreshRouteNotices = useCallback(async () => {
+    if (!accountId || AppState.currentState !== 'active') return;
+    try {
+      const unread = await requestSocial('routeNotice:unread');
+      if (Array.isArray(unread)) setRouteNotices(unread);
+    } catch {
+      // Retain the previous count when a connection is unavailable.
+    }
+  }, [accountId, requestSocial]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    void refreshRouteNotices();
+    const timer = setInterval(refreshRouteNotices, 20000);
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshRouteNotices();
+    });
+    return () => { clearInterval(timer); subscription.remove(); };
+  }, [accountId, refreshRouteNotices]);
+
   const selectedFriendPin = friends.pins.find((pin) => pin.user_id === selectedFriendId);
 
   useEffect(() => {
@@ -2072,6 +2096,28 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     showOnMap(route.lines);
   };
 
+  const openRouteNotice = async (id) => {
+    if (navigation || ridingRef.current) {
+      Alert.alert('Finish your ride first', 'Open the shared route once your current ride has ended.');
+      return;
+    }
+    try {
+      const result = await requestSocial('routeNotice:open', { id });
+      const route = sharedRoutePayload(result?.route);
+      void refreshRouteNotices();
+      if (route) openSharedRoute(route);
+      else Alert.alert('Route unavailable', 'This shared route is no longer available.');
+    } catch (error) {
+      Alert.alert('Could not open shared route', error.message);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingRouteNotice || riding || navigation) return;
+    setPendingRouteNotice(null);
+    void openRouteNotice(pendingRouteNotice);
+  }, [pendingRouteNotice, riding, navigation]);
+
   const updateRoutePreferences = async (mode, avoidTolls) => {
     if (!routePreview || savingRouteRef.current) return;
     const firstLine = (routePreview.lines ?? [routePreview.line])[0];
@@ -2580,6 +2626,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
+        {routeNotice && !riding && !navigation && !libraryView && (
+          <View style={[styles.friendPinCard, styles.routeNoticeCard]}>
+            <FrostedBackdrop tintStyle={styles.friendsTint} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>Shared route</Text>
+              <Text style={styles.rowDetail} numberOfLines={1}>From @{routeNotice.handle}</Text>
+            </View>
+            <Pill label="View route" primary onPress={() => setPendingRouteNotice(routeNotice.id)} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Hide route notification"
+              onPress={() => setHiddenRouteNotices(routeNotices.map(({ id }) => id))} style={styles.friendPinAction}>
+              <Text style={styles.rowTitle}>×</Text>
+            </Pressable>
+          </View>
+        )}
         {selectedFriendPin && selectedFriendPin.expires > friendClock && (
           <View style={styles.friendPinCard}>
             <View style={{ flex: 1 }}>
@@ -2984,7 +3044,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
                 )}
-                {[['explore', 'Explore'], ['routes', 'Saved'], ['rides', 'History'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
+                {[['explore', 'Explore'], ['routes', 'Saved'], ['rides', 'History'], ...(accountId ? [['friends', incomingFriendCount + routeNotices.length ? `Friends · ${incomingFriendCount + routeNotices.length}` : 'Friends']] : []),
                   ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
@@ -3017,7 +3077,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
           {libraryView === 'shareRoute' || libraryView === 'sharedRoutes' ? (
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
-              requestSocial={requestSocial} onOpen={openSharedRoute} />
+              requestSocial={requestSocial} onOpen={openRouteNotice} onRefreshNotices={refreshRouteNotices} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
@@ -4333,7 +4393,7 @@ function sharedRoutePayload(route) {
   return JSON.stringify(shared).length <= 200000 ? shared : null;
 }
 
-function SharedRoutesPanel({ route, requestSocial, onOpen }) {
+function SharedRoutesPanel({ route, requestSocial, onOpen, onRefreshNotices }) {
   const [rows, setRows] = useState([]);
   const [recipient, setRecipient] = useState(null);
   const [busy, setBusy] = useState(true);
@@ -4374,6 +4434,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen }) {
         setMessage(`Route sent to @${recipient.handle}.`);
       } else {
         setRows((current) => current.filter(({ id }) => id !== args.id));
+        void onRefreshNotices();
       }
     } catch (error) {
       setMessage(error.message);
@@ -4409,7 +4470,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen }) {
             <Text style={styles.rowTitle}>{preview?.name ?? 'Route unavailable'}</Text>
             <Text style={styles.rowDetail}>From @{entry.handle} · {new Date(entry.created_at).toLocaleDateString()}</Text>
             <View style={styles.previewActionRow}>
-              {preview && <Pill label="Open on map" primary disabled={busy} onPress={() => onOpen(preview)} />}
+              {preview && <Pill label="Open on map" primary disabled={busy} onPress={() => onOpen(entry.id)} />}
               <Pill label="Dismiss" disabled={busy} onPress={() => update('sharedRoute:dismiss', { id: entry.id })} />
             </View>
           </View>
@@ -4755,6 +4816,7 @@ const styles = StyleSheet.create({
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   friendsRoot: { flex: 1 },
   sharedRouteSelected: { borderColor: PINK, borderWidth: 1, backgroundColor: 'rgba(105,44,80,0.78)' },
+  routeNoticeCard: { overflow: 'hidden' },
   friendsTint: { backgroundColor: 'rgba(17,14,24,0.78)' },
   libraryList: { padding: 16, gap: 10 },
   savedRouteCard: { minHeight: 76, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 12,
