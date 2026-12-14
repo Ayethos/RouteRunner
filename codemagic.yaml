@@ -50,6 +50,7 @@ workflows:
         - signing
       vars:
         BUNDLE_ID: com.artism.unlockmap
+        EXPO_PUBLIC_EAS_PROJECT_ID: 2c74abc6-e76a-48f0-a700-bc7d99217efb
         EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
       node: 22
       xcode: '27.2'
