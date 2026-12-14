@@ -169,6 +169,14 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Could not check your display name.');
       return result.data === true;
     }
+    if (action.startsWith('reportReview:')) {
+      const result = await accountData('rpc/rider_report_review', 'POST', {
+        action: action.slice('reportReview:'.length),
+        report_id: args?.report_id ?? null,
+      });
+      if (!result.ok) throw new Error('Report review is temporarily unavailable.');
+      return result.data;
+    }
     if (action.startsWith('photo:')) {
       const result = await accountData('rpc/rider_photo_review', 'POST', { action: action.slice(6), args });
       if (!result.ok) throw new Error('Photo review is temporarily unavailable.');
