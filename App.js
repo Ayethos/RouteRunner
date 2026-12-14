@@ -269,6 +269,42 @@ const fc = (lines) => ({
     .filter((l) => l.length > 1)
     .map((l) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: l } })),
 });
+const LIVE_DISCOVERY_MAX_POINTS = 1200;
+
+function appendLiveDiscoveryFix(trail, { coords, timestamp }, startedAt) {
+  const { longitude, latitude, accuracy } = coords;
+  if (!Number.isFinite(timestamp) || timestamp < startedAt ||
+      !(accuracy > 0 && accuracy <= 30) ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+      !Number.isFinite(latitude) || Math.abs(latitude) > 90) return trail;
+
+  const previous = trail.startedAt === startedAt ? trail : { startedAt, lines: [], size: 0 };
+  const { lastFixAt, lines, size } = previous;
+  if (timestamp <= lastFixAt) return trail;
+  const tail = lines.at(-1);
+  const lastPoint = tail?.at(-1);
+  const point = [longitude, latitude];
+  const distance = lastPoint ? distM(lastPoint, point) : Infinity;
+  const disconnected = !lastPoint || timestamp - lastFixAt > 8_000 || distance > 200 ||
+    Math.abs(longitude - lastPoint[0]) > 180;
+
+  // Keep the last fix time current while stopped, without redrawing for GPS jitter.
+  if (!disconnected && distance < 5) return { ...previous, lastFixAt: timestamp };
+
+  const keepTail = disconnected && tail?.length === 1 ? lines.slice(0, -1) : lines;
+  const next = disconnected ? [...keepTail, [point]]
+    : [...lines.slice(0, -1), [...tail, point]];
+  let count = size + (keepTail === lines ? 1 : 0);
+  if (count > LIVE_DISCOVERY_MAX_POINTS) {
+    if (next[0].length <= 2) count -= next.shift().length;
+    else {
+      next[0] = next[0].slice(1);
+      count -= 1;
+    }
+  }
+  return { startedAt, lastFixAt: timestamp, lines: next, size: count };
+}
+
 function splitRecordedPath(points) {
   const lines = [];
   let previous;
@@ -862,6 +898,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   // ride state
   const [riding, setRiding] = useState(false);
+  const liveDiscoveryRef = useRef({ lines: [] });
+  const [liveDiscoveryLines, setLiveDiscoveryLines] = useState([]);
   const latestSpeed = useRef(null);
   const [rideEndPrompt, setRideEndPrompt] = useState(null);
   const rideStop = useRef({ since: null, checkedAt: 0, dismissed: false });
@@ -1330,6 +1368,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     discoveryAllowed.current = allowed;
     if (!allowed) {
       pendingSamples.current = [];
+      liveDiscoveryRef.current = { lines: [] };
+      setLiveDiscoveryLines([]);
       setMatchingFailed(false);
     }
     setDiscoveryChoice(allowed);
@@ -1583,6 +1623,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               setSearchNear((near) => near ?? currentPoint.current);
             }
             if (ridingRef.current) {
+              if (GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
+                // The foreground feed stays responsive even when background recording is enabled.
+                const previous = liveDiscoveryRef.current;
+                const next = appendLiveDiscoveryFix(previous, location, rideStartedAt.current);
+                liveDiscoveryRef.current = next;
+                if (next.lines !== previous.lines) setLiveDiscoveryLines(next.lines);
+              }
               const reading = liveSpeedSample(location, rideStartedAt.current, Date.now());
               if (reading && reading.timestamp > (latestSpeed.current?.timestamp ?? 0)) {
                 latestSpeed.current = reading;
@@ -1740,6 +1787,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     rideStartedAt.current = startedAt;
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
+    liveDiscoveryRef.current = { lines: [] };
+    setLiveDiscoveryLines([]);
     lastPtRef.current = null;
     setStats({ ...statsRef.current });
     ridingRef.current = true;
@@ -1811,6 +1860,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     ridingRef.current = false;
     friends.stop();
     setRiding(false);
+    liveDiscoveryRef.current = { lines: [] };
+    setLiveDiscoveryLines([]);
     setRideEndPrompt(null);
     flushSamples();
     const date = Date.now();
@@ -2649,6 +2700,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <MapLibreGL.FillLayer id="region-fill" style={{ fillColor: '#121923', fillOpacity: ['case', ['boolean', ['get', 'selected'], false], 0.22, 0.13] }} />
             <MapLibreGL.LineLayer id="region-outline-casing" style={{ lineColor: '#233647', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 7, 4] }} />
             <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#a0c6e4', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
+          </MapLibreGL.ShapeSource>
+        )}
+        {riding && discoveryChoice === true && showDiscoveredRoads !== false && !selectedRide && (
+          <MapLibreGL.ShapeSource id="live-discovery-trail" shape={fc(liveDiscoveryLines)}>
+            <MapLibreGL.LineLayer id="live-discovery-core" style={{
+              lineColor: '#ff0a87', lineOpacity: 0.72, lineCap: 'round', lineJoin: 'round',
+              lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 7],
+            }} />
           </MapLibreGL.ShapeSource>
         )}
         <MapLibreGL.ShapeSource id="trail" shape={fc(selectedRide || showDiscoveredRoads === false ? [] : trail)}>
