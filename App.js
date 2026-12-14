@@ -1073,32 +1073,49 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { active = false; subscription.remove(); };
   }, [accountId, refreshRouteNotices]);
 
-  const registerRoutePush = useCallback(async (prompt) => {
+  const canPromptForSocialAlerts = libraryView === 'friends' || libraryView === 'shareRoute' ||
+    libraryView === 'groupRide' || (libraryView === 'routes' && routesTab === 'group');
+  const socialPromptAttempted = useRef(false);
+  useEffect(() => {
     if (!accountId || !pushProjectId) return;
-    try {
-      if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync('shared-routes', {
-          name: 'Shared routes', importance: Notifications.AndroidImportance.DEFAULT,
-        });
-        await Notifications.setNotificationChannelAsync('friend-requests', {
-          name: 'Friend requests', importance: Notifications.AndroidImportance.DEFAULT,
-        });
+    let active = true;
+    let syncing = false;
+    const syncNotifications = async () => {
+      if (!active || syncing || AppState.currentState !== 'active') return;
+      syncing = true;
+      try {
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('shared-routes', {
+            name: 'Shared routes', importance: Notifications.AndroidImportance.DEFAULT,
+          });
+          await Notifications.setNotificationChannelAsync('friend-requests', {
+            name: 'Friend requests', importance: Notifications.AndroidImportance.DEFAULT,
+          });
+        }
+        let permission = await Notifications.getPermissionsAsync();
+        if (active && canPromptForSocialAlerts && permission.status === 'undetermined' &&
+            permission.canAskAgain && !socialPromptAttempted.current) {
+          socialPromptAttempted.current = true;
+          permission = await Notifications.requestPermissionsAsync();
+        }
+        if (!active || !permission.granted) return;
+        const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: pushProjectId });
+        if (!active) return;
+        await requestSocial('routePush:register', { token });
+        await AsyncStorage.setItem(`joyryde.route-push:${accountId}`, token);
+      } catch {
+        // Retry when the app returns to the foreground or a social screen opens.
+      } finally {
+        syncing = false;
       }
-      const permission = prompt ? await Notifications.requestPermissionsAsync() : await Notifications.getPermissionsAsync();
-      if (!permission.granted) {
-        if (prompt) Alert.alert('Notifications are off', 'You can enable them for JOYRYDE in Settings. Shared routes still appear in Friends.');
-        return;
-      }
-      const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: pushProjectId });
-      await requestSocial('routePush:register', { token });
-      await AsyncStorage.setItem(`joyryde.route-push:${accountId}`, token);
-      if (prompt) Alert.alert('Friend alerts enabled', 'You’ll get notifications for shared routes and new friend requests.');
-    } catch {
-      if (prompt) Alert.alert('Could not enable route alerts', 'Try again. You can still find shared routes in Friends.');
-    }
-  }, [accountId, pushProjectId, requestSocial]);
+    };
+    void syncNotifications();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void syncNotifications();
+    });
+    return () => { active = false; subscription.remove(); };
+  }, [accountId, pushProjectId, requestSocial, canPromptForSocialAlerts]);
 
-  useEffect(() => { void registerRoutePush(false); }, [registerRoutePush]);
   const selectedFriendPin = friends.pins.find((pin) => pin.user_id === selectedFriendId);
 
   useEffect(() => {
@@ -3313,8 +3330,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               initialPlanning={libraryView === 'shareRoute' && composeGroupRide}
               placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
               onCreateGroup={() => setLibraryView('chooseGroupRoute')}
-              requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices}
-              onEnableAlerts={pushProjectId && libraryView === 'routes' ? () => registerRoutePush(true) : null} />
+              requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
@@ -4815,7 +4831,7 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, o
   );
 }
 
-function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocial, onOpen, onOpenGroup, onRefreshNotices, onEnableAlerts, placeSearchCache, near, onCurrentMeetup }) {
+function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocial, onOpen, onOpenGroup, onRefreshNotices, placeSearchCache, near, onCurrentMeetup }) {
   const [rows, setRows] = useState([]);
   const [recipient, setRecipient] = useState(null);
   const [friendSearch, setFriendSearch] = useState('');
@@ -4978,7 +4994,6 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
             </View>
           );
         })}
-        {onEnableAlerts && <Pill label="Enable friend alerts" disabled={busy} onPress={onEnableAlerts} />}
         {!route && loaded && <Pill label="Refresh" disabled={busy} onPress={refresh} />}
       </ScrollView>
       {showSend && <View style={styles.inviteFooter}>
