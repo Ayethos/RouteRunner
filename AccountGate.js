@@ -177,6 +177,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Report review is temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('routeNotice:')) {
+      const result = await accountData('rpc/rider_route_notices', 'POST', { action: action.slice('routeNotice:'.length), args });
+      if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
+      return result.data;
+    }
     if (action.startsWith('sharedRoute:')) {
       const result = await accountData('rpc/rider_shared_routes', 'POST', { action: action.slice('sharedRoute:'.length), args });
       if (result.data?.message === 'route_share_friend_required') throw new Error('You can only send routes to accepted friends.');
