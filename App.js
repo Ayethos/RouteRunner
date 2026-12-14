@@ -2254,6 +2254,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setLibraryView('groupRide');
   };
 
+  const chooseCurrentMeetup = () => {
+    const fix = navigationFix.current;
+    if (!fix || Date.now() - fix.timestamp > 30_000) {
+      Alert.alert('Location unavailable', 'Wait for a GPS fix or search for a meetup spot.');
+      return null;
+    }
+    return { point: fix.point, label: 'Organiser’s chosen location', source: 'current' };
+  };
+
   const navigateToMeetup = async (plan) => {
     if (navigation || ridingRef.current || savingRouteRef.current) {
       Alert.alert('Finish your ride first', 'Open meetup directions when your current ride has ended.');
@@ -2261,7 +2270,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     const here = currentPoint.current;
     const route = sharedRoutePayload(plan.route);
-    const meetup = route?.waypoints[plan.meetup_index];
+    const meetup = groupMeetup(plan, route)?.point;
     if (!here || !meetup) {
       Alert.alert('Meetup directions unavailable', 'Wait for a GPS fix and try again.');
       return;
@@ -2274,7 +2283,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setSavingRoute(true);
     try {
       const directions = await buildDirections(here, [meetup], undefined, false, {
-        mode: 'direct', avoidTolls: route.avoidTolls, unlockedLines: trailRef.current,
+        mode: 'direct', avoidTolls: route?.avoidTolls ?? false, unlockedLines: trailRef.current,
       });
       if (!directions) throw new Error('No directions returned');
       setSelectedRide(null);
@@ -3296,11 +3305,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>}
           {libraryView === 'groupRide' && groupRide ? (
             <GroupRidePlan plan={groupRide} requestSocial={requestSocial}
+              placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
               onUpdate={setGroupRide} onOpenRoute={openSharedRoute} onMeetup={navigateToMeetup}
               onCancelled={() => { setGroupRide(null); openRoutes('group'); }} />
           ) : libraryView === 'shareRoute' || (libraryView === 'routes' && routesTab === 'group' && accountId) ? (
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
               initialPlanning={libraryView === 'shareRoute' && composeGroupRide}
+              placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
               onCreateGroup={() => setLibraryView('chooseGroupRoute')}
               requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices}
               onEnableAlerts={pushProjectId && libraryView === 'routes' ? () => registerRoutePush(true) : null} />
@@ -4686,39 +4697,49 @@ function meetupLabel(route, index) {
   return `Stop ${index} · ${route.waypoints[index].slice().reverse().map((value) => value.toFixed(4)).join(', ')}`;
 }
 
-function MeetupPicker({ route, meetupIndex, setMeetupIndex, busy }) {
-  const [expanded, setExpanded] = useState(false);
+function groupMeetup(plan, route) {
+  if (plan.meetup) return plan.meetup;
+  const point = route?.waypoints[plan.meetup_index];
+  return point ? { point, label: meetupLabel(route, plan.meetup_index), legacy: true } : null;
+}
+
+function MeetupPicker({ value, onChange, onCurrentMeetup, near, cache, busy }) {
+  const [searching, setSearching] = useState(false);
   return (
     <>
       <Text style={styles.rowDetail}>Meetup point</Text>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded, disabled: busy }}
-        accessibilityHint="Shows the available meetup points" disabled={busy}
-        onPress={() => setExpanded((open) => !open)} style={styles.savedRouteCard}>
-        <Text style={[styles.rowTitle, styles.savedRouteLabels]}>{meetupLabel(route, meetupIndex)}</Text>
-        <Text style={styles.savedRouteChevron} accessible={false}>{expanded ? '⌃' : '⌄'}</Text>
-      </Pressable>
-      {expanded && route.waypoints.map((_, index) => {
-        const selected = index === meetupIndex;
-        return (
-          <Pressable key={index} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: busy }}
-            disabled={busy} onPress={() => { setMeetupIndex(index); setExpanded(false); }}
-            style={[styles.libraryRow, selected && styles.sharedRouteSelected]}>
-            <Text style={styles.rowTitle}>{meetupLabel(route, index)}{selected ? ' ✓' : ''}</Text>
-          </Pressable>
-        );
-      })}
+      <View style={styles.previewActionRow}>
+        <PreviewToggle label="My location" active={!searching && value?.source === 'current'}
+          disabled={busy} onPress={() => {
+            const here = onCurrentMeetup();
+            if (!here) return;
+            setSearching(false);
+            onChange(here);
+          }} />
+        <PreviewToggle label="Search for a spot" active={searching || value?.source === 'search'}
+          disabled={busy} onPress={() => setSearching(true)} />
+      </View>
+      {searching && <PlaceSearch cache={cache} near={near} title="Search meetup spots"
+        placeholder="Search a place or address" autoFocus disabled={busy} onSelect={(place) => {
+          if (!place) return;
+          onChange({ label: place.label.trim().slice(0, 160), point: place.point, source: 'search' });
+          setSearching(false);
+        }} />}
+      {value && <Text style={styles.rowTitle}>{value.source === 'current' ? 'My location' : value.label}</Text>}
+      {value?.source === 'current' && <Text style={styles.rowDetail}>Saves this spot with your invite.</Text>}
     </>
   );
 }
 
 const RSVP_LABELS = { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' };
 
-function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled }) {
+function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled, placeSearchCache, near, onCurrentMeetup }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
   const [edit, setEdit] = useState(null);
   const route = sharedRoutePayload(plan.route);
+  const meetup = groupMeetup(plan, route);
   const departed = Date.parse(plan.departure_at) <= Date.now();
   const changePlan = async (action, args) => {
     if (pending.current) return;
@@ -4746,14 +4767,14 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, o
   ]);
 
   return (
-    <ScrollView contentContainerStyle={styles.libraryList}>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
       <View style={[styles.libraryRow, styles.groupRideCard]}>
         <Text style={styles.rowTitle}>{route?.name ?? 'Group ride'}</Text>
         <Text style={styles.rowDetail}>{plan.is_host ? 'You’re hosting' : `Hosted by @${plan.host}`}</Text>
         <Text style={styles.savedRouteAddress}>{new Date(plan.departure_at).toLocaleString(undefined, {
           weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
         })}</Text>
-        {route && <Text style={styles.rowDetail}>Meetup · {meetupLabel(route, plan.meetup_index)}</Text>}
+        {meetup && <Text style={styles.rowDetail}>Meetup · {meetup.label}</Text>}
       </View>
       {error ? <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{error}</Text> : null}
       {!plan.is_host && !departed && <View style={styles.previewActionRow}>
@@ -4769,21 +4790,23 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, o
           </Text>
         ))}
       </View>}
-      {route && (plan.is_host || plan.rsvp === 'going') && <Pill label="Directions to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
+      {meetup && (plan.is_host || plan.rsvp === 'going') && <Pill label="Directions to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
       {route && <Pill label="Open ride route" disabled={busy} onPress={() => onOpenRoute(route)} />}
       {plan.is_host && route && !edit && <Pill label="Edit meetup or departure" disabled={busy}
-        onPress={() => setEdit({ departure: new Date(plan.departure_at), meetup: plan.meetup_index })} />}
+        onPress={() => setEdit({ departure: new Date(plan.departure_at), meetup })} />}
       {edit && route && <View style={[styles.libraryRow, styles.groupRideCard]}>
         <Text style={styles.rowTitle}>Meetup and departure</Text>
-        <MeetupPicker route={route} meetupIndex={edit.meetup} busy={busy}
-          setMeetupIndex={(meetup) => setEdit((current) => ({ ...current, meetup }))} />
+        <MeetupPicker value={edit.meetup} onCurrentMeetup={onCurrentMeetup} near={near} cache={placeSearchCache}
+          busy={busy} onChange={(spot) => setEdit((current) => ({ ...current, meetup: spot }))} />
         <DeparturePicker value={edit.departure} disabled={busy}
           onChange={(departure) => setEdit((current) => ({ ...current, departure }))} />
         {edit.departure.getTime() <= Date.now() && <Text style={styles.rowDetail}>Choose a departure in the future.</Text>}
         <Pill label="Save changes" primary disabled={busy || edit.departure.getTime() <= Date.now() ||
-          (edit.departure.getTime() === Date.parse(plan.departure_at) && edit.meetup === plan.meetup_index)}
+          (edit.departure.getTime() === Date.parse(plan.departure_at) &&
+            edit.meetup?.label === meetup?.label && JSON.stringify(edit.meetup?.point) === JSON.stringify(meetup?.point))}
           onPress={() => changePlan('groupRide:edit', {
-            group_id: plan.group_id, departure_at: edit.departure.toISOString(), meetup_index: edit.meetup,
+            group_id: plan.group_id, departure_at: edit.departure.toISOString(),
+            ...(edit.meetup?.legacy || !edit.meetup ? { meetup_index: plan.meetup_index } : { meetup: edit.meetup }),
           })} />
         <Pill label="Discard changes" disabled={busy} onPress={() => setEdit(null)} />
       </View>}
@@ -4792,7 +4815,7 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, o
   );
 }
 
-function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocial, onOpen, onOpenGroup, onRefreshNotices, onEnableAlerts }) {
+function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocial, onOpen, onOpenGroup, onRefreshNotices, onEnableAlerts, placeSearchCache, near, onCurrentMeetup }) {
   const [rows, setRows] = useState([]);
   const [recipient, setRecipient] = useState(null);
   const [friendSearch, setFriendSearch] = useState('');
@@ -4803,7 +4826,7 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
   const [planning, setPlanning] = useState(initialPlanning);
   const [invitees, setInvitees] = useState([]);
   const [hosting, setHosting] = useState([]);
-  const [meetupIndex, setMeetupIndex] = useState(0);
+  const [meetup, setMeetup] = useState(null);
   const [departure, setDeparture] = useState(() => initialPlanning ? defaultGroupDeparture() : null);
   const validDeparture = departure && departure.getTime() > Date.now();
   const [busy, setBusy] = useState(true);
@@ -4895,7 +4918,8 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
         {!busy && !loaded && <Pill label="Retry" onPress={refresh} />}
         {planning && !sent && <View style={[styles.libraryRow, styles.groupRideCard]}>
           <Text style={styles.rowTitle}>Meetup and departure</Text>
-          <MeetupPicker route={route} meetupIndex={meetupIndex} setMeetupIndex={setMeetupIndex} busy={busy} />
+          <MeetupPicker value={meetup} onChange={setMeetup} onCurrentMeetup={onCurrentMeetup}
+            near={near} cache={placeSearchCache} busy={busy} />
           <Text style={styles.rowDetail}>Departure</Text>
           <DeparturePicker value={departure} onChange={setDeparture} disabled={busy} />
           {departure && !validDeparture && <Text style={styles.rowDetail}>Choose a departure in the future.</Text>}
@@ -4959,9 +4983,9 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
       </ScrollView>
       {showSend && <View style={styles.inviteFooter}>
         <Pill label={busy ? 'Sending…' : planning ? `Send invites · ${invitees.length} selected` : 'Send route'}
-          primary disabled={busy || (planning ? !validDeparture || !invitees.length : !recipient)}
+          primary disabled={busy || (planning ? !validDeparture || !meetup || !invitees.length : !recipient)}
           onPress={() => planning
-            ? update('groupRide:create', { recipients: invitees, route, departure_at: departure.toISOString(), meetup_index: meetupIndex })
+            ? update('groupRide:create', { recipients: invitees, route, departure_at: departure.toISOString(), meetup })
             : update('sharedRoute:send', { recipient: recipient.user_id, route })} />
       </View>}
     </KeyboardAvoidingView>
