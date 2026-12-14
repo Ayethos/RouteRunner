@@ -3179,7 +3179,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         <SafeAreaView style={['friends', 'shareRoute', 'sharedRoutes', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
           {['friends', 'shareRoute', 'sharedRoutes', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'sharedRoutes' ? 'Shared routes' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'sharedRoutes' ? 'Routes & group rides' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
           {libraryView === 'groupRide' && groupRide ? (
@@ -4619,7 +4619,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onOpenGroup, onRefres
       await request.current(action, args);
       if (action === 'groupRide:create') {
         setSent(true);
-        setMessage('Invites sent. Open Shared routes to see replies.');
+        setMessage('Invites sent. Open Routes & group rides to see replies.');
       } else if (action === 'sharedRoute:send') {
         setSent(true);
         setMessage(`Route sent to @${recipient.handle}.`);
@@ -4636,7 +4636,7 @@ function SharedRoutesPanel({ route, requestSocial, onOpen, onOpenGroup, onRefres
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.libraryList}>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
       {route && <View style={styles.libraryRow}>
         <Text style={styles.rowTitle}>{route.name}</Text>
         <Text style={styles.rowDetail}>Your friend will see the starting point and route on their map.</Text>
