@@ -152,7 +152,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
   return { pins, sharing, paused, starting, toggle, stop };
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport, onSharedRoutes }) {
   const [handle, setHandle] = useState('');
   const [handleFocused, setHandleFocused] = useState(false);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
@@ -233,6 +233,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
         <Text style={styles.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
         {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
       </View>
+      <FriendAction label="Shared routes" onPress={onSharedRoutes} />
       <View style={styles.sectionHeader}>
         <Text accessibilityRole="header" style={styles.profileName}>Friends and requests</Text>
       </View>
