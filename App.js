@@ -4638,7 +4638,7 @@ function RideShare({ ride, onPhoto }) {
             }} />
         </View>
       </View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      <View style={{ alignItems: 'stretch', gap: 8 }}>
         <Pill label="Edit" disabled={busy} onPress={() => setEditingBackground((open) => !open)} />
         <Pill label="Download" disabled={busy || !photoReady} onPress={() => exportPng(true)} />
         <Pill label="Share" primary disabled={busy || !photoReady} onPress={() => exportPng(false)} />
