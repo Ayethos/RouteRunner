@@ -914,6 +914,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     recentPlaceWrites.current = write.catch(() => {});
   };
   const [routePreview, setRoutePreview] = useState(null);
+  const [routeToShare, setRouteToShare] = useState(null);
   const [directionsMode, setDirectionsMode] = useState('direct');
   const [avoidDirectionTolls, setAvoidDirectionTolls] = useState(false);
   const [quickPlaces, setQuickPlaces] = useState({});
@@ -2056,6 +2057,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     showOnMap(route.lines);
   };
 
+  const openSharedRoute = (route) => {
+    if (navigation || ridingRef.current) {
+      Alert.alert('Finish your ride first', 'Open the shared route once your current ride has ended.');
+      return;
+    }
+    setSelectedRide(null);
+    setExplore(false);
+    setDrawing(false);
+    setDraft([]);
+    setDirectionsMode(route.mode);
+    setAvoidDirectionTolls(route.avoidTolls);
+    setRoutePreview(route);
+    showOnMap(route.lines);
+  };
+
   const updateRoutePreferences = async (mode, avoidTolls) => {
     if (!routePreview || savingRouteRef.current) return;
     const firstLine = (routePreview.lines ?? [routePreview.line])[0];
@@ -2314,6 +2330,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const closeLibrary = () => {
+    if (libraryView === 'shareRoute') { setRouteToShare(null); setLibraryView(null); return; }
+    if (libraryView === 'sharedRoutes') { setLibraryView('friends'); return; }
     if (libraryView === 'profileRanks') { setLibraryView('profile'); return; }
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
@@ -2687,6 +2705,19 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   ? 'Preview from my location' : riding ? 'Start directions' : 'Start directions & ride'} primary disabled={savingRoute}
                   onPress={() => startDirections(routePreview)} />
               </View>
+              {accountId && <Pill label="Share" disabled={savingRoute} onPress={() => {
+                const route = sharedRoutePayload({
+                  ...routePreview,
+                  mode: directionsMode,
+                  avoidTolls: routePreview.loop ? routePreview.avoidTolls : avoidDirectionTolls,
+                });
+                if (!route) {
+                  Alert.alert('Could not share route', 'This route is missing map data or is too large to share.');
+                  return;
+                }
+                setRouteToShare(route);
+                setLibraryView('shareRoute');
+              }} />}
               <SaveRouteButton busy={savingRoute && !savedPreview} saved={Boolean(savedPreview)} onPress={saveAddressRoute} />
             </View>
           </View>
@@ -2978,17 +3009,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </SafeAreaView>
           </View>
         ) : (
-        <SafeAreaView style={libraryView === 'friends' ? styles.friendsRoot : styles.root}>
-          {libraryView === 'friends' && <FrostedBackdrop tintStyle={styles.friendsTint} />}
+        <SafeAreaView style={['friends', 'shareRoute', 'sharedRoutes'].includes(libraryView) ? styles.friendsRoot : styles.root}>
+          {['friends', 'shareRoute', 'sharedRoutes'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
+            <Text style={styles.libraryTitle}>{libraryView === 'shareRoute' ? 'Share route' : libraryView === 'sharedRoutes' ? 'Shared routes' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Saved routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
           </View>
-          {shareRide ? (
+          {libraryView === 'shareRoute' || libraryView === 'sharedRoutes' ? (
+            <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
+              requestSocial={requestSocial} onOpen={openSharedRoute} />
+          ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
+            <FriendsPanel onSharedRoutes={() => setLibraryView('sharedRoutes')} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
               renderProfileCard={(card, handle) => {
                 const hasXp = Number.isInteger(card.xp) && card.xp >= 0;
                 const rank = hasXp ? rideRank(card.xp) : { ...ROAD_RANKS[card.rank_level - 1], level: card.rank_level };
@@ -3046,6 +3080,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so the friend you choose can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -4273,6 +4308,118 @@ function RideShare({ ride, onPhoto }) {
   );
 }
 
+function sharedRoutePayload(route) {
+  if (!route || typeof route.name !== 'string' || !route.name.trim()) return null;
+  const validPoint = (point) => Array.isArray(point) && point.length === 2 &&
+    point.every(Number.isFinite) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 90;
+  const lines = route.lines ?? [route.line];
+  if (!Array.isArray(lines) || !lines.length ||
+      !lines.every((line) => Array.isArray(line) && line.length >= 2 && line.every(validPoint))) return null;
+  const waypoints = route.waypoints ?? [lines[0][0], lines.at(-1).at(-1)];
+  if (!Array.isArray(waypoints) || waypoints.length < 2 || !waypoints.every(validPoint)) return null;
+  const shared = {
+    name: route.name.trim().slice(0, 160),
+    originLabel: route.originType === 'current' ? 'Shared starting point'
+      : typeof route.originLabel === 'string' ? route.originLabel.slice(0, 160) : 'Shared starting point',
+    originType: 'fixed',
+    lines,
+    waypoints,
+    seconds: Number.isFinite(route.seconds) && route.seconds >= 0 ? route.seconds : 0,
+    meters: Number.isFinite(route.meters) && route.meters >= 0 ? route.meters : 0,
+    loop: route.loop === true,
+    avoidTolls: route.avoidTolls === true,
+    mode: route.mode === 'explore' ? 'explore' : 'direct',
+  };
+  return JSON.stringify(shared).length <= 200000 ? shared : null;
+}
+
+function SharedRoutesPanel({ route, requestSocial, onOpen }) {
+  const [rows, setRows] = useState([]);
+  const [recipient, setRecipient] = useState(null);
+  const [busy, setBusy] = useState(true);
+  const [message, setMessage] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [sent, setSent] = useState(false);
+  const pending = useRef(false);
+  const request = useRef(requestSocial);
+  request.current = requestSocial;
+  const refresh = useCallback(async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      const entries = await request.current(route ? 'list' : 'sharedRoute:list');
+      setRows(route ? entries.filter((entry) => entry.status === 'friend') : entries);
+      setLoaded(true);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }, [route]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const update = async (action, args) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      await request.current(action, args);
+      if (action === 'sharedRoute:send') {
+        setSent(true);
+        setMessage(`Route sent to @${recipient.handle}.`);
+      } else {
+        setRows((current) => current.filter(({ id }) => id !== args.id));
+      }
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.libraryList}>
+      {route && <View style={styles.libraryRow}>
+        <Text style={styles.rowTitle}>{route.name}</Text>
+        <Text style={styles.rowDetail}>Your friend will see the starting point and route on their map.</Text>
+      </View>}
+      {message ? <Text accessibilityLiveRegion="polite" style={styles.rowDetail}>{message}</Text> : null}
+      {!loaded && busy && <ActivityIndicator color={PINK} />}
+      {!busy && !loaded && <Pill label="Retry" onPress={refresh} />}
+      {loaded && !rows.length && <Text style={styles.rowDetail}>{route ? 'Add a friend before sending a route.' : 'No shared routes yet.'}</Text>}
+      {route && !sent && rows.map((entry) => (
+        <Pressable key={entry.user_id} accessibilityRole="radio" accessibilityState={{ checked: recipient?.user_id === entry.user_id }}
+          disabled={busy} onPress={() => setRecipient(entry)}
+          style={[styles.libraryRow, recipient?.user_id === entry.user_id && styles.sharedRouteSelected]}>
+          <Text style={styles.rowTitle}>@{entry.handle}{recipient?.user_id === entry.user_id ? '  ✓' : ''}</Text>
+        </Pressable>
+      ))}
+      {route && !sent && rows.length > 0 && <Pill label={busy ? 'Sending…' : 'Send route'} primary disabled={busy || !recipient}
+        onPress={() => update('sharedRoute:send', { recipient: recipient.user_id, route })} />}
+      {!route && rows.map((entry) => {
+        const preview = sharedRoutePayload(entry.route);
+        return (
+          <View key={entry.id} style={styles.libraryRow}>
+            <Text style={styles.rowTitle}>{preview?.name ?? 'Route unavailable'}</Text>
+            <Text style={styles.rowDetail}>From @{entry.handle} · {new Date(entry.created_at).toLocaleDateString()}</Text>
+            <View style={styles.previewActionRow}>
+              {preview && <Pill label="Open on map" primary disabled={busy} onPress={() => onOpen(preview)} />}
+              <Pill label="Dismiss" disabled={busy} onPress={() => update('sharedRoute:dismiss', { id: entry.id })} />
+            </View>
+          </View>
+        );
+      })}
+      {!route && loaded && <Pill label="Refresh" disabled={busy} onPress={refresh} />}
+    </ScrollView>
+  );
+}
+
 function isSameSavedRoute(route, preview) {
   const first = route.waypoints;
   const second = preview.waypoints;
@@ -4607,6 +4754,7 @@ const styles = StyleSheet.create({
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   friendsRoot: { flex: 1 },
+  sharedRouteSelected: { borderColor: PINK, borderWidth: 1, backgroundColor: 'rgba(105,44,80,0.78)' },
   friendsTint: { backgroundColor: 'rgba(17,14,24,0.78)' },
   libraryList: { padding: 16, gap: 10 },
   savedRouteCard: { minHeight: 76, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 12,
