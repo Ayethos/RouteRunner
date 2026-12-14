@@ -1906,7 +1906,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setDraft((points) => points.length < 12 ? [...points, point] : points);
   };
 
-  const previewAddressRoute = async (place = destination, fromCurrent = false) => {
+  const previewAddressRoute = async (place = destination, fromCurrent = false, mode = directionsMode) => {
     if (savingRouteRef.current || !place || (!fromCurrent && originNeedsSelection)) return;
     if (!GEOAPIFY_TEST_KEY) {
       Alert.alert('Route planning unavailable', 'This build needs a Geoapify key.');
@@ -1921,7 +1921,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setSavingRoute(true);
     try {
       const { lines, seconds } = await planDirectionsRoute(start, [place.point], false, {
-        mode: directionsMode, avoidTolls: avoidDirectionTolls, unlockedLines: trailRef.current,
+        mode, avoidTolls: avoidDirectionTolls, unlockedLines: trailRef.current,
       });
       if (!lines.length) {
         Alert.alert('No driving route found', 'Try a different start or destination.');
@@ -1933,6 +1933,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         setOriginReset((value) => value + 1);
         setDestination(place);
       }
+      setDirectionsMode(mode);
       setRoutePreview({ name: place.label, lines, seconds, waypoints: [start, place.point],
         groupDraft: planningGroupRoute, originType: !fromCurrent && origin?.point ? 'fixed' : 'current',
         originLabel: !fromCurrent && origin?.point ? origin.label : 'Current location' });
@@ -3191,8 +3192,29 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               </View>
               <ScrollView style={styles.plannerScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
                 contentContainerStyle={styles.plannerList}>
-                {quickDestinationSearch ? (
+                {quickDestinationSearch && !editingShortcut ? (
                   <>
+                    <View style={styles.quickPlaces}>
+                      {['Home', 'Work'].map((label) => {
+                        const place = quickPlaces[label];
+                        return (
+                          <Pressable key={label} accessibilityRole="button" disabled={savingRoute || savingShortcut}
+                            accessibilityLabel={place ? `Directions to ${label}` : `Set ${label}`}
+                            style={({ pressed }) => [styles.quickPlaceShortcut, pressed && styles.savedRoutePressed]}
+                            onPress={() => {
+                              Keyboard.dismiss();
+                              if (place) void previewAddressRoute(place, true, 'direct');
+                              else setEditingShortcut(label);
+                            }}>
+                            <Svg width={20} height={20} viewBox="0 0 24 24" accessible={false}>
+                              <Path d={label === 'Home' ? 'M3 10l9-7 9 7v10h-6v-6H9v6H3z' : 'M3 7h18v13H3z M8 7V4h8v3 M3 12h18'}
+                                fill="none" stroke={PINK} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
+                            </Svg>
+                            <Text style={styles.rowTitle}>{place ? label : `Set ${label}`}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                     <Pill label="Route options" disabled={savingRoute} onPress={() => {
                       Keyboard.dismiss();
                       setQuickDestinationSearch(false);
@@ -5320,6 +5342,8 @@ const styles = StyleSheet.create({
   shareLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
   quickPlaces: { flexDirection: 'row', gap: 8 },
   quickPlace: { flex: 1, minWidth: 0 },
+  quickPlaceShortcut: { flex: 1, minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 8, padding: 10, borderRadius: 16, backgroundColor: '#27232d', borderColor: '#484052', borderWidth: 1 },
   menuIcon: { color: '#fff', fontSize: 23, lineHeight: 29 },
   drawerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)' },
   drawer: { flex: 1, width: '78%', maxWidth: 340, backgroundColor: '#19191d', borderRightWidth: 1, borderColor: '#35353d' },
