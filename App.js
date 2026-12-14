@@ -1976,9 +1976,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setSavingRoute(true);
     try {
       const { groupDraft, ...savedRoute } = routePreview;
-      const next = [...routes, { id: String(Date.now()), ...savedRoute }];
+      const id = String(Date.now());
+      const next = [...routes, { ...savedRoute, id }];
       await AsyncStorage.setItem(ROUTES_KEY, JSON.stringify(next));
       setRoutes(next);
+      setRoutePreview((current) => current === routePreview ? { ...current, id } : current);
     } catch {
       Alert.alert('Could not save route', 'Try saving again.');
     } finally {
@@ -1987,7 +1989,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   };
 
-  const saveRoute = async () => {
+  const previewMapRoute = async () => {
     if (draft.length < 2 || savingRouteRef.current) return;
     if (!GEOAPIFY_TEST_KEY) {
       Alert.alert('Route planning unavailable', 'This build needs a Geoapify key.');
@@ -1996,24 +1998,25 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
-      const { lines, seconds } = await planRoadRoute(draft);
+      const [start, ...stops] = draft;
+      const mode = stops.length === 1 ? directionsMode : 'direct';
+      const { lines, seconds } = await planDirectionsRoute(start, stops, stops.length > 1, {
+        mode, avoidTolls: avoidDirectionTolls, unlockedLines: trailRef.current,
+      });
       if (!lines.length) {
         Alert.alert('No driving route found', 'Move a waypoint closer to a road and try again.');
         return;
       }
-      const route = { name: `Route ${routes.length + 1}`, lines, seconds, waypoints: draft };
-      if (planningGroupRoute) {
-        setRoutePreview({ ...route, groupDraft: true });
-        showOnMap(lines);
-      } else {
-        const next = [...routes, { ...route, id: String(Date.now()) }];
-        await AsyncStorage.setItem(ROUTES_KEY, JSON.stringify(next));
-        setRoutes(next);
-      }
+      setSelectedRide(null);
+      setRoutePreview({
+        name: `Route ${routes.length + 1}`, lines, seconds, waypoints: draft,
+        groupDraft: planningGroupRoute, keepMapStart: true, originType: 'fixed', originLabel: 'First map pin',
+      });
+      showOnMap(lines);
       setDraft([]);
       setDrawing(false);
     } catch {
-      Alert.alert('Could not save route', 'Your waypoints are still on the map. Try again.');
+      Alert.alert('Could not preview route', 'Your waypoints are still on the map. Check your connection and try again.');
     } finally {
       savingRouteRef.current = false;
       setSavingRoute(false);
@@ -2374,14 +2377,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       };
       const previewStart = route.waypoints?.[0] ?? route.lines?.[0]?.[0] ?? route.line?.[0];
       if (!route.loop && previewStart && distM(here, previewStart) > 150) {
-        const updated = await planDirectionsRoute(here, remaining, remaining.length > 1, preferences);
+        const stops = route.keepMapStart ? [previewStart, ...remaining] : remaining;
+        const updated = await planDirectionsRoute(here, stops, stops.length > 1, preferences);
         if (!updated.lines.length) {
           Alert.alert('No route from your location', 'Try a different destination or toll setting.');
           return;
         }
         setRoutePreview((current) => current === route ? {
-          ...route, lines: updated.lines, seconds: updated.seconds, waypoints: [here, ...remaining],
-          originType: 'current', originLabel: 'Current location',
+          ...route, lines: updated.lines, seconds: updated.seconds, waypoints: [here, ...stops],
+          keepMapStart: false, originType: 'current', originLabel: 'Current location',
         } : current);
         showOnMap(updated.lines);
         return;
@@ -3118,9 +3122,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <>
               <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); }} />
               <Pill label="Undo" disabled={savingRoute || !draft.length} onPress={() => setDraft((d) => d.slice(0, -1))} />
-              {planningGroupRoute ? (
-                <Pill label="Show route" primary disabled={savingRoute || draft.length < 2} onPress={saveRoute} />
-              ) : <SaveRouteButton busy={savingRoute} disabled={draft.length < 2} onPress={saveRoute} />}
+              <Pill label={savingRoute ? 'Finding route…' : 'Show route'} primary
+                disabled={savingRoute || draft.length < 2} onPress={previewMapRoute} />
               {accountId && riding && <GhostButton friends={friends} />}
             </>
           ) : riding ? (
