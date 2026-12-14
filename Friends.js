@@ -233,7 +233,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
         <Text style={styles.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
         {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
       </View>
-      <FriendAction label="Shared routes" onPress={onSharedRoutes} />
+      <FriendAction label="Routes & group rides" onPress={onSharedRoutes} />
       <View style={styles.sectionHeader}>
         <Text accessibilityRole="header" style={styles.profileName}>Friends and requests</Text>
       </View>
