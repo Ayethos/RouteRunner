@@ -3125,7 +3125,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <SafeAreaView>
               <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.libraryList}>
                 <Text accessibilityRole="header" style={styles.libraryTitle}>Add a stop</Text>
-                <PlaceSearch cache={placeSearchCache} nearbyFirst near={stopSearch?.near} title="Stop" placeholder="Search for a place or address"
+                <PlaceSearch cache={placeSearchCache} near={stopSearch?.near} title="Stop" placeholder="Search for a place or address"
                   recentPlaces={recentPlaces} selected={stopSearch?.place} disabled={savingRoute}
                   onSelect={(place) => {
                     setStopSearch((state) => state && { ...state, place, review: null });
@@ -3171,7 +3171,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                       Keyboard.dismiss();
                       setQuickDestinationSearch(false);
                     }} />
-                    <PlaceSearch cache={placeSearchCache} inputRef={destinationSearchInput} autoFocus nearbyFirst near={searchNear}
+                    <PlaceSearch cache={placeSearchCache} inputRef={destinationSearchInput} autoFocus near={searchNear}
                       title="Destination" placeholder="Search address or place" selected={null} recentPlaces={recentPlaces}
                       disabled={savingRoute} onSelect={(place) => {
                         rememberPlace(place);
@@ -3181,7 +3181,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   </>
                 ) : editingShortcut ? (
                   <>
-                    <PlaceSearch cache={placeSearchCache} key={editingShortcut} autoFocus nearbyFirst near={searchNear}
+                    <PlaceSearch cache={placeSearchCache} key={editingShortcut} autoFocus near={searchNear}
                       title="Address" placeholder="Search address or place"
                       selected={null} disabled={savingShortcut} onSelect={saveShortcut} />
                     {quickPlaces[editingShortcut] && <Pill destructive label={`Remove ${editingShortcut}`}
@@ -3211,7 +3211,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   onSelect={(place) => { setOrigin(place); setOriginNeedsSelection(false); }}
                   onEdit={(value) => setOriginNeedsSelection(Boolean(value.trim()))} disabled={savingRoute} />
                 {(origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
-                <PlaceSearch cache={placeSearchCache} nearbyFirst near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
+                <PlaceSearch cache={placeSearchCache} near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
                   recentPlaces={recentPlaces} onSelect={(place) => { setDestination(place); rememberPlace(place); }} disabled={savingRoute} />
                 <Pill label={savingRoute ? "Finding roads…" : "Show route"} primary
                   disabled={!destination || originNeedsSelection || savingRoute} onPress={() => previewAddressRoute()} />
@@ -3455,7 +3455,7 @@ function placeResultDetails(place, businessName, label) {
   };
 }
 
-async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
+async function searchPlaces(query, near, signal, onResults) {
   const name = searchName(query);
   const chain = ['mcdonald', 'mcdonalds', 'maccas'].includes(name) ? "McDonald's"
     : name === 'kfc' || name === 'kentuckyfriedchicken' ? 'KFC' : null;
@@ -3510,11 +3510,7 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
   const withSuburbSuggestions = async (places) => {
     if (!canSearchLocality || signal?.aborted) return places;
     const matches = (place) => place.localityMatch && searchName(place.localityMatch) === name;
-    const hasExactBusiness = places.some((place) => place.businessName && searchName(place.businessName).startsWith(name));
-    let suburb = places.find(matches);
-    if (!suburb && !hasExactBusiness) {
-      suburb = (await fetchPlaces('', 'search').catch(() => [])).find(matches);
-    }
+    const suburb = places.find(matches);
     if (!suburb || signal?.aborted) return places;
     const centre = { ...suburb, title: suburb.localityMatch, locality: null, suburbName: suburb.localityMatch,
       placeHint: 'Suburb centre' };
@@ -3535,57 +3531,69 @@ async function searchPlaces(query, near, signal, nearbyFirst, onResults) {
         seen.add(id);
         return true;
       }).slice(0, 2);
-    return [...landmarks, centre, ...remaining.filter((place) =>
+    return [centre, ...landmarks, ...remaining.filter((place) =>
       !landmarks.some((landmark) => searchName(landmark.businessName) === searchName(place.businessName ?? '') &&
         distM(landmark.point, place.point) < 150))].slice(0, 8);
   };
 
-  if (near && (nearbyFirst || chain || shoppingCentre)) {
-    const radius = nearbyFirst ? 25000 : 50000;
-    const circle = encodeURIComponent(`circle:${near.join(',')},${radius}`);
-    const localFilter = `&filter=${circle}`;
-    const queries = [fetchPlaces(localFilter)];
-    if (!streetAddress) {
+  const rank = ({ localityMatch, businessName, label }) => {
+    if (localityMatch && searchName(localityMatch) === name) return 3;
+    const normalized = searchName(businessName ?? label);
+    if (normalized === name || (chain && businessName && isChainName(businessName))) return 3;
+    if (normalized.startsWith(name) && (businessName || streetAddress)) return 2;
+    return 0;
+  };
+  const rankResults = (places) => {
+    const seen = new Set();
+    return [...places].sort((a, b) =>
+      rank(b) - rank(a) || (near ? distM(near, a.point) - distM(near, b.point) : 0))
+      .filter(({ label, point, businessName, placeId }) => {
+        const location = `${point[0].toFixed(4)},${point[1].toFixed(4)}:${searchName(businessName ?? label)}`;
+        if (seen.has(location) || (placeId && seen.has(placeId))) return false;
+        seen.add(location);
+        if (placeId) seen.add(placeId);
+        return true;
+      }).slice(0, 8);
+  };
+
+  const lookupArea = async (filter, includeBusinesses, previous = []) => {
+    const requests = [fetchPlaces(filter)];
+    if (includeBusinesses && !streetAddress && name.length >= 3) {
       const categories = shoppingCentre ? 'commercial.shopping_mall'
         : chain ? 'catering' : 'catering,commercial,sport.fitness';
-      queries.push(fetchBusinesses(categories, localFilter, bias, lookup));
+      requests.push(fetchBusinesses(categories, filter, bias, lookup));
     }
-    const rank = ({ businessName }) => {
-      if (!businessName) return 0;
-      if (chain) return isChainName(businessName) ? 2 : 0;
-      const normalized = searchName(businessName);
-      return normalized === name || normalized.startsWith(name) ? 2 : 1;
-    };
-    const rankResults = (places) => {
-      const seen = new Set();
-      return [...places].sort((a, b) =>
-        rank(b) - rank(a) || distM(near, a.point) - distM(near, b.point))
-        .filter(({ point, businessName }) => {
-          const id = `${point[0].toFixed(4)},${point[1].toFixed(4)}:${searchName(businessName ?? '')}`;
-          if (seen.has(id)) return false;
-          seen.add(id);
-          return true;
-        }).slice(0, 8);
-    };
-    const local = [];
-    const responses = await Promise.allSettled(queries.map(async (request) => {
-      local.push(...await request);
-      if (!signal?.aborted && local.length) onResults?.(rankResults(local));
+    const places = [];
+    const responses = await Promise.allSettled(requests.map(async (request) => {
+      places.push(...await request);
+      if (!signal?.aborted && places.length) onResults?.(rankResults([...previous, ...places]));
     }));
     if (signal?.aborted) return [];
-    const localFailed = responses.every(({ status }) => status === 'rejected');
-    const shouldExpand = !local.length || (!streetAddress && !local.some((place) => rank(place) === 2));
-    const expanded = shouldExpand ? await fetchPlaces().catch((error) => {
-      if (!localFailed && local.length) return [];
-      if (error.status !== 429 && localFailed) {
-        const throttled = responses.find((result) => result.reason?.status === 429);
-        if (throttled) throw throttled.reason;
-      }
-      throw error;
-    }) : [];
-    return signal?.aborted ? [] : withSuburbSuggestions(rankResults([...local, ...expanded]));
-  }
-  return withSuburbSuggestions(await fetchPlaces());
+    if (canSearchLocality && !places.some((place) => rank(place) >= 2)) {
+      const exact = await fetchPlaces(filter, 'search').catch(() => []);
+      places.push(...exact);
+    }
+    if (!places.length && responses.every(({ status }) => status === 'rejected')) {
+      throw responses.find(({ reason }) => reason?.status === 429)?.reason ?? responses[0].reason;
+    }
+    return places;
+  };
+
+  if (!near) return withSuburbSuggestions(rankResults(await lookupArea('', false)));
+  const filter = `&filter=${encodeURIComponent(`circle:${near.join(',')},50000`)}`;
+  let localError;
+  const local = await lookupArea(filter, true).catch((error) => {
+    localError = error;
+    return [];
+  });
+  if (signal?.aborted) return [];
+  if (local.some((place) => rank(place) >= 2)) return withSuburbSuggestions(rankResults(local));
+
+  const expanded = await lookupArea('', false, local).catch((error) => {
+    if (local.length) return [];
+    throw localError?.status === 429 ? localError : error;
+  });
+  return signal?.aborted ? [] : withSuburbSuggestions(rankResults([...local, ...expanded]));
 }
 
 function RouteEstimateMarker({ preview }) {
@@ -3721,9 +3729,8 @@ function FrostedBackdrop({ tintStyle = styles.plannerTint }) {
   );
 }
 
-function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled, recentPlaces, cache, inputRef }) {
+function PlaceSearch({ near, autoFocus = false, title, placeholder, selected, onSelect, onEdit, disabled, recentPlaces, cache, inputRef }) {
   const [query, setQuery] = useState(selected?.label ?? '');
-  const [searchFarther, setSearchFarther] = useState(false);
   const [results, setResults] = useState([]);
   const [status, setStatus] = useState('');
   const minQueryLength = recentPlaces ? 1 : 3;
@@ -3742,15 +3749,14 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
     }
     const controller = new AbortController();
     const text = query.trim();
-    const useNearby = nearbyFirst && !searchFarther;
-    const cacheKey = JSON.stringify([text.toLowerCase(), near?.map((coordinate) => coordinate.toFixed(2)), useNearby]);
+    const cacheKey = JSON.stringify([text.toLowerCase(), near?.map((coordinate) => coordinate.toFixed(2))]);
     const cached = cache.get(cacheKey);
     const fresh = cached && Date.now() - cached.at < 120_000;
     if (fresh) setResults(cached.places);
     const timer = setTimeout(async () => {
       setStatus(fresh ? 'Refreshing results…' : 'Searching…');
       try {
-        const places = await searchPlaces(text, near, controller.signal, useNearby, (partial) => {
+        const places = await searchPlaces(text, near, controller.signal, (partial) => {
           if (!fresh && !controller.signal.aborted) {
             setResults(partial);
             setStatus('Looking for more places…');
@@ -3776,7 +3782,7 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, selected, disabled, near, nearbyFirst, searchFarther, minQueryLength, cache]);
+  }, [query, selected, disabled, near, minQueryLength, cache]);
 
   return (
     <View style={styles.plannerField}>
@@ -3787,7 +3793,6 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
           if (selected) onSelect(null);
           onEdit?.(value);
           setQuery(value);
-          setSearchFarther(false);
           setResults([]);
           setStatus('');
         }} />
@@ -3812,12 +3817,6 @@ function PlaceSearch({ near, nearbyFirst = false, autoFocus = false, title, plac
           </Pressable>
         );
       })}
-      {near && nearbyFirst && !selected && query.trim().length >= 3 && (
-        <Pressable accessibilityRole="button" style={styles.placeResult} disabled={disabled}
-          onPress={() => { setStatus('Searching…'); setSearchFarther((farther) => !farther); }}>
-          <Text style={styles.retryText}>{searchFarther ? 'Search nearby' : 'Search farther'}</Text>
-        </Pressable>
-      )}
     </View>
   );
 }
