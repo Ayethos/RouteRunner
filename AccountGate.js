@@ -189,6 +189,15 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('groupRide:')) {
+      const result = await accountData('rpc/rider_group_rides', 'POST', { action: action.slice('groupRide:'.length), args });
+      if (result.data?.message === 'route_share_friend_required') throw new Error('You can only invite accepted friends.');
+      if (result.data?.message === 'route_share_limit') throw new Error('You’ve reached the route sharing limit for today.');
+      if (result.data?.message === 'group_ride_reply_closed') throw new Error('This ride has already departed.');
+      if (result.data?.message === 'group_ride_invalid') throw new Error('Check the meetup, departure time and invitees.');
+      if (!result.ok) throw new Error('Group rides are temporarily unavailable. Try again.');
+      return result.data;
+    }
     if (action.startsWith('sharedRoute:')) {
       const result = await accountData('rpc/rider_shared_routes', 'POST', { action: action.slice('sharedRoute:'.length), args });
       if (result.data?.message === 'route_share_friend_required') throw new Error('You can only send routes to accepted friends.');
