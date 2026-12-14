@@ -177,6 +177,13 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Report review is temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('routePush:')) {
+      const result = await accountData('rpc/rider_route_push', 'POST', {
+        action: action.slice('routePush:'.length), push_token: args.token,
+      });
+      if (!result.ok) throw new Error('Route alerts are temporarily unavailable.');
+      return result.data;
+    }
     if (action.startsWith('routeNotice:')) {
       const result = await accountData('rpc/rider_route_notices', 'POST', { action: action.slice('routeNotice:'.length), args });
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
@@ -361,6 +368,12 @@ export default function AccountGate({ children, backupActions }) {
     writing.current = true;
     setBusy(true);
     try {
+      const pushKey = `joyryde.route-push:${session?.user?.id}`;
+      const token = await AsyncStorage.getItem(pushKey).catch(() => null);
+      if (token) {
+        await requestSocial('routePush:unregister', { token })
+          .then(() => AsyncStorage.removeItem(pushKey)).catch(() => {});
+      }
       await SecureStore.deleteItemAsync(SESSION_KEY, secureOptions);
       if (session?.access_token) await authRequest('logout?scope=local', {}, session.access_token).catch(() => {});
       setSession(null);
