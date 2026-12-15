@@ -2769,6 +2769,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     showOnMap(lines);
   };
 
+  const returnToRideRecap = () => {
+    setRecapRide(selectedRide);
+    setSelectedRide(null);
+    setLibraryView('rides');
+  };
+
   const pinkLayerStyle = {
     glow: { lineColor: PINK, lineWidth: 10, lineBlur: 8, lineOpacity: 0.7, lineCap: 'round', lineJoin: 'round' },
     core: { lineColor: '#FF6FB8', lineWidth: 3.5, lineCap: 'round', lineJoin: 'round' },
@@ -3058,8 +3064,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {new Date(selectedRide.date).toLocaleDateString()} · Recorded GPS path
             </Text>
             {selectedRide.unlockCount != null && <Text style={styles.rowDetail}>{selectedRide.unlockCount} new road sections{selectedRide.unlocksIncomplete ? ' (partial)' : ''}</Text>}
-            <Pressable accessibilityRole="button" style={styles.retryButton} onPress={() => setSelectedRide(null)}>
-              <Text style={styles.retryText}>Hide ride</Text>
+            <Pressable accessibilityRole="button" style={styles.retryButton} onPress={returnToRideRecap}>
+              <Text style={styles.retryText}>Back to recap</Text>
             </Pressable>
           </View>
         )}
