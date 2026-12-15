@@ -254,8 +254,9 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, initialTab }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
+  const [openingRoom, setOpeningRoom] = useState(initialRoom);
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -385,7 +386,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
             {!page && <View style={blue.tabs}>
               {['Friends', 'Groups'].map((label) => (
                 <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
-                  onPress={() => { setTab(label); setMenu(null); setReporting(null); }}
+                  onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
                   style={[blue.tab, tab === label && blue.selectedTab]}>
                   <Text style={tab === label ? blue.addText : blue.tabText}>
                     {label}
@@ -394,7 +395,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
               ))}
             </View>}
             {!page && tab === 'Groups' ? <RidingGroups request={requestSocial}
-              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} onStart={onRoomStart} /> : <>
+              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} initialRoom={openingRoom} onStart={onRoomStart} onPlan={onRoomPlan} /> : <>
             {!busy && !visibleRows.length && <Text style={blue.detail}>
               {page ? 'No friend requests.' : 'No friends yet.'}
             </Text>}
