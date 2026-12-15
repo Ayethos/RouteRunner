@@ -48,10 +48,9 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return activeRide && riding ? pins : [];
 }
 
-export function RidingGroups({ request, friends, routes, initialRoom, onRoomChange, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ request, friends, routes, room, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState([]);
   const [avatarPreviews, setAvatarPreviews] = useState({});
-  const [room, setRoom] = useState(initialRoom ?? null);
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
   const [section, setSection] = useState('Chat');
@@ -61,7 +60,6 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
   const [share, setShare] = useState(false);
   const writing = useRef(false);
   const roomId = room?.id;
-  useEffect(() => { onRoomChange(Boolean(roomId)); }, [onRoomChange, roomId]);
   const groupMembership = JSON.stringify(groups.filter((group) => group.accepted).map((group) => group.id).sort());
   useEffect(() => {
     if (roomId || groupMembership === '[]') return;
@@ -91,7 +89,12 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
       reading = true;
       try {
         const value = await request(roomId ? 'room:read' : 'room:list', roomId ? { room: roomId } : {});
-        if (alive && !writing.current) (roomId ? setDetails : setGroups)(value);
+        if (!alive || writing.current) return;
+        if (roomId) {
+          setDetails(value);
+          onRoomChange((current) => current?.id === roomId && value?.name && current.name !== value.name
+            ? { ...current, name: value.name } : current);
+        } else setGroups(value);
       } catch (err) {
         if (alive) setError(err.message);
       } finally { reading = false; }
@@ -99,7 +102,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
     void refresh();
     const timer = setInterval(refresh, 3000);
     return () => { alive = false; clearInterval(timer); };
-  }, [request, roomId]);
+  }, [onRoomChange, request, roomId]);
 
   const act = async (action, args, done) => {
     if (writing.current) return;
@@ -110,13 +113,20 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
     catch (err) { setError(err.message); }
     finally { writing.current = false; setBusy(false); }
   };
+  useEffect(() => {
+    if (roomId) return;
+    setDetails(null);
+    setError('');
+  }, [roomId]);
+
   const open = (group) => {
     setDetails(null);
     setPicker(null);
     setSection('Chat');
     setShare(false);
     setError('');
-    setRoom(group);
+    Keyboard.dismiss();
+    onRoomChange(group);
   };
 
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
@@ -125,21 +135,34 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
         value={name} onChangeText={setName} maxLength={60} style={styles.input} />
       <Action label="Create group" disabled={busy || !name.trim()} onPress={() =>
         act('create', { name }, (id) => { open({ id, name }); setName(''); })} />
-      {groups.map((group) => <View style={styles.card} key={group.id}>
-        <Text style={styles.title}>{group.name}{unread[group.id] ? ` · ${unread[group.id]} unread` : ''}</Text>
-        {group.accepted && avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
-        <Action label={group.accepted ? 'Open group' : 'Accept invitation'} disabled={busy}
-          onPress={() => group.accepted ? open(group) : act('accept', { room: group.id }, () => open(group))} />
-        {!group.accepted && <Action label="Decline invitation" disabled={busy}
-          onPress={() => act('leave', { room: group.id }, () => setGroups((rows) => rows.filter(({ id }) => id !== group.id)))} />}
-      </View>)}
+      <View style={styles.groupList}>
+        {groups.map((group) => group.accepted ? (
+          <Pressable key={group.id} accessibilityRole="button"
+            accessibilityLabel={unread[group.id] ? `${group.name}, ${unread[group.id]} unread` : group.name}
+            disabled={busy} onPress={() => open(group)}
+            style={({ pressed }) => [styles.groupTile, pressed && styles.groupTilePressed]}>
+            <View style={[styles.fill, styles.groupIdentity]}>
+              <Text style={styles.title}>{group.name}</Text>
+              {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
+            </View>
+            {unread[group.id] > 0 && <View style={styles.unreadBadge}>
+              <Text style={styles.unreadText}>{unread[group.id]}</Text>
+            </View>}
+            <Text accessible={false} style={styles.groupChevron}>›</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.card} key={group.id}>
+            <Text style={styles.title}>{group.name}</Text>
+            <Action label="Accept invitation" disabled={busy} onPress={() =>
+              act('accept', { room: group.id }, () => open(group))} />
+            <Action label="Decline invitation" disabled={busy}
+              onPress={() => act('leave', { room: group.id }, () => setGroups((rows) => rows.filter(({ id }) => id !== group.id)))} />
+          </View>
+        ))}
+      </View>
   </ScrollView>;
 
   return <View style={styles.fill}>
-    <View style={styles.row}>
-      <Action label="‹ Groups" onPress={() => { Keyboard.dismiss(); setRoom(null); setError(''); }} />
-      <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, styles.fill]}>{details?.name || room.name}</Text>
-    </View>
     <View style={styles.sectionTabs}>
       {['Chat', 'Ride', 'Members'].map((item) => (
         <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }}
@@ -193,7 +216,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
         { text: 'Cancel', style: 'cancel' },
         { text: 'Leave', style: 'destructive', onPress: () => act('leave', { room: roomId }, () => {
           setGroups((rows) => rows.filter(({ id }) => id !== roomId));
-          setRoom(null);
+          onRoomChange(null);
         }) },
       ])} />}
     </ScrollView>}
@@ -348,6 +371,15 @@ function Action({ label, disabled, onPress }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   hidden: { display: 'none' },
+  groupList: { gap: 14, paddingTop: 8 },
+  groupTile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, minHeight: 70,
+    borderRadius: 16, borderWidth: 1, borderColor: '#364657', backgroundColor: '#172330' },
+  groupTilePressed: { backgroundColor: '#243747', borderColor: '#27D4F2' },
+  groupIdentity: { gap: 8 },
+  groupChevron: { color: '#AFCBD8', fontSize: 26 },
+  unreadBadge: { backgroundColor: '#27D4F2', borderRadius: 11, minWidth: 22, height: 22,
+    paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  unreadText: { color: '#0B1119', fontSize: 12, fontWeight: '800' },
   avatarRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
   avatar: { width: 28, height: 28, borderRadius: 14, overflow: 'hidden',
     alignItems: 'center', justifyContent: 'center', backgroundColor: '#244052', borderWidth: 1, borderColor: '#416175' },
