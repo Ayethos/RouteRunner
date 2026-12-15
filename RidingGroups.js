@@ -166,7 +166,10 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
       <Text style={styles.delivery}>{details.departure_at
         ? new Date(details.departure_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
         : 'Departure time to be set'}</Text>
-      {section === 'Chat' && <Action label="View ride" onPress={() => chooseSection('Ride')} />}
+      {section === 'Chat' && <View style={styles.row}>
+        <Action label="View ride" onPress={() => chooseSection('Ride')} />
+        <Action label="Live group map" onPress={() => { setShowMap(true); chooseSection('Ride'); }} />
+      </View>}
     </View>
   );
 
@@ -252,16 +255,21 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
             {details.attendance?.map(({ handle, status }) => <Text key={handle} style={styles.text}>
               @{handle} · {rideStatuses[status]}
             </Text>)}
-            <Action label={showMap ? 'Hide group map' : 'View group map'} onPress={() => setShowMap((current) => !current)} />
-            {showMap && <>
-              {rideTools.renderMap(details.meetup?.point ?? details.route.waypoints?.[0], viewerPins)}
-              {!viewerPins.length && <Text style={styles.delivery}>No riders sharing live location yet</Text>}
-            </>}
-            {details.my_status && <>
             <View style={styles.row}>
               <Text style={[styles.text, { flex: 1 }]}>Share my live location during this ride</Text>
               <Switch accessibilityLabel="Share my live location during this ride" value={share} onValueChange={setShare} />
             </View>
+            <Action label={showMap ? 'Hide group map' : 'View group map'} onPress={() => setShowMap((current) => !current)} />
+            {showMap && <>
+              {rideTools.renderMap(details.meetup?.point ?? details.route.waypoints?.[0], viewerPins, details.route)}
+              {viewerPins.length > 0 && <>
+                <Text style={styles.delivery}>Directions use the rider’s current pin as a fixed destination. Their live pin keeps updating.</Text>
+                {viewerPins.map((pin) => <Action key={pin.user_id} label={`Catch up to @${pin.handle}`} disabled={busy}
+                  onPress={() => rideTools.catchUp(roomId, details, share, pin)} />)}
+              </>}
+              {!viewerPins.length && <Text style={styles.delivery}>No riders sharing live location yet</Text>}
+            </>}
+            {details.my_status && <>
             <Action label="Directions to meetup" onPress={() => onStart(roomId, details, share, true)} />
             <Action label="View group route" onPress={() => onStart(roomId, details, share, false)} />
             </>}
