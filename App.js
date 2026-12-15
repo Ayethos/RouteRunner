@@ -999,6 +999,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [routePreview, setRoutePreview] = useState(null);
   const [routeToShare, setRouteToShare] = useState(null);
   const [routesTab, setRoutesTab] = useState('saved');
+  const [friendsInitialTab, setFriendsInitialTab] = useState('Friends');
   const [composeGroupRide, setComposeGroupRide] = useState(false);
   const [composeReturnView, setComposeReturnView] = useState(null);
   const plannerAfterLibrary = useRef(null);
@@ -2400,6 +2401,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     if (!pendingFriendNotice || riding || navigation) return;
     setPendingFriendNotice(false);
+    setFriendsInitialTab('Friends');
     setLibraryView('friends');
   }, [pendingFriendNotice, riding, navigation]);
 
@@ -3547,6 +3549,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                           openAccount();
                         }
                       } else {
+                        if (page === 'friends') setFriendsInitialTab('Friends');
                         setLibraryView(page);
                       }
                     }}>
@@ -3579,13 +3582,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
               initialPlanning={libraryView === 'shareRoute' && composeGroupRide}
               placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
-              onCreateGroup={() => setLibraryView('chooseGroupRoute')}
+              onCreateGroup={() => { setFriendsInitialTab('Groups'); setLibraryView('friends'); }}
               requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+            <FriendsPanel initialTab={friendsInitialTab} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
               onSupport={supportEmail ? openSupport : undefined}
               getRiderRank={(card) => {
                 if (Number.isInteger(card.xp) && card.xp >= 0) return rideRank(card.xp);
@@ -3652,7 +3655,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
                 <Text style={styles.rowDetail}>Joining a live group ride shares your current location with riders who have also joined, even with Ghost Mode on. Group members can see your username in their recap. Leaving or ending the session stops group sharing.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rides also store your meetup, departure time and RSVPs. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -5206,9 +5209,9 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
       <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.libraryList}>
         {route && !sent && <View accessibilityRole="tablist" style={styles.previewActionRow}>
           <PreviewToggle label="Send route" role="tab" active={!planning} disabled={busy} onPress={() => chooseMode(false)} />
-          <PreviewToggle label="Plan group ride" role="tab" active={planning} disabled={busy} onPress={() => chooseMode(true)} />
+          <PreviewToggle label="Plan group ride" role="tab" active={planning} disabled={busy} onPress={onCreateGroup} />
         </View>}
-        {!route && <Pill label="Plan a group ride" primary onPress={onCreateGroup} />}
+        {!route && <Pill label="Open riding groups" primary onPress={onCreateGroup} />}
         {createdRide && <Pill label="View group ride" primary
           onPress={() => { void onOpenGroup(createdRide).catch((err) => setMessage(err.message)); }} />}
         {route && <View style={styles.libraryRow}>
