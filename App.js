@@ -1,3 +1,4 @@
+import { useRoomRide } from './RidingGroups';
 import { useLiveGroup } from './LiveGroup';
 import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
@@ -998,8 +999,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [routePreview, setRoutePreview] = useState(null);
   const [routeToShare, setRouteToShare] = useState(null);
   const [routesTab, setRoutesTab] = useState('saved');
+  const [friendsInitialTab, setFriendsInitialTab] = useState('Friends');
   const [composeGroupRide, setComposeGroupRide] = useState(false);
   const [composeReturnView, setComposeReturnView] = useState(null);
+  const [roomRouteTarget, setRoomRouteTarget] = useState(null);
+  const [friendsInitialRoom, setFriendsInitialRoom] = useState(null);
+  const roomAfterPlanner = useRef(null);
   const plannerAfterLibrary = useRef(null);
   const [groupRide, setGroupRide] = useState(null);
   const [directionsMode, setDirectionsMode] = useState('direct');
@@ -1026,9 +1031,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const joinedGroups = useRef(new Set());
   const joiningGroup = useRef(false);
   const liveGroup = useLiveGroup(requestSocial, navigationFix, () => setRecordingNotice('Group ride ended · recording solo'));
+  const [roomRide, setRoomRide] = useState(null);
+  const roomRideActive = riding && navigating;
+  const roomPins = useRoomRide(requestSocial, roomRide, roomRideActive, navigationFix);
+  useEffect(() => {
+    if (!roomRideActive) setRoomRide(null);
+  }, [roomRideActive]);
+  const groupPins = [...liveGroup.pins, ...roomPins];
   const groupLocations = {
     type: 'FeatureCollection',
-    features: liveGroup.pins.map(({ user_id, handle, lon, lat, stale }) => ({
+    features: groupPins.map(({ user_id, handle, lon, lat, stale }) => ({
       type: 'Feature', id: user_id, properties: { name: stale ? `@${handle} · last seen` : `@${handle}`, stale },
       geometry: { type: 'Point', coordinates: [lon, lat] },
     })),
@@ -1247,7 +1259,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const friendLocations = {
     type: 'FeatureCollection',
-    features: friends.pins.filter((pin) => !liveGroup.pins.some((member) => member.user_id === pin.user_id))
+    features: friends.pins.filter((pin) => !groupPins.some((member) => member.user_id === pin.user_id))
       .map(({ user_id, handle, lon, lat }) => ({
       type: 'Feature', id: user_id, properties: { name: `@${handle}`, userId: user_id },
       geometry: { type: 'Point', coordinates: [lon, lat] },
@@ -2346,6 +2358,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     showOnMap(route.lines);
   };
 
+  const openRoomRide = (id, details, share, toMeetup) => {
+    const route = sharedRoutePayload(details.route);
+    if (!route) {
+      Alert.alert('Route unavailable', 'Choose a valid saved route for this group.');
+      return;
+    }
+    const activeRoom = { id, revision: details.revision, share };
+    if (toMeetup) {
+      void navigateToMeetup({ route, meetup_index: 0 }, activeRoom);
+    } else {
+      openSharedRoute({ ...route, activeRoom, keepMapStart: true });
+    }
+  };
+
   const openRouteNotice = async (id) => {
     if (navigation || ridingRef.current) {
       Alert.alert('Finish your ride first', 'Open the shared route once your current ride has ended.');
@@ -2378,6 +2404,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     if (!pendingFriendNotice || riding || navigation) return;
     setPendingFriendNotice(false);
+    setFriendsInitialTab('Friends');
     setLibraryView('friends');
   }, [pendingFriendNotice, riding, navigation]);
 
@@ -2435,7 +2462,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     ]);
   };
 
-  const navigateToMeetup = async (plan) => {
+  const navigateToMeetup = async (plan, activeRoom) => {
     if (navigation || ridingRef.current || savingRouteRef.current) {
       Alert.alert('Finish your ride first', 'Open meetup directions when your current ride has ended.');
       return;
@@ -2466,6 +2493,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setNavigation(directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
+      if (activeRoom && ridingRef.current) setRoomRide(activeRoom);
     } catch {
       Alert.alert('Could not get meetup directions', 'Check your connection and try again.');
     } finally {
@@ -2555,6 +2583,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setNavigation(directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
+      if (route.activeRoom && ridingRef.current) setRoomRide(route.activeRoom);
     } catch {
       Alert.alert('Could not start directions', 'Check your connection and try again.');
     } finally {
@@ -2742,6 +2771,57 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (Platform.OS === 'ios') plannerAfterLibrary.current = { group };
     else openPlanner(true, group);
     setLibraryView(null);
+  };
+
+  const planRoomRoute = (room) => {
+    if (ridingRef.current || navigation || savingRouteRef.current) {
+      Alert.alert('Finish your ride first', 'You can plan a group route after your current ride.');
+      return;
+    }
+    setRoomRouteTarget(room);
+    setRoutePreview(null);
+    setOrigin(null);
+    setOriginNeedsSelection(false);
+    setDestination(null);
+    setDraft([]);
+    if (Platform.OS === 'ios') plannerAfterLibrary.current = { group: false, searchFirst: false };
+    else void openPlanner(false);
+    setLibraryView(null);
+  };
+
+  const returnToRouteRoom = (room) => {
+    setRoomRouteTarget(null);
+    setFriendsInitialRoom(room);
+    setFriendsInitialTab('Groups');
+    setLibraryView('friends');
+  };
+
+  const closeAddressPlanner = () => {
+    setAddressPlanner(false);
+    if (!roomRouteTarget) return;
+    if (Platform.OS === 'ios') roomAfterPlanner.current = roomRouteTarget;
+    else returnToRouteRoom(roomRouteTarget);
+  };
+
+  const postRoomRoute = async () => {
+    if (!roomRouteTarget || !routePreview || savingRouteRef.current) return;
+    const route = sharedRoutePayload({ ...routePreview, mode: directionsMode, avoidTolls: avoidDirectionTolls });
+    if (!route) {
+      Alert.alert('Route unavailable', 'Choose a shorter route or adjust your waypoints.');
+      return;
+    }
+    savingRouteRef.current = true;
+    setSavingRoute(true);
+    try {
+      await requestSocial('room:route', { room: roomRouteTarget.id, route });
+      setRoutePreview(null);
+      returnToRouteRoom(roomRouteTarget);
+    } catch (error) {
+      Alert.alert('Could not post route', error.message || 'Try again while your preview is open.');
+    } finally {
+      savingRouteRef.current = false;
+      setSavingRoute(false);
+    }
   };
 
   const composeRoute = (source, planning = false, returnView = null) => {
@@ -2988,7 +3068,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }} />
           </MapLibreGL.ShapeSource>
         )}
-        {liveGroup.pins.length > 0 && (
+        {roomRide && roomRideActive && roomRide.share && !libraryView && (
+          <View style={styles.groupMapControl}>
+            <RoundBtn label="Stop group sharing" onPress={() => setRoomRide((current) => ({ ...current, share: false }))} />
+          </View>
+        )}
+        {groupPins.length > 0 && (
           <MapLibreGL.ShapeSource id="live-group-locations" shape={groupLocations}>
             <MapLibreGL.CircleLayer id="live-group-pin" style={{ circleRadius: 8,
               circleColor: ['case', ['boolean', ['get', 'stale'], false], '#8e879b', '#67dcff'],
@@ -3018,7 +3103,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {(riding || navigating) && friendEdges.map((edge) => {
           const pin = friends.pins.find(({ user_id }) => user_id === edge.id);
-          if (!pin || pin.expires <= Date.now() || liveGroup.pins.some((member) => member.user_id === pin.user_id)) return null;
+          if (!pin || pin.expires <= Date.now() || groupPins.some((member) => member.user_id === pin.user_id)) return null;
           return (
             <View key={edge.edge} accessible accessibilityLabel={`@${pin.handle}, ${edge.distance} straight-line distance, off-screen`}
               style={[styles.friendEdge, { left: edge.x - 50, top: edge.y - 22 }]}>
@@ -3165,13 +3250,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
             <View style={styles.previewCloseRow}>
               {accountId && riding && <GhostButton friends={friends} />}
-              {!continuingGroupRoute && <Pill label="Invite" style={styles.previewUtilityButton} disabled={savingRoute}
+              {!roomRouteTarget && !continuingGroupRoute && <Pill label="Invite" style={styles.previewUtilityButton} disabled={savingRoute}
                 onPress={() => accountId ? inviteFromPreview(false) : openSocialAccount()} />}
               {routePreview.id && <Pill destructive label="Delete route" style={styles.previewUtilityButton} disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
               <Pressable accessibilityRole="button" accessibilityLabel="Close route preview" disabled={savingRoute}
                 style={styles.previewClose} onPress={() => {
                   setRoutePreview(null);
-                  if (routePreview.loop && exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
+                  if (roomRouteTarget) returnToRouteRoom(roomRouteTarget);
+                  else if (routePreview.loop && exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
                 }}>
                 <FrostedBackdrop tintStyle={styles.searchGlassTint} />
                 <Text style={styles.previewCloseText}>×</Text>
@@ -3189,7 +3275,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 }} />
             </View>
             <View style={styles.previewActionRow}>
-              {continuingGroupRoute ? (
+              {roomRouteTarget ? (
+                <Pill style={styles.previewStartButton} label={savingRoute ? 'Posting…' : 'Post route to group'} primary
+                  disabled={savingRoute} onPress={postRoomRoute} />
+              ) : continuingGroupRoute ? (
                 <Pill style={styles.previewStartButton} label="Continue to invite friends" primary disabled={savingRoute}
                   onPress={() => inviteFromPreview(true)} />
               ) : <Pill style={styles.previewStartButton} label={savingRoute ? 'Loading…' : !routePreview.loop && currentPoint.current &&
@@ -3313,7 +3402,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </View>
           ) : drawing ? (
             <>
-              <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); }} />
+              <Pill label="Cancel" disabled={savingRoute} onPress={() => { setDrawing(false); setDraft([]); if (roomRouteTarget) returnToRouteRoom(roomRouteTarget); }} />
               <Pill label="Undo" disabled={savingRoute || !draft.length} onPress={() => setDraft((d) => d.slice(0, -1))} />
               <Pill label={savingRoute ? 'Finding route…' : 'Show route'} primary
                 disabled={savingRoute || draft.length < 2} onPress={previewMapRoute} />
@@ -3370,9 +3459,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         </KeyboardAvoidingView>
       </Modal>
       <Modal visible={addressPlanner} transparent animationType="slide"
+        onDismiss={() => {
+          const room = roomAfterPlanner.current;
+          roomAfterPlanner.current = null;
+          if (room) returnToRouteRoom(room);
+        }}
         onShow={() => { if (quickDestinationSearch) destinationSearchInput.current?.focus(); }}
         onRequestClose={() => {
-        if (!savingRoute && !savingShortcut) { setEditingShortcut(null); setAddressPlanner(false); }
+        if (!savingRoute && !savingShortcut) { setEditingShortcut(null); closeAddressPlanner(); }
       }}>
         <KeyboardAvoidingView style={styles.plannerOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View pointerEvents="none" style={styles.plannerScrim} />
@@ -3383,7 +3477,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text accessibilityRole="header" style={styles.plannerTitle}>{editingShortcut ? `Set ${editingShortcut}` : quickDestinationSearch ? 'Where to?' : 'Plan a route'}</Text>
                 <Pill label={editingShortcut ? "Back" : "Close"} disabled={savingRoute || savingShortcut} onPress={() => {
                   if (editingShortcut) setEditingShortcut(null);
-                  else setAddressPlanner(false);
+                  else closeAddressPlanner();
                 }} />
               </View>
               <ScrollView style={styles.plannerScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
@@ -3477,7 +3571,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           const planner = plannerAfterLibrary.current;
           if (!planner) return;
           plannerAfterLibrary.current = null;
-          openPlanner(true, planner.group);
+          openPlanner(planner.searchFirst ?? true, planner.group);
         }}>
         {libraryView === 'menu' ? (
           <View style={styles.drawerBackdrop}>
@@ -3518,6 +3612,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                           openAccount();
                         }
                       } else {
+                        if (page === 'friends') { setFriendsInitialTab('Friends'); setFriendsInitialRoom(null); }
                         setLibraryView(page);
                       }
                     }}>
@@ -3550,13 +3645,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
               initialPlanning={libraryView === 'shareRoute' && composeGroupRide}
               placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
-              onCreateGroup={() => setLibraryView('chooseGroupRoute')}
+              onCreateGroup={() => { setFriendsInitialTab('Groups'); setFriendsInitialRoom(null); setLibraryView('friends'); }}
               requestSocial={requestSocial} onOpen={openRouteNotice} onOpenGroup={openHostedRide} onRefreshNotices={refreshRouteNotices} />
           ) : shareRide ? (
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+            <FriendsPanel initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
               onSupport={supportEmail ? openSupport : undefined}
               getRiderRank={(card) => {
                 if (Number.isInteger(card.xp) && card.xp >= 0) return rideRank(card.xp);
@@ -3623,7 +3718,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
                 <Text style={styles.rowDetail}>Joining a live group ride shares your current location with riders who have also joined, even with Ghost Mode on. Group members can see your username in their recap. Leaving or ending the session stops group sharing.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rides also store your meetup, departure time and RSVPs. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
+                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -5177,9 +5272,9 @@ function SharedRoutesPanel({ route, initialPlanning, onCreateGroup, requestSocia
       <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.libraryList}>
         {route && !sent && <View accessibilityRole="tablist" style={styles.previewActionRow}>
           <PreviewToggle label="Send route" role="tab" active={!planning} disabled={busy} onPress={() => chooseMode(false)} />
-          <PreviewToggle label="Plan group ride" role="tab" active={planning} disabled={busy} onPress={() => chooseMode(true)} />
+          <PreviewToggle label="Plan group ride" role="tab" active={planning} disabled={busy} onPress={onCreateGroup} />
         </View>}
-        {!route && <Pill label="Plan a group ride" primary onPress={onCreateGroup} />}
+        {!route && <Pill label="Open riding groups" primary onPress={onCreateGroup} />}
         {createdRide && <Pill label="View group ride" primary
           onPress={() => { void onOpenGroup(createdRide).catch((err) => setMessage(err.message)); }} />}
         {route && <View style={styles.libraryRow}>

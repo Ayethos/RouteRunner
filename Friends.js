@@ -1,3 +1,4 @@
+import { RidingGroups } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -253,9 +254,10 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
-  const [tab, setTab] = useState('Friends');
+  const [openingRoom, setOpeningRoom] = useState(initialRoom);
+  const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
   const [menu, setMenu] = useState(null);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
@@ -296,8 +298,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
       onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
       if (action === 'request') {
         setHandle('');
-        setPage(null);
-        setTab('Requests');
+        setPage('Friend requests');
         setMessage('Friend request sent.');
       }
     } catch (error) {
@@ -321,7 +322,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
   const sendRequest = () => { if (canSend) void change('request', { handle: clean }); };
 
   const incoming = rows.filter(({ status }) => status === 'incoming').length;
-  const visibleRows = rows.filter(({ status }) => (status === 'friend') === (tab === 'Friends'));
+  const visibleRows = rows.filter(({ status }) => (status === 'friend') !== (page === 'Friend requests'));
   const returnToList = () => {
     setPage(null);
     setMessage('');
@@ -345,7 +346,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
             setMessage('');
             setPage('Add friend');
           }}>
-            <Text style={blue.addText}>Add friend</Text>
+            <Text style={blue.addText}>{incoming ? `Add friend (${incoming})` : 'Add friend'}</Text>
           </Pressable>
         )}
       </View>
@@ -366,6 +367,8 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
               disabled={!canSend} onPress={sendRequest} style={[blue.add, !canSend && styles.disabled]}>
               <Text style={blue.addText}>Send request</Text>
             </Pressable>
+            <FriendAction label={incoming ? `Friend requests (${incoming})` : 'Friend requests'}
+              onPress={() => setPage('Friend requests')} />
             <Text style={blue.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
           </View>
         ) : page === 'Blocked riders' ? (
@@ -380,19 +383,21 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           </>
         ) : (
           <>
-            <View style={blue.tabs}>
-              {['Friends', 'Requests'].map((label) => (
+            {!page && <View style={blue.tabs}>
+              {['Friends', 'Groups'].map((label) => (
                 <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
-                  onPress={() => { setTab(label); setMenu(null); setReporting(null); }}
+                  onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
                   style={[blue.tab, tab === label && blue.selectedTab]}>
                   <Text style={tab === label ? blue.addText : blue.tabText}>
-                    {label === 'Requests' && incoming > 0 ? `Requests (${incoming})` : label}
+                    {label}
                   </Text>
                 </Pressable>
               ))}
-            </View>
+            </View>}
+            {!page && tab === 'Groups' ? <RidingGroups request={requestSocial}
+              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} initialRoom={openingRoom} onStart={onRoomStart} onPlan={onRoomPlan} /> : <>
             {!busy && !visibleRows.length && <Text style={blue.detail}>
-              {tab === 'Friends' ? 'No friends yet.' : 'No friend requests.'}
+              {page ? 'No friend requests.' : 'No friends yet.'}
             </Text>}
             {visibleRows.map((row) => {
               const accepted = row.status === 'friend';
@@ -468,12 +473,13 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
                   </View>
                 );
               })}
-            <View style={blue.links}>
+            {!page && <View style={blue.links}>
               <FriendsLink icon="blocked" label="Blocked riders" onPress={() => { setMessage(''); setPage('Blocked riders'); }} />
               {onSupport && <FriendsLink icon="support" label="Contact support" onPress={onSupport} />}
               {canReviewPhotos && <FriendsLink icon="support" label="Report inbox" onPress={() => setShowReportInbox(true)} />}
               {canReviewPhotos && <FriendsLink icon="support" label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
-            </View>
+            </View>}
+            </>}
           </>
         )}
       </ScrollView>}

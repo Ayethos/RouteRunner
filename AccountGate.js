@@ -195,6 +195,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('room:')) {
+      const result = await accountData('rpc/rider_rooms', 'POST', { action: action.slice(5), args });
+      if (!result.ok) throw new Error(result.data?.message || 'Group request failed.');
+      return result.data;
+    }
     if (action.startsWith('liveGroup:')) {
       const type = action.slice('liveGroup:'.length);
       const result = await accountData('rpc/rider_live_group', 'POST', { action: type, args }, type !== 'sync');
