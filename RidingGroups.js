@@ -47,9 +47,9 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return activeRide && riding ? pins : [];
 }
 
-export function RidingGroups({ request, friends, routes, onStart }) {
+export function RidingGroups({ request, friends, routes, initialRoom, onStart, onPlan }) {
   const [groups, setGroups] = useState([]);
-  const [room, setRoom] = useState(null);
+  const [room, setRoom] = useState(initialRoom ?? null);
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
@@ -126,13 +126,16 @@ export function RidingGroups({ request, friends, routes, onStart }) {
       {details && <>
         <View style={styles.card}>
           <Text style={styles.title}>Group ride</Text>
-          <Text style={styles.text}>{details.route?.name || 'Choose a saved route to plan a ride.'}</Text>
+          <Text style={styles.text}>{details.route?.name || 'Choose a saved route or create one for the group.'}</Text>
           <Action label={details.route ? 'Change route' : 'Set route'} disabled={busy}
             onPress={() => setPicker(picker === 'route' ? null : 'route')} />
-          {picker === 'route' && (routes.length ? routes.map((route, index) =>
-            <Action key={index} label={route.name} disabled={busy} onPress={() =>
-              act('route', { room: roomId, route }, () => setPicker(null))} />)
-            : <Text style={styles.text}>Save a route from the map first.</Text>)}
+          {picker === 'route' && <>
+            <Action label="Create new route" disabled={busy} onPress={() => onPlan(room)} />
+            {routes.map((route, index) => (
+              <Action key={index} label={route.name} disabled={busy}
+                onPress={() => act('route', { room: roomId, route }, () => setPicker(null))} />
+            ))}
+          </>}
           {details.route && <>
             <View style={styles.row}>
               <Text style={[styles.text, { flex: 1 }]}>Share my live location during this ride</Text>
