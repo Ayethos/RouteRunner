@@ -470,13 +470,13 @@ export default function AccountGate({ children, backupActions }) {
               <Action primary label="Back up unlocked roads" disabled={busy} onPress={() => syncRoads('backup')} />
               <Action label="Restore unlocked roads" disabled={busy} onPress={() => syncRoads('restore')} />
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
-              <Text style={styles.detail}>Friends, messaging and shared routes are planned.</Text>
+              <Text style={styles.detail}>Use Friends and Routes to connect with riders and share plans.</Text>
               <Action label={busy ? 'Signing out…' : 'Sign out'} disabled={busy} onPress={signOut} />
               <Action destructive label="Delete account" disabled={busy} onPress={confirmDelete} />
             </>
           ) : (
             <>
-              <Text style={styles.detail}>Create a free account to back up your unlocked roads and get ready for future social features, including friends, messaging and shared routes with other riders.</Text>
+              <Text style={styles.detail}>Ride, navigate and unlock roads straight away. Sign in to add friends, share routes and back up unlocked roads.</Text>
               {!configured && <Text style={styles.detail}>Accounts are unavailable in this build. You can still explore as a guest.</Text>}
               {mode === 'forgot' || mode === 'reset' ? (
                 <>
@@ -515,15 +515,13 @@ export default function AccountGate({ children, backupActions }) {
                 </>
               ) : (
                 <>
-                  <Action primary disabled={!configured} label="Create free account" onPress={() => selectMode('create')} />
+                  {!accountOpen && <Action primary disabled={busy} label="Try JOYRYDE" onPress={enterAsGuest} />}
                   <Action disabled={!configured} label="Sign in" onPress={() => selectMode('signIn')} />
+                  <Action disabled={!configured} label="Create free account" onPress={() => selectMode('create')} />
                 </>
               )}
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
-              <View style={styles.guest}>
-                <Text style={styles.detail}>Guests can navigate, explore and record rides. Social features will require an account when they launch. Your discovered roads stay on this phone and can be lost if you lose it or delete the app’s data. Sign in to back up your unlocked roads.</Text>
-                <Action disabled={busy} label="Continue as guest" onPress={enterAsGuest} />
-              </View>
+              {!accountOpen && mode && <Action disabled={busy} label="Try JOYRYDE as a guest" onPress={enterAsGuest} />}
             </>
           )}
           {accountOpen && <Action disabled={busy} label="Back to map" onPress={() => { setPassword(''); setAccountOpen(false); }} />}
@@ -742,7 +740,6 @@ const styles = StyleSheet.create({
   destructive: { color: '#ff7b85' },
   actionText: { color: '#fff', fontWeight: '800', fontSize: 16, textAlign: 'center' },
   primaryText: { color: '#111114' },
-  guest: { gap: 12, borderTopWidth: 1, borderColor: '#44444c', paddingTop: 16, marginTop: 4 },
   message: { color: '#ff9bc8', fontSize: 15, lineHeight: 21 },
   input: { minHeight: 50, borderRadius: 12, borderWidth: 1, borderColor: '#4d4d57', padding: 12, color: '#fff', fontSize: 16 },
 });

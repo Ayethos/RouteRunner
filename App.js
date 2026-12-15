@@ -764,7 +764,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const startupCameraPending = useRef(true);
   const [startupLocation, setStartupLocation] = useState(null);
   const [hasLiveLocation, setHasLiveLocation] = useState(false);
-  const [locatingStartup, setLocatingStartup] = useState(true);
+  const [locatingStartup, setLocatingStartup] = useState(false);
   const knownRoads = useRef(new Set());
   const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
   const [junctionCount, setJunctionCount] = useState(0);
@@ -842,7 +842,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const pendingSamples = useRef([]);
   const discoveryRevision = useRef(0);
   const discoveryAllowed = useRef(false);
-  const discoveryPrompted = useRef(false);
   const [discoveryChoice, setDiscoveryChoice] = useState(undefined);
   const matchQueue = discoveryWrites;
   const offlineBatches = useRef([]);
@@ -911,7 +910,24 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const lastRecordedTime = useRef(0);
   const readLocationBatches = useRef(new Set());
   const [pendingRideSave, setPendingRideSave] = useState(null);
-  const [screenLockRecording, setScreenLockRecording] = useState(false);
+  const [recordingNotice, setRecordingNotice] = useState(null);
+  const [firstRideHint, setFirstRideHint] = useState(false);
+  const hideFirstRideHint = () => {
+    setFirstRideHint(false);
+    void AsyncStorage.setItem('joyryde:first-ride-hint:v1', 'seen').catch(() => {});
+  };
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem('joyryde:first-ride-hint:v1').then((value) => {
+      if (active && !value) setFirstRideHint(true);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!recordingNotice) return;
+    const timer = setTimeout(() => setRecordingNotice(null), 6500);
+    return () => clearTimeout(timer);
+  }, [recordingNotice]);
   const [stats, setStats] = useState({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const statsRef = useRef({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const rideLineRef = useRef([]);
@@ -1010,13 +1026,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (riding && friends.sharing && encountersChoice === true) encounterRide.current = rideStartedAt.current;
   }, [riding, friends.sharing, encountersChoice]);
   useEffect(() => {
-    if (!accountId || !riding || encountersChoice !== null || encountersPrompted.current) return;
+    if (!accountId || !riding || !friends.sharing || friends.paused || encountersChoice !== null || encountersPrompted.current) return;
     encountersPrompted.current = true;
     Alert.alert('Show riders you cross paths with?', 'When you turn Ghost Mode off during a ride, JOYRYDE can use recent GPS fixes to match you with nearby riders who also allow encounters. They may see your username in their recap. You can change this in Settings.', [
       { text: 'Don’t allow', style: 'cancel', onPress: () => { void saveEncounterPreference(false); } },
       { text: 'Allow', onPress: () => { void saveEncounterPreference(true); } },
     ]);
-  }, [accountId, riding, encountersChoice]);
+  }, [accountId, riding, friends.sharing, friends.paused, encountersChoice]);
   const [friendEdges, setFriendEdges] = useState([]);
   useEffect(() => {
     if ((!riding && !navigating) || !mapViewport || !friends.pins.length) {
@@ -1447,21 +1463,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { active = false; };
   }, []);
 
-  const askDiscoveryPermission = useCallback(() => {
-    Alert.alert('Turn on road discovery?',
-      'JOYRYDE sends GPS points to Geoapify to identify the roads you travel and unlock them on your map. This can happen while the map is open, even before you start a ride.',
-      [
-        { text: 'Not now', style: 'cancel', onPress: () => { void saveDiscoveryChoice(false); } },
-        { text: 'Allow road discovery', onPress: () => { void saveDiscoveryChoice(true); } },
-      ],
-      { cancelable: false });
-  }, [saveDiscoveryChoice]);
-
-  useEffect(() => {
-    if (!GEOAPIFY_TEST_KEY || permission !== 'granted' || discoveryChoice !== null || discoveryPrompted.current) return;
-    discoveryPrompted.current = true;
-    askDiscoveryPermission();
-  }, [askDiscoveryPermission, discoveryChoice, permission]);
+  const askDiscoveryPermission = useCallback(() => new Promise((resolve) => {
+    const choose = (allow) => { void saveDiscoveryChoice(allow).finally(resolve); };
+    Alert.alert('Unlock roads as you ride?', 'JOYRYDE sends GPS points to Geoapify to match roads and colour them in on your map. Road matching can also run while the map is open.', [
+      { text: 'Not now', style: 'cancel', onPress: () => choose(false) },
+      { text: 'Allow road discovery', onPress: () => choose(true) },
+    ], { cancelable: false });
+  }), [saveDiscoveryChoice]);
 
   const processMatches = useCallback(async () => {
     if (!discoveryAllowed.current || !GEOAPIFY_TEST_KEY || matchingActive.current || Date.now() < retryMatchingAt.current) return;
@@ -1625,25 +1633,46 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     [flushSamples]
   );
 
+  const locationPermissionRequest = useRef(null);
+  const ensureForegroundLocation = () => {
+    if (locationPermissionRequest.current) return locationPermissionRequest.current;
+    const pending = (async () => {
+      try {
+        let access = await Location.getForegroundPermissionsAsync();
+        if (!access.granted && access.canAskAgain) access = await Location.requestForegroundPermissionsAsync();
+        setPermission(access.status);
+        return access.granted;
+      } catch {
+        return false;
+      }
+    })();
+    locationPermissionRequest.current = pending;
+    void pending.finally(() => { locationPermissionRequest.current = null; });
+    return pending;
+  };
+
   useEffect(() => {
-    const timeout = setTimeout(() => setLocatingStartup(false), 5000);
-    return () => clearTimeout(timeout);
+    let active = true;
+    const read = () => {
+      void Location.getForegroundPermissionsAsync().then(({ status }) => {
+        if (active) setPermission(status);
+      }).catch(() => {});
+    };
+    read();
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') read(); });
+    return () => { active = false; subscription.remove(); };
   }, []);
 
   // location watcher
   useEffect(() => {
-    if (!trailLoaded) return;
+    if (!trailLoaded || permission !== 'granted') return;
     let sub;
     let active = true;
+    setLocationFailed(false);
+    if (startupCameraPending.current) setLocatingStartup(true);
+    const timeout = setTimeout(() => setLocatingStartup(false), 5000);
     (async () => {
       try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (!active) return;
-        setPermission(status);
-        if (status !== 'granted') {
-          setLocatingStartup(false);
-          return;
-        }
         Location.getLastKnownPositionAsync({ maxAge: 86_400_000, requiredAccuracy: 1000 })
           .then((cached) => {
             if (!active || !cached || !startupCameraPending.current) return;
@@ -1705,9 +1734,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     })();
     return () => {
       active = false;
+      clearTimeout(timeout);
       sub?.remove();
     };
-  }, [onLocation, trailLoaded]);
+  }, [onLocation, trailLoaded, permission]);
 
   const drainBackground = useCallback(async () => {
     const startedAt = rideStartedAt.current;
@@ -1745,7 +1775,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       rideStartedAt.current = startedAt;
       backgroundRideRef.current = active;
       ridingRef.current = true;
-      setScreenLockRecording(active);
       setRiding(true);
       await drainBackground();
     })().catch(() => {});
@@ -1789,11 +1818,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('GPS unavailable', 'Check that Location Services are enabled, then reopen JOYRYDE.');
       return;
     }
-    if (permission !== 'granted') {
-      Alert.alert('Location needed', 'Allow location access to start recording a ride.');
+    finishingRideRef.current = true;
+    if (permission !== 'granted' && !(await ensureForegroundLocation())) {
+      finishingRideRef.current = false;
+      Alert.alert('Location needed', 'Allow location access to start recording a ride.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Open Settings', onPress: () => { void Linking.openSettings().catch(() => {}); } },
+      ]);
       return;
     }
-    finishingRideRef.current = true;
+    if (GEOAPIFY_TEST_KEY && discoveryChoice === null) await askDiscoveryPermission();
     let backgroundEnabled = false;
     let startedAt = Date.now();
     if (Platform.OS === 'ios') {
@@ -1824,7 +1858,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     flushSamples();
     backgroundRideRef.current = backgroundEnabled;
-    setScreenLockRecording(backgroundEnabled);
+    hideFirstRideHint();
+    setRecordingNotice(backgroundEnabled ? 'Recording · screen can lock' : 'Recording · keep JOYRYDE open');
     setSelectedRide(null);
     lastRecordedTime.current = 0;
     readLocationBatches.current = new Set();
@@ -1907,7 +1942,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     backgroundRideRef.current = false;
-    setScreenLockRecording(false);
+    setRecordingNotice(null);
     ridingRef.current = false;
     friends.stop();
     setRiding(false);
@@ -2183,6 +2218,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const toggleExplore = () => {
+    if (!explore && permission !== 'granted') void ensureForegroundLocation();
     setLibraryView(null);
     setExploration(null);
     if (explore && routePreview?.loop) setRoutePreview(null);
@@ -2193,7 +2229,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   };
 
-  const openPlanner = (searchFirst = false, group = false) => {
+  const openPlanner = async (searchFirst = false, group = false) => {
+    if (searchFirst && permission !== 'granted') await ensureForegroundLocation();
     setPlanningGroupRoute(group);
     setQuickDestinationSearch(searchFirst);
     setExploration(null);
@@ -2640,6 +2677,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setLibraryView('shareRoute');
   };
 
+  const openSocialAccount = () => {
+    if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
+      Alert.alert('Finish your ride first', 'Save your ride before signing in.');
+      return;
+    }
+    setLibraryView(null);
+    openAccount();
+  };
+
   const inviteFromPreview = (planning) => composeRoute({
     ...routePreview,
     mode: directionsMode,
@@ -2752,7 +2798,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           followZoomLevel={15}
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
-        <MapLibreGL.UserLocation visible renderMode="native" showsUserHeadingIndicator androidRenderMode="compass" />
+        {permission === 'granted' && <MapLibreGL.UserLocation visible renderMode="native" showsUserHeadingIndicator androidRenderMode="compass" />}
 
         {/* Unlocked roads use a contrasting trail color for each map theme. */}
         <MapLibreGL.ShapeSource id="explore-shade" shape={exploreShade}>
@@ -2902,7 +2948,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               <Text style={styles.menuIcon}>☰</Text>
             </Pressable>
             <View style={{ flex: 1 }} />
-            <RoundBtn label="Locate" active={follow} onPress={() => setFollow(true)} />
+            <RoundBtn label="Locate" active={follow} onPress={async () => {
+              if (permission === 'granted' || await ensureForegroundLocation()) setFollow(true);
+              else Alert.alert('Location is off', 'Allow location access in Settings to show your position.');
+            }} />
           </View>
         )}
 
@@ -2989,9 +3038,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
-        {riding && !navigation && !screenLockRecording && (
-          <View style={styles.banner}>
-            <Text style={styles.bannerText}>Keep JOYRYDE open to record this ride.</Text>
+        {riding && recordingNotice && (
+          <View pointerEvents="none" style={styles.banner}>
+            <Text accessibilityLiveRegion="polite" style={styles.bannerText}>{recordingNotice}</Text>
           </View>
         )}
         {riding && !navigation && (
@@ -3016,8 +3065,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             {routePreview.loop && <Text style={styles.loopEstimate}>{routePreview.name} · ~{Math.round(routePreview.seconds / 60)} min · {formatDistance(routePreview.meters)}</Text>}
             <View style={styles.previewCloseRow}>
               {accountId && riding && <GhostButton friends={friends} />}
-              {accountId && !continuingGroupRoute && <Pill label="Invite" style={styles.previewUtilityButton} disabled={savingRoute}
-                onPress={() => inviteFromPreview(false)} />}
+              {!continuingGroupRoute && <Pill label="Invite" style={styles.previewUtilityButton} disabled={savingRoute}
+                onPress={() => accountId ? inviteFromPreview(false) : openSocialAccount()} />}
               {routePreview.id && <Pill destructive label="Delete route" style={styles.previewUtilityButton} disabled={savingRoute} onPress={() => deleteRoute(routePreview)} />}
               <Pressable accessibilityRole="button" accessibilityLabel="Close route preview" disabled={savingRoute}
                 style={styles.previewClose} onPress={() => {
@@ -3103,6 +3152,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   disabled={findingLoops} onPress={() => generateLoops(exploreLoops.length > 0)} />
               </View>
             </View>
+          </View>
+        )}
+        {!riding && !rides.length && firstRideHint && !explore && !exploration && !drawing && !routePreview &&
+          !navigation && !pendingRideSave && (
+          <View style={styles.firstRideHint}>
+            <Text style={styles.firstRideHintText}>Start a ride to unlock roads on your map.</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss first ride tip" hitSlop={10} onPress={hideFirstRideHint}>
+              <Text style={styles.rowTitle}>×</Text>
+            </Pressable>
           </View>
         )}
         {!explore && !exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
@@ -3342,7 +3400,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <Text style={styles.rankLink}>View all ranks ›</Text>
                 </Pressable>
                 )}
-                {[['explore', 'Explore'], ['routes', routeNotices.length ? `Routes · ${routeNotices.length}` : 'Routes'], ['rides', 'History'], ...(accountId ? [['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends']] : []),
+                {[['explore', 'Explore'], ['routes', routeNotices.length ? `Routes · ${routeNotices.length}` : 'Routes'], ['rides', 'History'], ['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends'],
                   ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
                   <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
                     onPress={() => {
@@ -3350,6 +3408,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                         toggleExplore();
                       } else if (page === 'routes') {
                         openRoutes(routeNotices.length ? 'group' : 'saved');
+                      } else if (page === 'friends' && !accountId) {
+                        openSocialAccount();
                       } else if (page === 'account') {
                         setLibraryView(null);
                         if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
@@ -5273,6 +5333,9 @@ const styles = StyleSheet.create({
   plannerScroll: { flexGrow: 0, flexShrink: 1 },
   plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
   plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
+  firstRideHint: { marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 9,
+    borderRadius: 14, backgroundColor: PANEL, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  firstRideHintText: { color: '#fff', fontSize: 14, flex: 1 },
   mapSearch: { marginHorizontal: 16, marginBottom: 10, borderRadius: 20,
     overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)',
     flexDirection: 'row', alignItems: 'center' },
