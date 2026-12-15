@@ -254,9 +254,9 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, initialTab }) {
   const [handle, setHandle] = useState('');
-  const [tab, setTab] = useState('Friends');
+  const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
   const [menu, setMenu] = useState(null);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
