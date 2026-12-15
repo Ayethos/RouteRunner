@@ -3,10 +3,13 @@ import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 export function useRoomRide(request, activeRide, riding, fixRef) {
+  // Serialize shutdown across foreground changes, rapid sharing toggles and handoffs.
+  const shutdown = useRef(Promise.resolve());
   const [snapshot, setSnapshot] = useState(null);
   useEffect(() => {
     if (!activeRide || !riding) { setSnapshot(null); return; }
     let alive = true, pending, lastFix, version = 0, expiry;
+    let checkedIn = false;
     const key = { room: activeRide.id, revision: activeRide.revision };
     const publish = (state, pins = [], visible = false) => {
       clearTimeout(expiry);
@@ -17,9 +20,17 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
       lastFix = null;
       clearTimeout(expiry);
       if (alive) publish('checking');
-      if (!activeRide.viewOnly) void Promise.resolve(pending).then(() => request('room:stop', key)).catch(() => {});
+      if (activeRide.checkIn && pending) {
+        shutdown.current = Promise.allSettled([shutdown.current, pending]);
+      } else if (!activeRide.viewOnly) {
+        shutdown.current = Promise.allSettled([shutdown.current, pending])
+          .then(() => request('room:stop', key)).catch(() => {});
+      }
     };
-    const sync = () => {
+    const sync = async () => {
+      const generation = version;
+      await shutdown.current;
+      if (!alive || generation !== version) return;
       if (pending || AppState.currentState !== 'active') return;
       const ticket = version;
       const sent = Date.now();
@@ -28,29 +39,41 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
       if (!activeRide.viewOnly) {
         payload.phase = activeRide.phase;
         payload.private = !activeRide.share;
-        if (activeRide.share && fix && fix.timestamp !== lastFix && sent - fix.timestamp < 5000) {
+        if (activeRide.share && fix && fix.timestamp !== lastFix && fix.timestamp <= sent && sent - fix.timestamp < 5000) {
           payload.lon = Number(fix.point[0].toFixed(4));
           payload.lat = Number(fix.point[1].toFixed(4));
           if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
         }
       }
-      pending = request('room:sync', payload).then((result) => {
+      // Check in after the last en-route write finishes, never during a catch-up.
+      pending = (async () => {
+        if (activeRide.checkIn && !checkedIn) {
+          try { await request('room:status', { ...key, status: 'arrived' }); }
+          catch (error) {
+            const status = await request('room:sync', key);
+            if (status.closed) return status;
+            throw error;
+          }
+          checkedIn = true;
+          if (!alive || ticket !== version) return;
+        }
+        return request('room:sync', payload);
+      })().then((result) => {
         if (!alive || ticket !== version || AppState.currentState !== 'active') return;
         if (result.closed) { publish('closed'); return; }
         if (payload.lon != null) lastFix = fix.timestamp;
-        const age = Date.now() - sent;
-        if (age >= 12000) { publish('offline'); return; }
-        const pins = result.pins.filter(pin => pin.ttl * 1000 > age);
-        const visible = result.visible && (!activeRide.share || Date.now() - lastFix < 12000);
-        publish('ready', pins, visible);
+        // Age pins using server lifetime minus network time, even when the next poll hangs.
         const expire = () => {
+          if (!alive || ticket !== version) return;
           const elapsed = Date.now() - sent;
           if (elapsed >= 12000) { publish('offline'); return; }
-          const current = pins.filter(pin => pin.ttl * 1000 > elapsed);
-          publish('ready', current, visible && (!activeRide.share || Date.now() - lastFix < 12000));
-          expiry = setTimeout(expire, Math.min(12000, ...current.map(pin => pin.ttl * 1000)) - elapsed + 1);
+          const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed);
+          const visible = Boolean(activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
+          publish('ready', pins, visible);
+          const deadline = Math.min(12000, visible ? result.own_ttl * 1000 : Infinity, ...pins.map(pin => pin.ttl * 1000));
+          expiry = setTimeout(expire, deadline - elapsed + 1);
         };
-        expiry = setTimeout(expire, Math.min(12000, ...pins.map(pin => pin.ttl * 1000)) - age + 1);
+        expire();
       }).catch(() => { if (alive && ticket === version) publish('offline'); }).finally(() => { pending = null; });
     };
     const listener = AppState.addEventListener('change', state => state === 'active' ? sync() : stop());
@@ -117,6 +140,11 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const viewerPins = live.pins;
   const [refreshId, setRefresh] = useState(0);
   const [fresh, setFresh] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [starting, setStarting] = useState(null);
+  const changeId = useRef(0);
+  const currentRoom = useRef(roomId);
+  currentRoom.current = roomId;
   const groupMembership = JSON.stringify((groups ?? []).filter((group) => group.accepted).map((group) => group.id).sort());
   useEffect(() => {
     if (roomId || groupMembership === '[]') return;
@@ -141,37 +169,48 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   useEffect(() => {
     let alive = true;
     let reading = false;
+    let cached;
     const refresh = async () => {
       if (reading || writing.current || AppState.currentState !== 'active') return;
       reading = true;
+      const before = changeId.current;
+      const sent = Date.now();
       try {
-        const value = await request(roomId ? 'room:read' : 'room:list', roomId ? { room: roomId } : {});
-        if (!alive || writing.current) return;
+        const value = await request(roomId ? 'room:dashboard' : 'room:list',
+          roomId ? { room: roomId, known_revision: cached?.revision } : {});
+        if (!alive || writing.current || before !== changeId.current || AppState.currentState !== 'active') return;
+        setError(old => old === 'Unable to refresh ride. Retrying…' ? '' : old);
         if (roomId) {
-          setDetails(value);
-          setError(old => old === 'Unable to refresh ride. Retrying…' ? '' : old);
+          if (value.unchanged && cached?.revision === value.revision) value.route = cached.route;
+          cached = value;
+          setDetails({ ...value, sent });
           onRoomChange((current) => current?.id === roomId && value?.name && current.name !== value.name
             ? { ...current, name: value.name } : current);
         } else setGroups(value);
       } catch (err) {
-        if (alive) { setFresh(false); setError(roomId ? 'Unable to refresh ride. Retrying…' : err.message); }
+        if (alive && before === changeId.current) { setFresh(false); setError(roomId ? 'Unable to refresh ride. Retrying…' : err.message); }
       } finally { reading = false; }
     };
     void refresh();
     const timer = setInterval(refresh, 3000);
-    return () => { alive = false; clearInterval(timer); };
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void refresh();
+      else setFresh(false);
+    });
+    return () => { alive = false; clearInterval(timer); listener.remove(); };
   }, [onRoomChange, request, roomId, refreshId]);
 
   const act = async (action, args, done) => {
     if (writing.current) return;
     writing.current = true;
+    changeId.current++;
     setBusy(true);
     setError('');
     try {
       const result = action ? await request(`room:${action}`, args) : null;
-      await done?.(result);
+      if (roomId === currentRoom.current) await done?.(result);
     }
-    catch (err) { setError(err.message); }
+    catch (err) { if (roomId === currentRoom.current) setError(err.message); }
     finally { writing.current = false; setBusy(false); }
   };
   useEffect(() => {
@@ -185,6 +224,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
     setPicker(null);
     setSection('Chat');
     setDraft(null);
+    setInviting(false);
     setMemberProfiles(null);
     setSelectedMember(null);
     setShowMap(false);
@@ -204,17 +244,22 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const scroll = useRef(null);
   useEffect(() => {
     if (!details) return;
-    setFresh(true);
-    const timer = setTimeout(() => setFresh(false), 9000);
-    return () => clearTimeout(timer);
-  }, [details]);
+    const sent = details.sent ?? Date.now();
+    setFresh(Date.now() - sent < 9000 && AppState.currentState === 'active');
+    const timer = setTimeout(() => setFresh(false), Math.max(0, sent + 9000 - Date.now()));
+    const expiries = (details.attendance ?? []).filter(row => row.active && row.ttl > 0)
+      .map(row => setTimeout(() => setDetails(old => old?.sent === sent ? {
+        ...old, attendance: old.attendance.map(item => item.handle === row.handle ? { ...item, active: false } : item),
+      } : old), Math.max(0, sent + row.ttl * 1000 - Date.now())));
+    return () => { clearTimeout(timer); expiries.forEach(clearTimeout); };
+  }, [details?.sent]);
   useEffect(() => {
     setShare(false);
     setShowMap(false);
   }, [roomId, revision]);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [section, picker]);
   const route = details?.route;
-  const attendance = (details?.attendance ?? []).map(row => ({ ...row, active: fresh && row.active }));
+  const attendance = (details?.attendance ?? []).map(row => ({ ...row, active: fresh && row.active && (row.ttl == null || Date.now() - details.sent < row.ttl * 1000) }));
   const active = attendance.filter(row => row.active && ['riding', 'en_route'].includes(row.status));
   const underway = active.some(row => row.status === 'riding');
   const headline = !fresh ? 'Checking ride status…' : underway ? 'Ride underway' : active.length ? 'Heading to meetup'
@@ -231,10 +276,18 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const cancelEdit = () => { setDraft(null); setPicker(null); };
   const updateRide = (action, args = {}) => act(action, { room: roomId, revision, ...args }, () => {
     cancelEdit();
-    setDetails(null);
+    if (action !== 'status' && action !== 'withdraw') setDetails(null);
     setRefresh(n => n + 1);
   });
   const save = () => {
+    if (departure.getTime() < Date.now() - 60000) {
+      Alert.alert('Choose a new departure', 'The selected time is in the past.');
+      return;
+    }
+    if (!draft && Date.parse(details.departure_at) === departure.getTime() && JSON.stringify(meetup) === JSON.stringify(details.meetup)) {
+      cancelEdit();
+      return;
+    }
     const post = () => updateRide(draft ? 'route' : 'plan', {
       ...(draft && { route: draft }), meetup, departure_at: departure.toISOString(),
     });
@@ -256,17 +309,24 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const liveLabel = live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
   const meetupFirst = details?.my_status !== 'arrived' && !underway;
+  const availableFriends = friends.filter(friend => !details?.members?.some(member => member.handle === friend.handle));
   const moving = viewerPins.filter(pin => pin.moving === true).length;
-  const start = (toMeetup) => act('read', { room: roomId }, async latest => {
-    if (latest.revision !== revision) {
-      setDetails(latest);
-      setError('The plan changed. Check the new details before starting.');
-      return;
-    }
-    await onStart(roomId, latest, share, toMeetup);
-  });
+  const start = async (toMeetup) => {
+    if (writing.current) return;
+    setStarting(toMeetup ? 'meetup' : 'route');
+    await act('dashboard', { room: roomId }, async latest => {
+      if (latest.revision !== revision) {
+        setDetails({ ...latest, sent: Date.now() });
+        setError('The plan changed. Check the new details before starting.');
+        return;
+      }
+      await onStart(roomId, latest, share, toMeetup);
+    });
+    setStarting(null);
+  };
   const chooseRoute = section === 'Ride' && (!route || picker === 'route') && <>
     <View style={styles.card}>
+      {details?.members?.length === 1 && <Action label="Invite friends to this group" onPress={() => { setInviting(true); chooseSection('Members'); }} />}
       <Text style={styles.eyebrow}>STEP 1 OF 2</Text>
       <Text style={styles.hero}>Choose your route</Text>
       <Text style={styles.note}>Next, set the meetup and departure before posting to chat.</Text>
@@ -295,6 +355,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
             style={({ pressed }) => [styles.groupTile, pressed && styles.groupTilePressed]}>
             <View style={[styles.fill, styles.groupIdentity]}>
               <Text style={styles.title}>{group.name}</Text>
+              {group.ride_name && <Text numberOfLines={2} style={styles.note}>{group.ride_name} · {when(group.departure_at)}</Text>}
               {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
             </View>
             {unread[group.id] > 0 && <View style={styles.unreadBadge}>
@@ -311,7 +372,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
                 else setError('This invitation is no longer available.');
               })} />
             <Action label="Decline invitation" disabled={busy}
-              onPress={() => act('leave', { room: group.id }, () => { setGroups((rows) => rows.filter(({ id }) => id !== group.id)); onRoomChange(null); })} />
+              onPress={() => act('leave', { room: group.id }, () => { setGroups((rows) => (rows ?? []).filter(({ id }) => id !== group.id)); onRoomChange(null); })} />
           </View>
         ))}
       </View>
@@ -379,9 +440,9 @@ export function RidingGroups({ request, friends, routes, room: selection, render
               <Switch accessibilityLabel="Share my live pin" value={share} disabled={busy} onValueChange={setShare} trackColor={{ true: '#087F96' }} />
             </View>
             <Text style={styles.note}>{share ? 'Group members can see your pin during navigation with the app open, even in Ghost Mode. Sharing stops when navigation ends.'
-              : 'Your pin stays hidden. The group can still see your ride status.'}</Text>
+              : 'Your group pin stays off. Riders see your status. Friend sharing is separate.'}</Text>
             {[meetupFirst, !meetupFirst].map((toMeet, index) => <Action key={String(toMeet)} primary={!index}
-              label={toMeet ? 'Navigate to meetup' : 'Start group route'} disabled={busy || live.state === 'closed'} onPress={() => start(toMeet)} />)}
+              label={starting === (toMeet ? 'meetup' : 'route') ? 'Getting directions…' : toMeet ? 'Navigate to meetup' : 'Start group route'} disabled={busy || live.state === 'closed'} onPress={() => start(toMeet)} />)}
           </View>}
           <View style={styles.card}>
             <View style={styles.row}>
@@ -423,7 +484,8 @@ export function RidingGroups({ request, friends, routes, room: selection, render
         </>
       ) : (
         <View style={styles.card}>
-          <Text style={styles.title}>Members</Text>
+          {selectedProfile ? <Action label="‹ All members" onPress={() => setSelectedMember(null)} />
+            : <Text style={styles.title}>Members</Text>}
           {memberError ? <Text style={styles.text}>{memberError}</Text> : null}
           {!memberProfiles && !memberError && <Text style={styles.text}>Loading members…</Text>}
           {selectedProfile ? <>
@@ -437,16 +499,17 @@ export function RidingGroups({ request, friends, routes, room: selection, render
               {renderMember(member, member.accepted ? () => setSelectedMember(member.handle) : null)}
             </View>
           ))}
-          {!selectedProfile && <Action label="Invite friends" onPress={() => setPicker(picker === 'friends' ? null : 'friends')} />}
-          {!selectedProfile && picker === 'friends' && friends.filter((friend) => !details.members.some((member) => member.handle === friend.handle))
+          {!selectedProfile && <Action label={inviting ? "Done" : "Invite friends"} onPress={() => setInviting(v => !v)} />}
+          {!selectedProfile && inviting && !availableFriends.length && <Text style={styles.note}>{friends.length ? 'All your friends are already members or invited.' : 'Add a friend first, then invite them here.'}</Text>}
+          {!selectedProfile && inviting && availableFriends
             .map((friend) => <Action key={friend.user_id} label={`Invite @${friend.handle}`} disabled={busy}
-              onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setPicker(null))} />)}
+              onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setInviting(false))} />)}
         </View>
       ))}
       {section === 'Members' && <Action label="Leave group" disabled={busy} onPress={() => Alert.alert('Leave this group?', 'The group stays open for its other members.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Leave', style: 'destructive', onPress: () => act('leave', { room: roomId }, () => {
-          setGroups((rows) => rows.filter(({ id }) => id !== roomId));
+          setGroups((rows) => (rows ?? []).filter(({ id }) => id !== roomId));
           onRoomChange(null);
         }) },
       ])} />}
