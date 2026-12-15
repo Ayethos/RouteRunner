@@ -1035,20 +1035,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [roomMeetup, setRoomMeetup] = useState(null);
   const [roomRide, setRoomRide] = useState(null);
   const roomRideActive = riding && navigating;
-  const roomSync = useRoomRide(requestSocial, roomRide, roomRideActive, navigationFix);
+  // At the meetup or a catch-up destination, keep viewing the group without publishing GPS.
+  const waitingRoom = useMemo(() => roomMeetup && (!navigation || navigation.arrived)
+    ? { id: roomMeetup.id, revision: roomMeetup.revision, viewOnly: true, checkIn: !roomMeetup.catchUp } : null,
+    [roomMeetup, Boolean(navigation), navigation?.arrived]);
+  const roomSync = useRoomRide(requestSocial, waitingRoom ?? roomRide, Boolean(waitingRoom || roomRideActive), navigationFix);
   useEffect(() => {
     if (!roomRideActive) setRoomRide(null);
   }, [roomRideActive]);
   useEffect(() => {
-    if (!roomMeetup || !navigation?.arrived) return;
-    void requestSocial('room:status', { room: roomMeetup.id, revision: roomMeetup.revision, status: 'arrived' }).catch(() => {});
-  }, [navigation?.arrived, requestSocial, roomMeetup]);
-  useEffect(() => {
     if (roomSync.state !== 'closed') return;
     setRoomRide(null);
     setRoomMeetup(null);
-    setRecordingNotice('Group plan changed · continuing solo');
-  }, [roomSync.state]);
+    setRecordingNotice(riding ? 'Group plan changed · continuing solo' : 'This group ride changed or ended');
+  }, [roomSync.state, riding]);
   const groupPins = [...liveGroup.pins, ...roomSync.pins];
   const groupLocations = {
     type: 'FeatureCollection',
@@ -2413,14 +2413,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!route) return;
     catchingUp.current = true;
     try {
+      const requested = Date.now();
       const pins = await requestSocial('room:pins', { room: id, revision: details.revision });
-      const current = pins.find((rider) => rider.user_id === pin.user_id);
+      const current = pins.find((rider) => rider.user_id === pin.user_id && rider.ttl * 1000 > Date.now() - requested);
       if (!current) {
         Alert.alert('Live location unavailable', 'Choose a rider whose live pin is available.');
         return;
       }
       await navigateToMeetup({ route, meetup: { point: [current.lon, current.lat] } },
-        { id, revision: details.revision, share, catchUp: true });
+        { id, revision: details.revision, share, catchUp: pin.user_id, route });
     } catch {
       Alert.alert('Could not refresh rider location', 'Check your connection and try again.');
     } finally {
@@ -2526,6 +2527,54 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     ]);
   };
 
+  const checkCurrentPlan = async (room) => {
+    const result = await requestSocial('room:sync', { room: room.id, revision: room.revision });
+    if (result.closed) {
+      setRoomMeetup(null);
+      Alert.alert('Ride changed', 'Open the group to see the latest plan.');
+      return false;
+    }
+    return true;
+  };
+
+  const refreshCatchUp = async () => {
+    if (!roomMeetup?.catchUp || !ridingRef.current || savingRouteRef.current) return;
+    const revision = navigationRevision.current;
+    savingRouteRef.current = true;
+    setSavingRoute(true);
+    try {
+      const requested = Date.now();
+      const rows = await requestSocial('room:pins', { room: roomMeetup.id, revision: roomMeetup.revision });
+      const target = rows.find(pin => pin.user_id === roomMeetup.catchUp && pin.ttl * 1000 > Date.now() - requested);
+      if (navigationRevision.current !== revision) return;
+      const here = currentPoint.current;
+      if (!target || !here) {
+        Alert.alert('Location unavailable', 'Check GPS and make sure the rider is still sharing.');
+        return;
+      }
+      const point = [target.lon, target.lat];
+      if (distM(here, point) < 35) {
+        setRecordingNotice('You’re near this rider · live pins remain on the map');
+        return;
+      }
+      const directions = await buildDirections(here, [point], undefined, false, {
+        mode: 'direct', avoidTolls: roomMeetup.route.avoidTolls, unlockedLines: trailRef.current,
+      });
+      if (navigationRevision.current !== revision || !await checkCurrentPlan(roomMeetup)) return;
+      if (!directions) throw new Error();
+      if (revision !== navigationRevision.current || !ridingRef.current || finishingRideRef.current) return;
+      setRerouteStatus(null);
+      setNavigation(directions);
+      setRoomRide({ ...roomMeetup, phase: 'riding' });
+      setFollow(true);
+    } catch {
+      if (revision === navigationRevision.current) Alert.alert('Could not update directions', 'Check your connection and try again.');
+    } finally {
+      savingRouteRef.current = false;
+      setSavingRoute(false);
+    }
+  };
+
   const navigateToMeetup = async (plan, activeRoom) => {
     if (navigation || ridingRef.current || savingRouteRef.current) {
       Alert.alert('Finish your ride first', 'Open meetup directions when your current ride has ended.');
@@ -2546,12 +2595,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (activeRoom) {
         setRoomMeetup(activeRoom);
         setLibraryView(null);
-        void requestSocial('room:status', { room: activeRoom.id, revision: activeRoom.revision, status: 'arrived' }).catch(() => {});
+        setRecordingNotice('At the meetup · start the route when ready');
         return;
       }
       Alert.alert('You’re at the meetup', 'Open the group route when you’re ready to leave.');
       return;
     }
+    const revision = navigationRevision.current;
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
@@ -2559,6 +2609,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         mode: 'direct', avoidTolls: route?.avoidTolls ?? false, unlockedLines: trailRef.current,
       });
       if (!directions) throw new Error('No directions returned');
+      if (activeRoom && !await checkCurrentPlan(activeRoom)) return;
+      if (revision !== navigationRevision.current || finishingRideRef.current) return;
       setSelectedRide(null);
       setExplore(false);
       setRoutePreview(null);
@@ -2567,13 +2619,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setNavigation(directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
+      if (revision !== navigationRevision.current) return;
       if (activeRoom) {
         if (!ridingRef.current) {
           stopDirections();
           Alert.alert('Group ride not started', 'Check recording and location access, then try again.');
           return;
         }
-        if (!activeRoom.catchUp) setRoomMeetup(activeRoom);
+        setRoomMeetup(activeRoom);
         if (ridingRef.current) {
           setRoomRide({ ...activeRoom, phase: activeRoom.catchUp ? 'riding' : 'en_route' });
         }
@@ -2665,6 +2718,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
       }
+      if (route.activeRoom && !await checkCurrentPlan(route.activeRoom)) return;
+      if (revision !== navigationRevision.current || finishingRideRef.current) return;
       setSelectedRide(null);
       setRoutePreview(null);
       setLibraryView(null);
@@ -2672,6 +2727,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setNavigation(directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
+      if (revision !== navigationRevision.current) return;
       setRoomMeetup(null);
       if (route.activeRoom && !ridingRef.current) {
         stopDirections();
@@ -3219,10 +3275,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
         {roomMeetup && (!navigation || navigation.arrived) && !libraryView && (
           <View style={styles.groupMapControl}>
-            <Pill label="Start group route" primary disabled={savingRoute} onPress={() => void startDirections({
-              ...roomMeetup.route, activeRoom: { ...roomMeetup, share: roomRide?.share ?? roomMeetup.share },
-            })} />
-            {!navigation && <Pill label="Dismiss" onPress={() => setRoomMeetup(null)} />}
+            {roomMeetup.catchUp ? <>
+              <Pill label={savingRoute ? 'Updating…' : 'Update catch-up directions'} primary disabled={savingRoute} onPress={refreshCatchUp} />
+              <Pill label="Continue solo" disabled={savingRoute} onPress={stopDirections} />
+            </> : <>
+              <Pill label={savingRoute ? 'Starting…' : 'Start group route'} primary disabled={savingRoute} onPress={() => void startDirections({
+                ...roomMeetup.route, activeRoom: roomMeetup,
+              })} />
+              <Pill label={navigation ? 'Continue solo' : 'Dismiss'} disabled={savingRoute} onPress={stopDirections} />
+            </>}
+            <Text style={styles.waitingNote}>{roomSync.state === 'offline' ? 'Group offline · retrying' :
+              roomSync.state === 'checking' ? 'Updating group…' :
+              'Pin off · ' + roomSync.pins.length + ' on map'}{roomMeetup.share ? ' · Shares when navigation starts' : ''}</Text>
           </View>
         )}
         {roomRide && roomRideActive && !libraryView && (
@@ -3839,7 +3903,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>Joining a live group ride shares your current location with riders who have also joined, even with Ghost Mode on. Group members can see your username in their recap. Leaving or ending the session stops group sharing.</Text>
+                <Text style={styles.rowDetail}>In Groups, members can see your ride status. Turn on Share my live pin to show your location and movement to group members during navigation, even in Ghost Mode. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
@@ -4466,8 +4530,11 @@ function RideLine({ paths, thumbnail = false, withPhoto = false, height = '66%' 
 function RoomViewingMap({ point, pins, route, mapStyle }) {
   const camera = useRef(null);
   const fitRiders = () => {
-    if (!point || !pins.length) return;
+    if (!point) return;
     const points = [point, ...pins.map(({ lon, lat }) => [lon, lat])];
+    if (!pins.length) for (const line of route?.lines ?? []) {
+      for (const coordinate of line) points.push(coordinate);
+    }
     const east = Math.max(...points.map(([lon]) => lon));
     const west = Math.min(...points.map(([lon]) => lon));
     const north = Math.max(...points.map(([, lat]) => lat));
@@ -4503,7 +4570,7 @@ function RoomViewingMap({ point, pins, route, mapStyle }) {
       </MapLibreGL.ShapeSource>
     </MapLibreGL.MapView>
     </View>
-    {pins.length > 0 && <Pill label="Show all riders" onPress={fitRiders} />}
+    <Pill label={pins.length ? 'Show all riders' : 'Fit route'} onPress={fitRiders} />
   </>;
 }
 
@@ -5651,7 +5718,8 @@ const styles = StyleSheet.create({
   ghostEnabled: { backgroundColor: '#172c3c', borderColor: '#69ccff' },
   ghostPaused: { borderColor: '#bdb1c0' },
   ghostPausedText: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
-  groupMapControl: { alignSelf: 'flex-end', marginRight: 16, marginTop: 8 },
+  waitingNote: { color: '#E1EFFB', backgroundColor: PANEL, padding: 8, maxWidth: 260, borderRadius: 12, fontSize: 13 },
+  groupMapControl: { gap: 5, alignSelf: 'flex-end', marginRight: 16, marginTop: 8 },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
