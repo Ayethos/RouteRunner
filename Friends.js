@@ -256,6 +256,28 @@ export function RideEncounters({ ride, requestSocial }) {
 
 export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
+  const [groupUnread, setGroupUnread] = useState({});
+  const unreadWrite = useRef(0);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      if (AppState.currentState !== 'active') return;
+      const version = unreadWrite.current;
+      try {
+        const counts = await requestSocial('room:unread');
+        if (active && version === unreadWrite.current) setGroupUnread(counts);
+      } catch {}
+    };
+    void refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [requestSocial]);
+  const markGroupRead = useCallback(async (room, message) => {
+    const version = ++unreadWrite.current;
+    const counts = await requestSocial('room:unread', { room_id: room, through_message: message });
+    if (version === unreadWrite.current) setGroupUnread(counts);
+  }, [requestSocial]);
+  const unreadGroups = Object.values(groupUnread).reduce((total, count) => total + count, 0);
   const [openingRoom, setOpeningRoom] = useState(initialRoom);
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
@@ -389,13 +411,13 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
                   onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
                   style={[blue.tab, tab === label && blue.selectedTab]}>
                   <Text style={tab === label ? blue.addText : blue.tabText}>
-                    {label}
+                    {label === 'Groups' && unreadGroups ? `Groups (${unreadGroups})` : label}
                   </Text>
                 </Pressable>
               ))}
             </View>}
             {!page && tab === 'Groups' ? <RidingGroups request={requestSocial}
-              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} initialRoom={openingRoom} onStart={onRoomStart} onPlan={onRoomPlan} /> : <>
+              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} initialRoom={openingRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} /> : <>
             {!busy && !visibleRows.length && <Text style={blue.detail}>
               {page ? 'No friend requests.' : 'No friends yet.'}
             </Text>}
