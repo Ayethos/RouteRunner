@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
@@ -15,7 +15,7 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
       revision += 1;
       lastFix = null;
       setPins([]);
-      void Promise.resolve(pending).then(() => request('room:stop', { room })).catch(() => {});
+      if (!activeRide.viewOnly) void Promise.resolve(pending).then(() => request('room:stop', { room })).catch(() => {});
     };
     const sync = () => {
       if (pending || AppState.currentState !== 'active') return;
@@ -48,8 +48,11 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return activeRide && riding ? pins : [];
 }
 
-export function RidingGroups({ request, friends, routes, room, onRoomChange, unread, onRead, onStart, onPlan }) {
-  const [groups, setGroups] = useState([]);
+const rideStatuses = { going: 'Going', en_route: 'On the way', arrived: 'Arrived', riding: 'Riding' };
+const emptyFix = { current: null };
+
+export function RidingGroups({ request, friends, routes, room: selection, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
+  const [groups, setGroups] = useState(null);
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
@@ -59,8 +62,19 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
   const [picker, setPicker] = useState(null);
   const [share, setShare] = useState(false);
   const writing = useRef(false);
+  const invitation = selection?.invited ? selection : null;
+  const room = invitation ? null : selection;
+  const [departure, setDeparture] = useState(null);
+  const [meetup, setMeetup] = useState(null);
+  const [showMap, setShowMap] = useState(false);
   const roomId = room?.id;
-  const groupMembership = JSON.stringify(groups.filter((group) => group.accepted).map((group) => group.id).sort());
+  const revision = details?.revision;
+  const canViewMap = Boolean(roomId && revision && details?.route && section === 'Ride' && showMap);
+  const watchedRide = useMemo(() => canViewMap
+    ? { id: roomId, revision, share: false, viewOnly: true } : null, [canViewMap, revision, roomId]);
+  const viewerPins = useRoomRide(request, watchedRide, canViewMap, emptyFix);
+
+  const groupMembership = JSON.stringify((groups ?? []).filter((group) => group.accepted).map((group) => group.id).sort());
   useEffect(() => {
     if (roomId || groupMembership === '[]') return;
     let active = true;
@@ -123,20 +137,51 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
     setDetails(null);
     setPicker(null);
     setSection('Chat');
+    setShowMap(false);
     setShare(false);
     setError('');
     Keyboard.dismiss();
     onRoomChange(group);
   };
 
+  const chooseSection = (item) => {
+    Keyboard.dismiss();
+    setSection(item);
+  };
+  const beginPlanEdit = () => {
+    const planned = details.departure_at ? new Date(details.departure_at) : null;
+    setDeparture(planned && planned > new Date() ? planned : rideTools.defaultDeparture());
+    setMeetup(details.meetup);
+    setPicker('plan');
+  };
+  const savePlan = () => act('plan', { room: roomId, revision, meetup, departure_at: departure.toISOString() },
+    () => setPicker(null));
+  const joinRide = () => act('status', { room: roomId, revision, status: 'going' },
+    () => setDetails((current) => current ? { ...current, my_status: 'going' } : current));
+  const visibleGroups = (groups ?? []).filter((group) => !invitation || group.id === invitation.id);
+  const rideSummary = details?.route && (
+    <View style={styles.pinnedRide}>
+      <Text style={styles.title}>{details.route.name}</Text>
+      <Text style={styles.text}>{details.meetup?.label || details.route.originLabel || 'Route start'}</Text>
+      <Text style={styles.delivery}>{details.departure_at
+        ? new Date(details.departure_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+        : 'Departure time to be set'}</Text>
+      {section === 'Chat' && <Action label="View ride" onPress={() => chooseSection('Ride')} />}
+    </View>
+  );
+
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
+      {invitation && <Action label="All groups" onPress={() => onRoomChange(null)} />}
+      {invitation && !visibleGroups.length && <Text style={styles.text}>{groups ? 'This invitation may have expired.' : 'Loading invitation…'}</Text>}
+      {!invitation && <>
       <TextInput accessibilityLabel="Group name" placeholder="Group name" placeholderTextColor="#aabacb"
         value={name} onChangeText={setName} maxLength={60} style={styles.input} />
       <Action label="Create group" disabled={busy || !name.trim()} onPress={() =>
         act('create', { name }, (id) => { open({ id, name }); setName(''); })} />
+      </>}
       <View style={styles.groupList}>
-        {groups.map((group) => group.accepted ? (
+        {visibleGroups.map((group) => group.accepted ? (
           <Pressable key={group.id} accessibilityRole="button"
             accessibilityLabel={unread[group.id] ? `${group.name}, ${unread[group.id]} unread` : group.name}
             disabled={busy} onPress={() => open(group)}
@@ -154,9 +199,12 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
           <View style={styles.card} key={group.id}>
             <Text style={styles.title}>{group.name}</Text>
             <Action label="Accept invitation" disabled={busy} onPress={() =>
-              act('accept', { room: group.id }, () => open(group))} />
+              act('accept', { room: group.id }, (accepted) => {
+                if (accepted) open(group);
+                else setError('This invitation is no longer available.');
+              })} />
             <Action label="Decline invitation" disabled={busy}
-              onPress={() => act('leave', { room: group.id }, () => setGroups((rows) => rows.filter(({ id }) => id !== group.id)))} />
+              onPress={() => act('leave', { room: group.id }, () => { setGroups((rows) => rows.filter(({ id }) => id !== group.id)); onRoomChange(null); })} />
           </View>
         ))}
       </View>
@@ -166,13 +214,14 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
     <View style={styles.sectionTabs}>
       {['Chat', 'Ride', 'Members'].map((item) => (
         <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }}
-          onPress={() => { Keyboard.dismiss(); setSection(item); }}
+          onPress={() => chooseSection(item)}
           style={[styles.sectionTab, section === item && styles.selectedTab]}>
           <Text style={section === item ? styles.selectedText : styles.author}>{item}</Text>
         </Pressable>
       ))}
     </View>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
+    {section === 'Chat' && rideSummary}
     <View style={section === 'Chat' ? styles.fill : styles.hidden}>
       <RoomChat key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
         unread={unread[roomId]} onRead={onRead} />
@@ -182,9 +231,15 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
       {details && (section === 'Ride' ? (
         <View style={styles.card}>
           <Text style={styles.title}>Group ride</Text>
-          <Text style={styles.text}>{details.route?.name || 'Choose a saved route or create one for the group.'}</Text>
-          <Action label={details.route ? 'Change route' : 'Set route'} disabled={busy}
-            onPress={() => setPicker(picker === 'route' ? null : 'route')} />
+          {rideSummary || <Text style={styles.text}>Choose a saved route or create one for the group.</Text>}
+          {details.can_edit && details.route && <Action label="Edit meetup and departure" disabled={busy} onPress={beginPlanEdit} />}
+          {picker === 'plan' && departure && <>
+            {rideTools.renderPlanFields({ departure, setDeparture, meetup, setMeetup, busy })}
+            <Action label="Save ride details" disabled={busy} onPress={savePlan} />
+            <Action label="Cancel" disabled={busy} onPress={() => setPicker(null)} />
+          </>}
+          {details.can_edit !== false && <Action label={details.route ? 'Change route' : 'Set route'} disabled={busy}
+            onPress={() => setPicker(picker === 'route' ? null : 'route')} />}
           {picker === 'route' && <>
             <Action label="Create new route" disabled={busy} onPress={() => onPlan(room)} />
             {routes.map((route, index) => (
@@ -193,12 +248,23 @@ export function RidingGroups({ request, friends, routes, room, onRoomChange, unr
             ))}
           </>}
           {details.route && <>
+            {!details.my_status && <Action label="I’m in" disabled={busy} onPress={joinRide} />}
+            {details.attendance?.map(({ handle, status }) => <Text key={handle} style={styles.text}>
+              @{handle} · {rideStatuses[status]}
+            </Text>)}
+            <Action label={showMap ? 'Hide group map' : 'View group map'} onPress={() => setShowMap((current) => !current)} />
+            {showMap && <>
+              {rideTools.renderMap(details.meetup?.point ?? details.route.waypoints?.[0], viewerPins)}
+              {!viewerPins.length && <Text style={styles.delivery}>No riders sharing live location yet</Text>}
+            </>}
+            {details.my_status && <>
             <View style={styles.row}>
               <Text style={[styles.text, { flex: 1 }]}>Share my live location during this ride</Text>
               <Switch accessibilityLabel="Share my live location during this ride" value={share} onValueChange={setShare} />
             </View>
-            <Action label="Ride to route start" onPress={() => onStart(roomId, details, share, true)} />
-            <Action label="Open group route" onPress={() => onStart(roomId, details, share, false)} />
+            <Action label="Directions to meetup" onPress={() => onStart(roomId, details, share, true)} />
+            <Action label="View group route" onPress={() => onStart(roomId, details, share, false)} />
+            </>}
           </>}
         </View>
       ) : (
@@ -371,6 +437,7 @@ function Action({ label, disabled, onPress }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   hidden: { display: 'none' },
+  pinnedRide: { backgroundColor: '#182D3C', borderColor: '#365969', borderWidth: 1, borderRadius: 12, padding: 10, gap: 4 },
   groupList: { gap: 14, paddingTop: 8 },
   groupTile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, minHeight: 70,
     borderRadius: 16, borderWidth: 1, borderColor: '#364657', backgroundColor: '#172330' },
