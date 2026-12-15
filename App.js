@@ -1031,6 +1031,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const joinedGroups = useRef(new Set());
   const joiningGroup = useRef(false);
   const liveGroup = useLiveGroup(requestSocial, navigationFix, () => setRecordingNotice('Group ride ended · recording solo'));
+  const catchingUp = useRef(false);
   const [roomMeetup, setRoomMeetup] = useState(null);
   const [roomRide, setRoomRide] = useState(null);
   const roomRideActive = riding && navigating;
@@ -2399,6 +2400,27 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   };
 
+  const catchUpToRoomRider = async (id, details, share, pin) => {
+    if (savingRouteRef.current || catchingUp.current || navigation || ridingRef.current) return;
+    const route = sharedRoutePayload(details.route);
+    if (!route) return;
+    catchingUp.current = true;
+    try {
+      const pins = await requestSocial('room:pins', { room: id, revision: details.revision });
+      const current = pins.find((rider) => rider.user_id === pin.user_id);
+      if (!current) {
+        Alert.alert('Live location unavailable', 'Choose a rider whose live pin is available.');
+        return;
+      }
+      await navigateToMeetup({ route, meetup: { point: [current.lon, current.lat] } },
+        { id, revision: details.revision, share, catchUp: true });
+    } catch {
+      Alert.alert('Could not refresh rider location', 'Check your connection and try again.');
+    } finally {
+      catchingUp.current = false;
+    }
+  };
+
   const openRouteNotice = async (id) => {
     if (navigation || ridingRef.current) {
       Alert.alert('Finish your ride first', 'Open the shared route once your current ride has ended.');
@@ -2510,6 +2532,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     if (distM(here, meetup) < 35) {
+      if (activeRoom?.catchUp) {
+        Alert.alert('You’re near this rider', 'Keep the group map open to see where they go next.');
+        return;
+      }
       if (activeRoom) {
         setRoomMeetup(activeRoom);
         setLibraryView(null);
@@ -2535,14 +2561,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
       if (activeRoom) {
-        setRoomMeetup(activeRoom);
+        if (!activeRoom.catchUp) setRoomMeetup(activeRoom);
         if (ridingRef.current) {
           setRoomRide(activeRoom);
           void requestSocial('room:status', { room: activeRoom.id, revision: activeRoom.revision, status: 'en_route' }).catch(() => {});
         }
       }
     } catch {
-      Alert.alert('Could not get meetup directions', 'Check your connection and try again.');
+      Alert.alert(activeRoom?.catchUp ? 'Could not get catch-up directions' : 'Could not get meetup directions', 'Check your connection and try again.');
     } finally {
       savingRouteRef.current = false;
       setSavingRoute(false);
@@ -3727,7 +3753,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <MeetupPicker value={meetup} onChange={setMeetup} onCurrentMeetup={chooseCurrentMeetup}
                     near={searchNear} cache={placeSearchCache} busy={busy} />
                 </>,
-                renderMap: (point, pins) => <RoomViewingMap point={point} pins={pins} mapStyle={basemapStyle} />,
+                renderMap: (point, pins, route) => <RoomViewingMap point={point} pins={pins} route={route} mapStyle={basemapStyle} />,
+                catchUp: catchUpToRoomRider,
               }} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
               onSupport={supportEmail ? openSupport : undefined}
               getRiderRank={(card) => {
@@ -4418,7 +4445,7 @@ function RideLine({ paths, thumbnail = false, withPhoto = false, height = '66%' 
   );
 }
 
-function RoomViewingMap({ point, pins, mapStyle }) {
+function RoomViewingMap({ point, pins, route, mapStyle }) {
   const camera = useRef(null);
   const fitRiders = () => {
     if (!point || !pins.length) return;
@@ -4444,6 +4471,13 @@ function RoomViewingMap({ point, pins, mapStyle }) {
       <MapLibreGL.PointAnnotation id="group-meetup" coordinate={point}>
         <View style={{ height: 14, width: 14, borderRadius: 7, backgroundColor: '#ff87c1' }} />
       </MapLibreGL.PointAnnotation>
+      {route?.lines?.length > 0 && (
+        <MapLibreGL.ShapeSource id="viewing-room-route" shape={{
+          type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: route.lines },
+        }}>
+          <MapLibreGL.LineLayer id="viewing-room-route-line" style={{ lineColor: '#7BADCF', lineWidth: 4 }} />
+        </MapLibreGL.ShapeSource>
+      )}
       <MapLibreGL.ShapeSource id="viewing-room-pins" shape={shape}>
         <MapLibreGL.CircleLayer id="viewing-room-dots" style={{ circleRadius: 7, circleColor: '#27D4F2' }} />
         <MapLibreGL.SymbolLayer id="viewing-room-names" style={{ textField: ['get', 'label'], textAnchor: 'top',
