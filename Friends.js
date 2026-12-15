@@ -1,6 +1,6 @@
 import { RidingGroups } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 
 export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
@@ -279,6 +279,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
   }, [requestSocial]);
   const unreadGroups = Object.values(groupUnread).reduce((total, count) => total + count, 0);
   const [openingRoom, setOpeningRoom] = useState(initialRoom);
+  const [insideRoom, setInsideRoom] = useState(Boolean(initialRoom));
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -350,9 +351,23 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
     setMessage('');
   };
 
+  const tabs = !page && (
+    <View style={blue.tabs}>
+      {['Friends', 'Groups'].map((label) => (
+        <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
+          onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
+          style={[blue.tab, tab === label && blue.selectedTab]}>
+          <Text style={tab === label ? blue.addText : blue.tabText}>
+            {label === 'Groups' && unreadGroups ? `Groups (${unreadGroups})` : label}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+  const showGroups = !page && !showReportInbox && !showPhotoQueue && tab === 'Groups';
   return (
-    <>
-      <View style={blue.header}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {!(showGroups && insideRoom) && <View style={blue.header}>
         <Pressable accessibilityRole="button" accessibilityLabel={page || showReportInbox || showPhotoQueue ? 'Back to Friends' : 'Back'}
           onPress={() => {
             if (showReportInbox) setShowReportInbox(false);
@@ -371,11 +386,18 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
             <Text style={blue.addText}>{incoming ? `Add friend (${incoming})` : 'Add friend'}</Text>
           </Pressable>
         )}
-      </View>
+      </View>}
       {showReportInbox ? (
         <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />
       ) : showPhotoQueue ? (
         <PhotoModerationPanel requestSocial={requestSocial} onBack={() => { setShowPhotoQueue(false); void change(); }} />
+      ) : showGroups ? (
+        <View style={{ flex: 1, paddingHorizontal: 16 }}>
+          {!insideRoom && tabs}
+          <RidingGroups request={requestSocial}
+            friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
+            initialRoom={openingRoom} onRoomChange={setInsideRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
+        </View>
       ) : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={blue.content}
         refreshControl={!page ? <RefreshControl refreshing={busy} onRefresh={() => change()}
           tintColor={BLUE} colors={[BLUE]} /> : undefined}>
@@ -405,19 +427,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           </>
         ) : (
           <>
-            {!page && <View style={blue.tabs}>
-              {['Friends', 'Groups'].map((label) => (
-                <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
-                  onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
-                  style={[blue.tab, tab === label && blue.selectedTab]}>
-                  <Text style={tab === label ? blue.addText : blue.tabText}>
-                    {label === 'Groups' && unreadGroups ? `Groups (${unreadGroups})` : label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>}
-            {!page && tab === 'Groups' ? <RidingGroups request={requestSocial}
-              friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes} initialRoom={openingRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} /> : <>
+            {tabs}
             {!busy && !visibleRows.length && <Text style={blue.detail}>
               {page ? 'No friend requests.' : 'No friends yet.'}
             </Text>}
@@ -501,11 +511,10 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
               {canReviewPhotos && <FriendsLink icon="support" label="Report inbox" onPress={() => setShowReportInbox(true)} />}
               {canReviewPhotos && <FriendsLink icon="support" label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
             </View>}
-            </>}
           </>
         )}
       </ScrollView>}
-    </>
+    </KeyboardAvoidingView>
   );
 }
 
