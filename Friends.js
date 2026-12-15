@@ -350,6 +350,22 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
     setMessage('');
   };
 
+  const renderGroupMember = (member, onPress, expanded = false) => {
+    const friend = rows.find((row) => row.status === 'friend' && row.handle === member.handle);
+    const friendCard = friend && cards.get(friend.user_id);
+    const card = { ...friendCard, avatar_jpeg: member.avatar_jpeg };
+    const rank = friendCard && getRiderRank(friendCard);
+    const identity = <RiderIdentity handle={member.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}
+      status={!member.accepted ? 'Invited' : expanded && friend ? 'Friend' : null} />;
+    if (!onPress) return <View style={blue.rider}>{identity}</View>;
+    return <Pressable accessibilityRole="button" accessibilityLabel={`View @${member.handle}’s profile`}
+      onPress={onPress} style={({ pressed }) => [blue.rider, pressed && { opacity: 0.75 }]}>
+      {identity}
+      <View style={blue.iconButton} pointerEvents="none" accessible={false}>
+        <FriendsIcon name="next" color="#F5F8FC" />
+      </View>
+    </Pressable>;
+  };
   const tabs = !page && (
     <View style={blue.tabs}>
       {['Friends', 'Groups'].map((label) => (
@@ -397,7 +413,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           {!insideRoom && tabs}
           <RidingGroups request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
-            room={openingRoom} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
+            room={openingRoom} renderMember={renderGroupMember} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>
       ) : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={blue.content}
         refreshControl={!page ? <RefreshControl refreshing={busy} onRefresh={() => change()}
@@ -436,24 +452,12 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
               const accepted = row.status === 'friend';
               const card = accepted ? cards.get(row.user_id) : null;
               const rank = card && getRiderRank(card);
-              const handleLabel = `@${row.handle}`;
-              const name = card?.display_name || handleLabel;
+              const name = card?.display_name || `@${row.handle}`;
               return (
                 <View key={row.user_id} style={blue.riderGroup}>
                   <View style={blue.rider}>
-                    <View style={blue.avatar} accessible={false}>
-                      {card?.avatar_jpeg ? <Image source={{ uri: `data:image/jpeg;base64,${card.avatar_jpeg}` }}
-                        style={StyleSheet.absoluteFill} /> : <Text style={blue.name}>{Array.from(card?.display_name || row.handle)[0]?.toUpperCase()}</Text>}
-                    </View>
-                    <View style={blue.identity}>
-                      <Text style={blue.name} numberOfLines={2}>{name}</Text>
-                      {card?.display_name ? <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text> : null}
-                      {rank && <Text style={blue.detail}>
-                        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} sections` : ''}
-                      </Text>}
-                      {!accepted && <Text style={blue.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
-                    </View>
-                    {rank && renderRankBadge(rank)}
+                    <RiderIdentity handle={row.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}
+                      status={accepted ? null : row.status === 'incoming' ? 'Friend request' : 'Request sent'} />
                     <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${name}`}
                       accessibilityState={{ expanded: menu === row.user_id }} style={blue.iconButton}
                       onPress={() => setMenu(menu === row.user_id ? null : row.user_id)}>
@@ -517,6 +521,25 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
       </ScrollView>}
     </KeyboardAvoidingView>
   );
+}
+
+function RiderIdentity({ handle, card, rank, renderRankBadge, status }) {
+  const handleLabel = `@${handle}`;
+  return <>
+    <View style={blue.avatar} accessible={false}>
+      {card?.avatar_jpeg ? <Image source={{ uri: `data:image/jpeg;base64,${card.avatar_jpeg}` }}
+        style={StyleSheet.absoluteFill} /> : <Text style={blue.name}>{Array.from(card?.display_name || handle)[0]?.toUpperCase()}</Text>}
+    </View>
+    <View style={blue.identity}>
+      <Text style={blue.name} numberOfLines={2}>{card?.display_name || handleLabel}</Text>
+      {card?.display_name && <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text>}
+      {rank && <Text style={blue.detail}>
+        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} sections` : ''}
+      </Text>}
+      {status && <Text style={blue.detail}>{status}</Text>}
+    </View>
+    {rank && renderRankBadge(rank)}
+  </>;
 }
 
 const BLUE = '#27D4F2';

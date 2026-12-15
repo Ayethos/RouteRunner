@@ -51,7 +51,7 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
 const rideStatuses = { going: 'Going', en_route: 'On the way', arrived: 'Arrived', riding: 'Riding' };
 const emptyFix = { current: null };
 
-export function RidingGroups({ request, friends, routes, room: selection, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState(null);
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
@@ -68,6 +68,22 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
   const [meetup, setMeetup] = useState(null);
   const [showMap, setShowMap] = useState(false);
   const roomId = room?.id;
+  const [memberProfiles, setMemberProfiles] = useState(null);
+  const [memberError, setMemberError] = useState('');
+  const [selectedMember, setSelectedMember] = useState(null);
+  const membersVersion = JSON.stringify(details?.members ?? []);
+  useEffect(() => {
+    if (!roomId || section !== 'Members') return;
+    let active = true;
+    setMemberError('');
+    void request('room:memberProfiles', { room_id: roomId }).then((profiles) => {
+      if (active) setMemberProfiles(profiles);
+    }).catch((err) => {
+      if (active) setMemberError(err.message);
+    });
+    return () => { active = false; };
+  }, [roomId, section, membersVersion, request]);
+  const selectedProfile = memberProfiles?.find(({ handle }) => handle === selectedMember);
   const revision = details?.revision;
   const canViewMap = Boolean(roomId && revision && details?.route && section === 'Ride' && showMap);
   const watchedRide = useMemo(() => canViewMap
@@ -137,6 +153,8 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
     setDetails(null);
     setPicker(null);
     setSection('Chat');
+    setMemberProfiles(null);
+    setSelectedMember(null);
     setShowMap(false);
     setShare(false);
     setError('');
@@ -146,6 +164,7 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
 
   const chooseSection = (item) => {
     Keyboard.dismiss();
+    setSelectedMember(null);
     setSection(item);
   };
   const beginPlanEdit = () => {
@@ -278,10 +297,21 @@ export function RidingGroups({ request, friends, routes, room: selection, rideTo
       ) : (
         <View style={styles.card}>
           <Text style={styles.title}>Members</Text>
-          {details.members.map(({ handle, accepted }) =>
-            <Text key={handle} style={styles.text}>@{handle}{accepted ? '' : ' · Invited'}</Text>)}
-          <Action label="Invite friends" onPress={() => setPicker(picker === 'friends' ? null : 'friends')} />
-          {picker === 'friends' && friends.filter((friend) => !details.members.some((member) => member.handle === friend.handle))
+          {memberError ? <Text style={styles.text}>{memberError}</Text> : null}
+          {!memberProfiles && !memberError && <Text style={styles.text}>Loading members…</Text>}
+          {selectedProfile ? <>
+            <Action label="Back to members" onPress={() => setSelectedMember(null)} />
+            <Text style={styles.title}>Rider profile</Text>
+            {renderMember(selectedProfile, null, true)}
+            {details.attendance?.filter(({ handle }) => handle === selectedProfile.handle).map(({ handle, status }) =>
+              <Text key={handle} style={styles.text}>Ride status · {rideStatuses[status]}</Text>)}
+          </> : memberProfiles?.map((member) => (
+            <View key={member.handle}>
+              {renderMember(member, member.accepted ? () => setSelectedMember(member.handle) : null)}
+            </View>
+          ))}
+          {!selectedProfile && <Action label="Invite friends" onPress={() => setPicker(picker === 'friends' ? null : 'friends')} />}
+          {!selectedProfile && picker === 'friends' && friends.filter((friend) => !details.members.some((member) => member.handle === friend.handle))
             .map((friend) => <Action key={friend.user_id} label={`Invite @${friend.handle}`} disabled={busy}
               onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setPicker(null))} />)}
         </View>
