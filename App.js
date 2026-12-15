@@ -3081,11 +3081,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }} />
           </MapLibreGL.ShapeSource>
         )}
-        {roomRide && roomRideActive && roomRide.share && !libraryView && (
-          <View style={styles.groupMapControl}>
-            <RoundBtn label="Stop group sharing" onPress={() => setRoomRide((current) => ({ ...current, share: false }))} />
-          </View>
-        )}
         {groupPins.length > 0 && (
           <MapLibreGL.ShapeSource id="live-group-locations" shape={groupLocations}>
             <MapLibreGL.CircleLayer id="live-group-pin" style={{ circleRadius: 8,
@@ -3148,6 +3143,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
+        {roomRide && roomRideActive && roomRide.share && !libraryView && (
+          <View style={styles.groupMapControl}>
+            <RoundBtn label="Stop group sharing" onPress={() => setRoomRide((current) => ({ ...current, share: false }))} />
+          </View>
+        )}
         {liveGroup.group && riding && (
           <View style={styles.groupMapControl}>
             <RoundBtn label="Group ride" onPress={manageLiveGroup} />
