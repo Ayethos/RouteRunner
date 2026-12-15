@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { Alert, AppState, FlatList, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 export function useRoomRide(request, activeRide, riding, fixRef) {
   const [pins, setPins] = useState([]);
@@ -47,29 +48,19 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return activeRide && riding ? pins : [];
 }
 
-export function RidingGroups({ request, friends, routes, initialRoom, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ request, friends, routes, initialRoom, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState([]);
   const [room, setRoom] = useState(initialRoom ?? null);
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
-  const [message, setMessage] = useState('');
+  const [section, setSection] = useState('Chat');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState(null);
   const [share, setShare] = useState(false);
   const writing = useRef(false);
   const roomId = room?.id;
-  const readMarker = useRef(null);
-  const latestMessage = details?.messages.at(-1)?.id;
-  useEffect(() => {
-    if (!roomId || !latestMessage || AppState.currentState !== 'active' || !unread[roomId]) return;
-    const marker = `${roomId}:${latestMessage}`;
-    if (readMarker.current === marker) return;
-    readMarker.current = marker;
-    void onRead(roomId, latestMessage).catch(() => {
-      if (readMarker.current === marker) readMarker.current = null;
-    });
-  }, [roomId, latestMessage, unread, onRead]);
+  useEffect(() => { onRoomChange(Boolean(roomId)); }, [onRoomChange, roomId]);
   useEffect(() => {
     let alive = true;
     let reading = false;
@@ -100,26 +91,14 @@ export function RidingGroups({ request, friends, routes, initialRoom, unread, on
   const open = (group) => {
     setDetails(null);
     setPicker(null);
-    setMessage('');
+    setSection('Chat');
     setShare(false);
     setError('');
     setRoom(group);
   };
 
-  const moderate = (entry) => {
-    Alert.alert(`@${entry.handle}`, 'Manage this chat message.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Report', onPress: () => void request('room:report', { room: roomId, id: entry.id }).then(() => Alert.alert('Report sent')).catch((err) => setError(err.message)) },
-      { text: 'Block', style: 'destructive', onPress: () => void request('block', { user_id: entry.sender })
-        .then(() => setDetails((current) => current && ({ ...current,
-          messages: current.messages.filter(({ sender }) => sender !== entry.sender),
-        }))).catch((err) => setError(err.message)) },
-    ]);
-  };
-
-  return <View style={styles.stack}>
+  if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
-    {!room ? <>
       <TextInput accessibilityLabel="Group name" placeholder="Group name" placeholderTextColor="#aabacb"
         value={name} onChangeText={setName} maxLength={60} style={styles.input} />
       <Action label="Create group" disabled={busy || !name.trim()} onPress={() =>
@@ -131,10 +110,30 @@ export function RidingGroups({ request, friends, routes, initialRoom, unread, on
         {!group.accepted && <Action label="Decline invitation" disabled={busy}
           onPress={() => act('leave', { room: group.id }, () => setGroups((rows) => rows.filter(({ id }) => id !== group.id)))} />}
       </View>)}
-    </> : <>
-      <Action label="‹ All groups" onPress={() => { setRoom(null); setError(''); }} />
-      <Text accessibilityRole="header" style={styles.title}>{details?.name || room.name}</Text>
-      {details && <>
+  </ScrollView>;
+
+  return <View style={styles.fill}>
+    <View style={styles.row}>
+      <Action label="‹ Groups" onPress={() => { Keyboard.dismiss(); setRoom(null); setError(''); }} />
+      <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, styles.fill]}>{details?.name || room.name}</Text>
+    </View>
+    <View style={styles.sectionTabs}>
+      {['Chat', 'Ride', 'Members'].map((item) => (
+        <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }}
+          onPress={() => { Keyboard.dismiss(); setSection(item); }}
+          style={[styles.sectionTab, section === item && styles.selectedTab]}>
+          <Text style={section === item ? styles.selectedText : styles.author}>{item}</Text>
+        </Pressable>
+      ))}
+    </View>
+    {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
+    <View style={section === 'Chat' ? styles.fill : styles.hidden}>
+      <RoomChat key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
+        unread={unread[roomId]} onRead={onRead} />
+    </View>
+    {section !== 'Chat' && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+      {!details && !error && <Text style={styles.text}>Loading group…</Text>}
+      {details && (section === 'Ride' ? (
         <View style={styles.card}>
           <Text style={styles.title}>Group ride</Text>
           <Text style={styles.text}>{details.route?.name || 'Choose a saved route or create one for the group.'}</Text>
@@ -156,6 +155,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, unread, on
             <Action label="Open group route" onPress={() => onStart(roomId, details, share, false)} />
           </>}
         </View>
+      ) : (
         <View style={styles.card}>
           <Text style={styles.title}>Members</Text>
           {details.members.map(({ handle, accepted }) =>
@@ -165,27 +165,135 @@ export function RidingGroups({ request, friends, routes, initialRoom, unread, on
             .map((friend) => <Action key={friend.user_id} label={`Invite @${friend.handle}`} disabled={busy}
               onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setPicker(null))} />)}
         </View>
-        <View style={styles.card}>
-          <Text style={styles.title}>Chat</Text>
-          {details.messages.map((entry) => <View key={entry.id} style={styles.stack}>
-            <Text style={styles.author}>{entry.handle ? `@${entry.handle}` : 'Former rider'}</Text>
-            <Text style={styles.text}>{entry.body}</Text>
-            {!entry.own && entry.sender && entry.handle && <Action label="Message options" onPress={() => moderate(entry)} />}
-          </View>)}
-          <TextInput accessibilityLabel="Group message" placeholder="Message the group" placeholderTextColor="#aabacb"
-            value={message} onChangeText={setMessage} multiline maxLength={1000} style={styles.input} />
-          <Action label="Send message" disabled={busy || !message.trim()}
-            onPress={() => act('message', { room: roomId, body: message }, () => setMessage(''))} />
-        </View>
-      </>}
-      <Action label="Leave group" disabled={busy} onPress={() => Alert.alert('Leave this group?', 'The group stays open for its other members.', [
+      ))}
+      {section === 'Members' && <Action label="Leave group" disabled={busy} onPress={() => Alert.alert('Leave this group?', 'The group stays open for its other members.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Leave', style: 'destructive', onPress: () => act('leave', { room: roomId }, () => {
           setGroups((rows) => rows.filter(({ id }) => id !== roomId));
           setRoom(null);
         }) },
-      ])} />
-    </>}
+      ])} />}
+    </ScrollView>}
+  </View>;
+}
+
+function RoomChat({ roomId, request, active, unread, onRead }) {
+  const [messages, setMessages] = useState([]);
+  const [outbox, setOutbox] = useState([]);
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState('');
+  const list = useRef(null);
+  const version = useRef(0);
+  const sending = useRef(new Set());
+  const marker = useRef(null);
+
+  useEffect(() => {
+    if (!active) return;
+    let mounted = true;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || AppState.currentState !== 'active') return;
+      reading = true;
+      const snapshot = version.current;
+      try {
+        const rows = await request('room:chat', { room_id: roomId });
+        if (!mounted || snapshot !== version.current) return;
+        setMessages(rows);
+        const confirmed = new Set(rows.filter((row) => row.own).map((row) => row.client_id));
+        setOutbox((items) => items.filter((item) => !confirmed.has(item.client_id)));
+        setError('');
+      } catch (err) {
+        if (mounted) setError(err.message || 'Could not refresh chat.');
+      } finally { reading = false; }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 1000);
+    const appState = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
+    const notifications = Notifications.addNotificationReceivedListener(({ request: notice }) => {
+      if (notice.content.data?.roomId === roomId) void refresh();
+    });
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+      appState.remove();
+      notifications.remove();
+    };
+  }, [active, request, roomId]);
+
+  const latest = messages.at(-1)?.id;
+  useEffect(() => {
+    if (!active || !unread || !latest || AppState.currentState !== 'active' || marker.current === latest) return;
+    marker.current = latest;
+    void onRead(roomId, latest).catch(() => { if (marker.current === latest) marker.current = null; });
+  }, [active, latest, onRead, roomId, unread]);
+
+  const send = async (item) => {
+    if (sending.current.has(item.client_id)) return;
+    sending.current.add(item.client_id);
+    setOutbox((items) => [...items.filter((entry) => entry.client_id !== item.client_id), { ...item, failed: false }]);
+    try {
+      const confirmed = await request('room:chat', { room_id: roomId, body_text: item.body, message_key: item.client_id });
+      version.current += 1;
+      setMessages((rows) => [...rows.filter((row) => row.id !== confirmed.id), confirmed]
+        .sort((a, b) => a.id - b.id).slice(-50));
+      setOutbox((items) => items.filter((entry) => entry.client_id !== item.client_id));
+    } catch {
+      setOutbox((items) => items.map((entry) => entry.client_id === item.client_id ? { ...entry, failed: true } : entry));
+    } finally { sending.current.delete(item.client_id); }
+  };
+  const submit = () => {
+    const body = draft.trim();
+    if (!body) return;
+    setDraft('');
+    void send({ own: true, body, sent_at: new Date().toISOString(), client_id: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  };
+  const moderate = (entry) => {
+    Alert.alert(entry.handle ? `@${entry.handle}` : 'Message options', 'Manage this chat message.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Report', onPress: () => void request('room:report', { room: roomId, id: entry.id })
+        .then(() => Alert.alert('Report sent')).catch((err) => setError(err.message)) },
+      { text: 'Block', style: 'destructive', onPress: () => void request('block', { user_id: entry.sender })
+        .then(() => {
+          version.current += 1;
+          setMessages((rows) => rows.filter(({ sender }) => sender !== entry.sender));
+        }).catch((err) => setError(err.message)) },
+    ]);
+  };
+
+  const thread = [...messages, ...outbox].reverse();
+  return <View style={styles.fill}>
+    {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
+    <FlatList ref={list} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
+      data={thread}
+      maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 48 }}
+      keyExtractor={(item) => item.client_id ? `local-${item.client_id}` : `message-${item.id}`}
+      contentContainerStyle={styles.thread}
+      renderItem={({ item, index }) => {
+        const previous = thread[index + 1];
+        const grouped = previous && (item.own ? previous.own : item.sender && previous.sender === item.sender)
+          && Math.abs(Date.parse(item.sent_at) - Date.parse(previous.sent_at)) < 120000;
+        return (
+          <Pressable style={[styles.bubble, !grouped && styles.newBubbleGroup, item.own && styles.ownBubble]}
+            accessibilityHint={item.failed ? 'Tap to retry' : !item.own && item.sender ? 'Long press for message options' : undefined}
+            onPress={item.failed ? () => void send(item) : undefined}
+            onLongPress={!item.own && item.sender ? () => moderate(item) : undefined}
+            accessibilityActions={!item.own && item.sender ? [{ name: 'activate', label: 'Message options' }] : undefined}
+            onAccessibilityAction={!item.own && item.sender ? () => moderate(item) : undefined}>
+            {!item.own && !grouped && <Text style={styles.author}>{item.handle ? `@${item.handle}` : 'Former rider'}</Text>}
+            <Text style={styles.messageText}>{item.body}</Text>
+            {!item.id ? <Text style={styles.delivery}>{item.failed ? 'Couldn’t send · Tap to retry' : 'Sending…'}</Text>
+              : !grouped && <Text style={styles.delivery}>
+                {new Date(item.sent_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+              </Text>}
+          </Pressable>
+        );
+      }} />
+    <View style={styles.composer}>
+      <TextInput accessibilityLabel="Group message" placeholder="Message" placeholderTextColor="#aabacb"
+        value={draft} onChangeText={setDraft} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
+      <Action label="Send" disabled={!draft.trim()} onPress={submit} />
+    </View>
   </View>;
 }
 
@@ -195,7 +303,21 @@ function Action({ label, disabled, onPress }) {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: 8 },
+  fill: { flex: 1 },
+  hidden: { display: 'none' },
+  list: { gap: 10, paddingVertical: 12 },
+  sectionTabs: { flexDirection: 'row', gap: 6, marginVertical: 8 },
+  sectionTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10, backgroundColor: '#192937' },
+  selectedTab: { backgroundColor: '#27D4F2' },
+  selectedText: { color: '#0B1119', fontWeight: '800' },
+  thread: { paddingVertical: 12, gap: 4 },
+  bubble: { alignSelf: 'flex-start', maxWidth: '85%', borderRadius: 16, backgroundColor: '#25303F', paddingHorizontal: 13, paddingVertical: 9, gap: 4 },
+  newBubbleGroup: { marginBottom: 8 },
+  ownBubble: { alignSelf: 'flex-end', backgroundColor: '#07596E' },
+  messageText: { color: '#F5F8FC', fontSize: 16, lineHeight: 22 },
+  delivery: { color: '#bfd2e0', fontSize: 12 },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', paddingVertical: 8, gap: 8 },
+  composerInput: { flex: 1, maxHeight: 110, backgroundColor: '#151D28' },
   card: { backgroundColor: '#151D28', padding: 14, borderRadius: 16, gap: 10 },
   title: { color: '#fff', fontWeight: '800', fontSize: 18 },
   text: { color: '#e0eaf5', fontSize: 15 },
