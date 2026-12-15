@@ -485,7 +485,7 @@ async function planRoadRoute(points, includeSurfaces = false, throughStops = fal
     const response = await fetch(`https://api.geoapify.com/v1/routing?${query}`, {
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error('Route request failed');
+    if (!response.ok) throw Object.assign(new Error('Route request failed'), { status: response.status });
     const result = await response.json();
     const feature = result.features?.[0];
     const geometry = feature?.geometry;
@@ -666,12 +666,19 @@ function loopBacktracking({ lines, legs, steps }) {
   return { reverses, repeatRatio: distance ? repeated / distance : 1 };
 }
 
-async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoidTolls) {
+async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoidTolls, search) {
   const radius = minutes * 190;
   const evaluate = async (heading, scale, spread) => {
     const reach = radius * scale;
     const waypoints = [here, offsetPoint(here, heading, reach), offsetPoint(here, heading + spread, minutes === 30 && spread > 100 ? reach * 0.65 : reach), here];
-    const route = await planRoadRoute(waypoints, true, true, avoidTolls);
+    let route;
+    try {
+      route = await planRoadRoute(waypoints, true, true, avoidTolls);
+    } catch (error) {
+      search.failed = true;
+      if ([401, 403, 429].includes(error.status)) search.stopped = true;
+      return null;
+    }
     if (!route.lines.length || !route.steps.length || !(route.seconds > 0)) return null;
     const { reverses, repeatRatio } = loopBacktracking(route);
     if (reverses || repeatRatio > 0.35) return null;
@@ -684,8 +691,12 @@ async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoid
     return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio, scale };
   };
   const collect = async (headings, scales, spreads) => {
-    const attempts = await Promise.allSettled(headings.map((heading, index) => evaluate(heading + rotation, scales[index], spreads[index])));
-    return attempts.flatMap((attempt) => attempt.status === 'fulfilled' && attempt.value ? [attempt.value] : []);
+    if (search.stopped) return [];
+    const attempts = await Promise.all(headings.map((heading, index) =>
+      evaluate(heading + rotation, scales[index], spreads[index])));
+    const valid = attempts.filter(Boolean);
+    search.pool.push(...valid);
+    return valid;
   };
   const minMinutes = minutes === 90 ? 79 : minutes * 0.7;
   const maxMinutes = minutes * 1.3;
@@ -708,17 +719,14 @@ async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoid
     adjustedScales(first, [0.68, 0.95, 0.68, 0.95]), [80, 100, 80, 100]);
   const alternativesInRange = withinRange(alternatives).filter(accepts);
   if (alternativesInRange.length) return alternativesInRange;
+  // Narrow wedges keep both stops on the same side of a river or coastline.
   const nearby = await collect([20, 110, 200, 290],
-    minutes === 30 ? [0.28, 0.4, 0.55, 0.7]
-      : adjustedScales(alternatives.length ? alternatives : first, [0.48, 0.55, 0.48, 0.55]),
-    [125, 135, 125, 135]);
+    adjustedScales([...first, ...alternatives], [0.75, 0.75, 0.75, 0.75]),
+    [45, 45, 45, 45]);
   const nearbyInRange = withinRange(nearby).filter(accepts);
   if (nearbyInRange.length || minutes !== 30) return nearbyInRange;
-  const local = await collect([65, 155, 245, 335], [0.65, 0.95, 1.2, 1.5], [110, 145, 110, 145]);
-  const localInRange = withinRange(local).filter(accepts);
-  if (localInRange.length) return localInRange;
-  return [...first, ...alternatives, ...nearby, ...local].filter((candidate) =>
-    candidate.route.seconds >= 8 * 60 && candidate.route.seconds <= 45 * 60 && accepts(candidate));
+  const local = await collect([65, 155, 245, 335], [0.35, 0.5, 0.65, 0.8], [110, 145, 110, 145]);
+  return withinRange(local).filter(accepts);
 }
 
 function similarExploreLoops(a, b) {
@@ -729,16 +737,32 @@ function similarExploreLoops(a, b) {
 async function findExploreOverview(here, unlockedLines, previous, rotation, avoidTolls) {
   const unlocked = trailCells(unlockedLines);
   const options = [];
+  const search = { pool: [], failed: false, stopped: false };
+  const distinct = ({ cells }) =>
+    ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells));
+  const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
+    novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
   for (const mode of LOOP_MODES) {
-    const candidates = await findExploreLoop(here, mode.minutes, unlocked, rotation, ({ cells }) =>
-      ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells)), avoidTolls);
-    const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
-      novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
+    const candidates = await findExploreLoop(here, mode.minutes, unlocked, rotation, distinct, avoidTolls, search);
     const best = candidates.sort((a, b) => score(b) - score(a))[0];
-    const option = best ? { ...mode, ...best } : previous.find(({ minutes }) => minutes === mode.minutes);
+    if (best) options.push({ ...mode, ...best });
+  }
+
+  // A detour can turn a short search into a good medium ride (and vice versa).
+  for (const mode of LOOP_MODES) {
+    if (options.some((option) => option.minutes === mode.minutes)) continue;
+    const fallback = search.pool.filter(({ route }) => {
+      const duration = route.seconds / 60;
+      if (mode.minutes === 30) return duration >= 8 && duration <= 45;
+      if (mode.minutes === 60) return duration > 45 && duration < 75;
+      return duration >= 75 && duration <= 120;
+    }).filter(distinct).map((candidate) => ({
+      ...candidate, minutesOff: Math.abs(candidate.route.seconds / 60 - mode.minutes) / mode.minutes,
+    })).sort((a, b) => score(b) - score(a))[0];
+    const option = fallback ? { ...mode, ...fallback } : previous.find(({ minutes }) => minutes === mode.minutes);
     if (option) options.push(option);
   }
-  return options;
+  return { options: options.sort((a, b) => a.minutes - b.minutes), failed: search.failed };
 }
 
 const exploreShade = {
@@ -2274,13 +2298,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     try {
       const previous = tryDifferent ? exploreLoops : [];
       const rotation = (loopSearchCount.current++ * 37) % 360;
-      const options = await findExploreOverview(here, trailRef.current, previous, rotation, avoidTolls);
+      const { options, failed } = await findExploreOverview(here, trailRef.current, previous, rotation, avoidTolls);
       setExploreLoops(options);
-      if (previous.length && options.every((option) => previous.includes(option))) {
+      if (failed && options.every((option) => previous.includes(option))) {
+        setLoopMessage('Routing was interrupted. Try again in a moment.');
+      } else if (previous.length && options.every((option) => previous.includes(option))) {
         setLoopMessage('No different loops found nearby. Your current loops are still available.');
       } else if (options.length) {
         if (exploreOpen.current) showOnMap(options.flatMap(({ route }) => route.lines));
-      } else setLoopMessage(avoidTolls ? 'No loops found with toll roads avoided.' : 'No loops found from this starting location.');
+      } else setLoopMessage(avoidTolls ? 'No suitable toll-free loop found this time.' : 'No loops found from this starting location.');
     } catch {
       setLoopMessage('Could not plan loops. Check your connection and try again.');
     } finally {
@@ -3191,7 +3217,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <Pressable key={minutes} accessibilityRole="button"
                     accessibilityLabel={option && !findingLoops
                       ? `${label} loop, about ${Math.round(option.route.seconds / 60)} minutes, ${Math.round(option.novel * 100)} percent new roads estimated`
-                      : `${label} loop, ${findingLoops ? 'finding route' : 'none found nearby'}`}
+                      : `${label} loop, ${findingLoops ? 'finding route' : 'no match this time'}`}
                     disabled={!option || findingLoops} onPress={() => previewLoop(option)}
                     style={({ pressed }) => [styles.exploreCard, pressed && styles.exploreCardPressed]}>
                     <View style={styles.exploreCardLabel}>
@@ -3203,7 +3229,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                         <Text style={styles.exploreTime}>~{Math.round(option.route.seconds / 60)} min</Text>
                         <Text style={styles.exploreMetric}>{Math.round(option.novel * 100)}% new*</Text>
                       </>
-                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : 'No loop nearby'}</Text>}
+                    ) : <Text style={styles.exploreMetric}>{findingLoops ? 'Finding…' : 'No match'}</Text>}
                   </Pressable>
                 );
               })}
