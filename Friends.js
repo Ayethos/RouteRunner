@@ -254,7 +254,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, initialRoom, initialTab }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -364,7 +364,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
     </View>
   );
   const showGroups = !page && !showReportInbox && !showPhotoQueue && tab === 'Groups';
-  const insideRoom = showGroups && Boolean(openingRoom);
+  const insideRoom = showGroups && Boolean(openingRoom && !openingRoom.invited);
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={blue.header}>
@@ -397,7 +397,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           {!insideRoom && tabs}
           <RidingGroups request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
-            room={openingRoom} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
+            room={openingRoom} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>
       ) : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={blue.content}
         refreshControl={!page ? <RefreshControl refreshing={busy} onRefresh={() => change()}
