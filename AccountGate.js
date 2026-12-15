@@ -205,6 +205,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Could not load group member photos.');
       return result.data;
     }
+    if (action === 'room:memberProfiles') {
+      const result = await accountData('rpc/rider_room_member_profiles', 'POST', args);
+      if (!result.ok) throw new Error('Could not load group member profiles.');
+      return result.data;
+    }
     if (action.startsWith('room:')) {
       const result = await accountData('rpc/rider_rooms', 'POST', { action: action.slice(5), args });
       if (!result.ok) throw new Error(result.data?.message || 'Group request failed.');
