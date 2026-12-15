@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-export function useFriendSharing(enabled, riding, location, requestSocial) {
+export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
   const [sharing, setSharing] = useState(false);
   const [paused, setPaused] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -138,18 +138,118 @@ export function useFriendSharing(enabled, riding, location, requestSocial) {
     };
   }, [enabled, location, stop]);
 
+  useEffect(() => {
+    const ride = rideStartedAt.current;
+    if (!enabled || !riding || !sharing || !encountersEnabled || !ride) return;
+    let active = true;
+    let busy = false;
+    let activeShare;
+    let lastTimestamp;
+    const disable = (id) => request.current('encounter:disable', { ride, share_id: id }).catch(() => {});
+    const sample = async () => {
+      const id = share.current;
+      const fix = location.current;
+      if (!active || busy || !id || !fix || AppState.currentState !== 'active' ||
+        fix.timestamp <= lastTimestamp || Date.now() - fix.timestamp > 2500 || fix.accuracy > 20) return;
+      busy = true;
+      try {
+        if (activeShare !== id) {
+          const ok = await request.current('encounter:enable', { ride, share_id: id });
+          if (!active) { if (ok) await disable(id); return; }
+          if (!ok || share.current !== id) return;
+          activeShare = id;
+        }
+        if (AppState.currentState !== 'active' || share.current !== id) return;
+        const [lon, lat] = fix.point;
+        lastTimestamp = fix.timestamp;
+        await request.current('encounter:sample', {
+          ride, share_id: id, lon, lat, accuracy: fix.accuracy, timestamp: Math.round(fix.timestamp),
+        });
+      } catch {
+        // Drop stale samples. Matching resumes with fresh foreground fixes.
+      } finally {
+        busy = false;
+      }
+    };
+    void sample();
+    const timer = setInterval(sample, 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      if (activeShare) void disable(activeShare);
+    };
+  }, [enabled, riding, sharing, encountersEnabled, rideStartedAt, location]);
+
   const toggle = () => {
     if (sharing) {
       stop();
       return;
     }
-    Alert.alert('Share this ride with friends?', 'Accepted friends can see your current location on the map. Sharing pauses during brief system interruptions and stops when you turn on Ghost Mode, end the ride, switch apps, or lock your phone.', [
+    const encounterNote = encountersEnabled ? ' Nearby opted-in riders may see your username in their recap.' : '';
+    Alert.alert('Share this ride with friends?', 'Accepted friends can see your current location on the map. Sharing pauses during brief system interruptions and stops when you turn on Ghost Mode, end the ride, switch apps, or lock your phone.' + encounterNote, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Share this ride', onPress: () => start() },
     ]);
   };
 
   return { pins, sharing, paused, starting, toggle, stop };
+}
+
+export function RideEncounters({ ride, requestSocial }) {
+  const [people, setPeople] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const refresh = useCallback(async () => {
+    try {
+      setPeople(await requestSocial('encounter:list', { ride }));
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [ride, requestSocial]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const act = async (person, action) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await requestSocial(action, action === 'request' ? { handle: person.handle } : { user_id: person.user_id });
+      setPeople((rows) => action === 'block' ? rows.filter((row) => row.user_id !== person.user_id)
+        : rows.map((row) => row.user_id !== person.user_id ? row : {
+          ...row, status: action === 'request' ? 'outgoing' : 'friend',
+        }));
+      if (action !== 'block') void refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  if (!people.length && !error) return null;
+  return (
+    <>
+      <Text accessibilityRole="header" style={styles.profileName}>Riders you crossed paths with</Text>
+      {error && <Text accessibilityLiveRegion="polite" style={styles.detail}>{error}</Text>}
+      {people.map((person) => (
+        <View style={styles.card} key={person.user_id}>
+          <Text style={styles.name}>@{person.handle}</Text>
+          {person.status === 'friend' ? <Text style={styles.detail}>Friends</Text>
+            : person.status === 'outgoing' ? <Text style={styles.detail}>Request sent</Text>
+            : <FriendAction label={person.status === 'incoming' ? 'Accept request' : 'Add friend'} primary disabled={busy}
+                onPress={() => act(person, person.status === 'incoming' ? 'accept' : 'request')} />}
+          <FriendAction label="Block" destructive disabled={busy} onPress={() =>
+            Alert.alert(`Block @${person.handle}?`, 'You will stop appearing in each other’s ride recaps.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Block', style: 'destructive', onPress: () => act(person, 'block') },
+            ])} />
+        </View>
+      ))}
+    </>
+  );
 }
 
 export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {

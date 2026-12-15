@@ -2,7 +2,7 @@ import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunct
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
-import { FriendsPanel, useFriendSharing } from './Friends';
+import { FriendsPanel, RideEncounters, useFriendSharing } from './Friends';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AppState, AccessibilityInfo, ActivityIndicator, Keyboard, KeyboardAvoidingView, Linking, View, Text, Pressable, StyleSheet, Alert, SafeAreaView, Modal, ScrollView, FlatList, Platform, TextInput, NativeModules, Image, useWindowDimensions } from 'react-native';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
@@ -982,7 +982,41 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const followsCourse = navigating || riding;
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.22), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
-  const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial);
+  const [encountersChoice, setEncountersChoice] = useState(undefined);
+  const encountersPrompted = useRef(false);
+  const encounterRide = useRef(null);
+  const encounterPreferenceKey = accountId ? `joyryde.encounters:${accountId}` : null;
+  useEffect(() => {
+    if (!encounterPreferenceKey) return;
+    let active = true;
+    AsyncStorage.getItem(encounterPreferenceKey).then((value) => {
+      if (active) setEncountersChoice(value === null ? null : value === 'on');
+    }).catch(() => { if (active) setEncountersChoice(null); });
+    return () => { active = false; };
+  }, [encounterPreferenceKey]);
+  const saveEncounterPreference = async (allow) => {
+    if (!encounterPreferenceKey) return;
+    setEncountersChoice(allow);
+    try {
+      await AsyncStorage.setItem(encounterPreferenceKey, allow ? 'on' : 'off');
+    } catch {
+      setEncountersChoice(false);
+      Alert.alert('Could not save rider encounter preference', 'Try again in Settings.');
+    }
+  };
+  const friends = useFriendSharing(Boolean(accountId), riding, navigationFix, requestSocial,
+    encountersChoice === true, rideStartedAt);
+  useEffect(() => {
+    if (riding && friends.sharing && encountersChoice === true) encounterRide.current = rideStartedAt.current;
+  }, [riding, friends.sharing, encountersChoice]);
+  useEffect(() => {
+    if (!accountId || !riding || encountersChoice !== null || encountersPrompted.current) return;
+    encountersPrompted.current = true;
+    Alert.alert('Show riders you cross paths with?', 'When you turn Ghost Mode off during a ride, JOYRYDE can use recent GPS fixes to match you with nearby riders who also allow encounters. They may see your username in their recap. You can change this in Settings.', [
+      { text: 'Don’t allow', style: 'cancel', onPress: () => { void saveEncounterPreference(false); } },
+      { text: 'Allow', onPress: () => { void saveEncounterPreference(true); } },
+    ]);
+  }, [accountId, riding, encountersChoice]);
   const [friendEdges, setFriendEdges] = useState([]);
   useEffect(() => {
     if ((!riding && !navigating) || !mapViewport || !friends.pins.length) {
@@ -1889,6 +1923,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       date,
       seconds: Math.floor((date - rideStartedAt.current) / 1000),
       line: rideLineRef.current,
+      encounters: encounterRide.current === rideStartedAt.current,
       defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
       unlockCount: GEOAPIFY_TEST_KEY && (discoveryAllowed.current || rideUnlocks.current.size || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current)) ? rideUnlocks.current.size : null,
       unlockLines: [...rideUnlocks.current.values()].flat(),
@@ -3379,7 +3414,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
-            <RideRecap mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+            <RideRecap requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : libraryView === 'rides' ? (
             <RideHistory rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu}
               scrollOffset={rideHistoryOffset} mapStyle={basemapStyle} />
@@ -3408,6 +3443,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                     ? <Pill label="Retry loading map style" onPress={() => setStyleAttempt((value) => value + 1)} />
                     : <Text style={styles.rowDetail}>Loading map style…</Text>
                 )}
+                {accountId && <Pressable accessibilityRole="switch" accessibilityLabel="Rider encounters"
+                  accessibilityState={{ checked: encountersChoice === true, disabled: encountersChoice === undefined }}
+                  disabled={encountersChoice === undefined} style={styles.libraryRow}
+                  onPress={() => { void saveEncounterPreference(encountersChoice !== true); }}>
+                  <Text style={styles.rowTitle}>Rider encounters · {encountersChoice === true ? 'On' : 'Off'}</Text>
+                  <Text style={styles.rowDetail}>Appear in nearby riders’ recaps while sharing your location.</Text>
+                </Pressable>}
                 <Pill label="Privacy" onPress={() => setLibraryView('privacy')} />
                 {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
               </>
@@ -3418,6 +3460,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
+                <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
                 <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rides also store your meetup, departure time and RSVPs. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
@@ -4331,7 +4374,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
   );
 }
 
-function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled }) {
+function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -4422,6 +4465,7 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
         </View>
       )}
       {paths.length > 0 && <Pill label="Replay on map" primary onPress={onReplay} />}
+      {requestSocial && ride.encounters && <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} />}
       <Pill label="Share ride" onPress={onShare} />
       <Pill destructive label="Delete ride" onPress={onDelete} />
       {photo && <Image source={{ uri: photo }} accessibilityLabel="Photo from this ride" style={styles.rideMemoryPhoto} resizeMode="cover" />}

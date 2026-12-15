@@ -177,6 +177,12 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Report review is temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('encounter:')) {
+      const type = action.slice('encounter:'.length);
+      const result = await accountData('rpc/rider_encounters', 'POST', { action: type, args }, type !== 'sample');
+      if (!result.ok) throw new Error('Rider encounters are temporarily unavailable.');
+      return result.data;
+    }
     if (action.startsWith('routePush:')) {
       const result = await accountData('rpc/rider_route_push', 'POST', {
         action: action.slice('routePush:'.length), push_token: args.token,
