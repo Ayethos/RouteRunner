@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
-import { Alert, AppState, FlatList, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 export function useRoomRide(request, activeRide, riding, fixRef) {
   const [pins, setPins] = useState([]);
@@ -50,6 +50,7 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
 
 export function RidingGroups({ request, friends, routes, initialRoom, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState([]);
+  const [avatarPreviews, setAvatarPreviews] = useState({});
   const [room, setRoom] = useState(initialRoom ?? null);
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
@@ -61,6 +62,27 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
   const writing = useRef(false);
   const roomId = room?.id;
   useEffect(() => { onRoomChange(Boolean(roomId)); }, [onRoomChange, roomId]);
+  const groupMembership = JSON.stringify(groups.filter((group) => group.accepted).map((group) => group.id).sort());
+  useEffect(() => {
+    if (roomId || groupMembership === '[]') return;
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading || AppState.currentState !== 'active') return;
+      loading = true;
+      try {
+        const previews = await request('room:avatars');
+        if (active) setAvatarPreviews(previews);
+      } catch {
+        if (active) setAvatarPreviews({});
+      } finally { loading = false; }
+    };
+    void refresh();
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refresh();
+    });
+    return () => { active = false; listener.remove(); };
+  }, [groupMembership, request, roomId]);
   useEffect(() => {
     let alive = true;
     let reading = false;
@@ -105,6 +127,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
         act('create', { name }, (id) => { open({ id, name }); setName(''); })} />
       {groups.map((group) => <View style={styles.card} key={group.id}>
         <Text style={styles.title}>{group.name}{unread[group.id] ? ` · ${unread[group.id]} unread` : ''}</Text>
+        {group.accepted && avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
         <Action label={group.accepted ? 'Open group' : 'Accept invitation'} disabled={busy}
           onPress={() => group.accepted ? open(group) : act('accept', { room: group.id }, () => open(group))} />
         {!group.accepted && <Action label="Decline invitation" disabled={busy}
@@ -174,6 +197,26 @@ export function RidingGroups({ request, friends, routes, initialRoom, onRoomChan
         }) },
       ])} />}
     </ScrollView>}
+  </View>;
+}
+
+function MemberLineup({ preview }) {
+  return <View style={styles.avatarRow}>
+    {preview.members.map((member) => <MemberAvatar key={member.handle} member={member} />)}
+    {preview.extra > 0 && <View style={styles.avatar} accessible accessibilityLabel={`${preview.extra} more members`}>
+      <Text style={styles.avatarText}>+{preview.extra}</Text>
+    </View>}
+  </View>;
+}
+
+function MemberAvatar({ member }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [member.avatar_jpeg]);
+  return <View style={styles.avatar} accessible accessibilityLabel={`@${member.handle}`}>
+    {member.avatar_jpeg && !failed ? (
+      <Image style={StyleSheet.absoluteFill} source={{ uri: `data:image/jpeg;base64,${member.avatar_jpeg}` }}
+        onError={() => setFailed(true)} />
+    ) : <Text style={styles.avatarText}>{member.handle[0].toUpperCase()}</Text>}
   </View>;
 }
 
@@ -305,6 +348,10 @@ function Action({ label, disabled, onPress }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   hidden: { display: 'none' },
+  avatarRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
+  avatar: { width: 28, height: 28, borderRadius: 14, overflow: 'hidden',
+    alignItems: 'center', justifyContent: 'center', backgroundColor: '#244052', borderWidth: 1, borderColor: '#416175' },
+  avatarText: { color: '#E0F6FF', fontSize: 11, fontWeight: '700' },
   list: { gap: 10, paddingVertical: 12 },
   sectionTabs: { flexDirection: 'row', gap: 6, marginVertical: 8 },
   sectionTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10, backgroundColor: '#192937' },

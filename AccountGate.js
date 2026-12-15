@@ -200,6 +200,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Could not sync group chat.');
       return result.data;
     }
+    if (action === 'room:avatars') {
+      const result = await accountData('rpc/rider_room_avatar_previews', 'POST', {});
+      if (!result.ok) throw new Error('Could not load group member photos.');
+      return result.data;
+    }
     if (action.startsWith('room:')) {
       const result = await accountData('rpc/rider_rooms', 'POST', { action: action.slice(5), args });
       if (!result.ok) throw new Error(result.data?.message || 'Group request failed.');
