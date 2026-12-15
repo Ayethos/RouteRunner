@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import Svg, { Circle, Path } from 'react-native-svg';
 
 export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
   const [sharing, setSharing] = useState(false);
@@ -252,9 +253,11 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard, onSupport }) {
+export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack }) {
   const [handle, setHandle] = useState('');
-  const [handleFocused, setHandleFocused] = useState(false);
+  const [tab, setTab] = useState('Friends');
+  const [page, setPage] = useState(null);
+  const [menu, setMenu] = useState(null);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
   const [showPhotoQueue, setShowPhotoQueue] = useState(false);
   const [showReportInbox, setShowReportInbox] = useState(false);
@@ -291,7 +294,12 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
       setCards(new Map((profiles ?? []).map((card) => [card.user_id, card])));
       setRows(next);
       onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
-      if (action === 'request') setHandle('');
+      if (action === 'request') {
+        setHandle('');
+        setPage(null);
+        setTab('Requests');
+        setMessage('Friend request sent.');
+      }
     } catch (error) {
       setMessage(error.message || 'Could not load friends. Try again.');
     } finally {
@@ -311,102 +319,225 @@ export function FriendsPanel({ requestSocial, onIncomingCount, renderProfileCard
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
   const canSend = !busy && /^[a-z0-9_]{3,24}$/.test(clean);
   const sendRequest = () => { if (canSend) void change('request', { handle: clean }); };
-  if (canReviewPhotos && showReportInbox) {
-    return <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />;
-  }
-  if (canReviewPhotos && showPhotoQueue) {
-    return <PhotoModerationPanel requestSocial={requestSocial} onBack={() => {
-      setShowPhotoQueue(false);
-      void change();
-    }} />;
-  }
+
+  const incoming = rows.filter(({ status }) => status === 'incoming').length;
+  const visibleRows = rows.filter(({ status }) => (status === 'friend') === (tab === 'Friends'));
+  const returnToList = () => {
+    setPage(null);
+    setMessage('');
+  };
+
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      <View style={styles.addCard}>
-        <Text accessibilityRole="header" style={styles.profileName}>Add a friend</Text>
-        <TextInput accessibilityLabel="Friend username" placeholder="Enter @username" placeholderTextColor="#d4c6d9"
-          autoCapitalize="none" autoCorrect={false} maxLength={25} value={handle} onChangeText={setHandle}
-          onFocus={() => setHandleFocused(true)} onBlur={() => setHandleFocused(false)}
-          returnKeyType="send" onSubmitEditing={sendRequest}
-          style={[styles.input, handleFocused && styles.inputFocused]} />
-        <FriendAction label="Send request" primary disabled={!canSend} onPress={sendRequest} />
-        <Text style={styles.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
-        {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
+    <>
+      <View style={blue.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel={page || showReportInbox || showPhotoQueue ? 'Back to Friends' : 'Back'}
+          onPress={() => {
+            if (showReportInbox) setShowReportInbox(false);
+            else if (showPhotoQueue) { setShowPhotoQueue(false); void change(); }
+            else if (page) returnToList();
+            else onBack();
+          }} style={blue.iconButton}>
+          <FriendsIcon name="back" color="#F5F8FC" />
+        </Pressable>
+        <Text accessibilityRole="header" style={blue.title}>{page || 'Friends'}</Text>
+        {!page && !showReportInbox && !showPhotoQueue && (
+          <Pressable accessibilityRole="button" style={blue.add} onPress={() => {
+            setMessage('');
+            setPage('Add friend');
+          }}>
+            <Text style={blue.addText}>Add friend</Text>
+          </Pressable>
+        )}
       </View>
-      <View style={styles.sectionHeader}>
-        <Text accessibilityRole="header" style={styles.profileName}>Friends and requests</Text>
-      </View>
-      {!busy && !rows.length && !message && <Text style={styles.detail}>No friends or requests yet.</Text>}
-      {rows.map((row) => {
-        const accepted = row.status === 'friend';
-        const card = accepted ? cards.get(row.user_id) : null;
-        const name = card?.display_name || '';
-        const handleLabel = `@${row.handle}`;
-        return (
-          <View key={row.user_id} style={card ? styles.sharedCard : styles.card}>
-            {card ? renderProfileCard(card, row.handle) : <View style={styles.identity}>
-              <View style={styles.avatar} accessible={false}>
-                <Text style={styles.avatarLetter}>{Array.from(name || row.handle)[0].toUpperCase()}</Text>
-              </View>
-              <View style={styles.identityCopy}>
-                <Text style={styles.profileName} numberOfLines={2}>{name || handleLabel}</Text>
-                {name ? <Text style={styles.detail}>{handleLabel}</Text> : null}
-                {!accepted && <Text style={styles.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
-              </View>
-            </View>}
-            <View style={styles.actions}>
-              {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
-                onPress={() => change('accept', { user_id: row.user_id })} />}
-              <FriendAction destructive label={accepted ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
-                disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
-              <FriendAction label="Report" disabled={busy} onPress={() => { setReporting(row.user_id); setCustomReport(null); }} />
-              <FriendAction destructive label="Block" disabled={busy} onPress={() => {
-                Alert.alert(`Block @${row.handle}?`, 'This removes the connection. You can unblock them from the Friends tab.', [
-                  { text: 'Cancel', style: 'cancel' },
-                  { text: 'Block', style: 'destructive', onPress: () => change('block', { user_id: row.user_id }) },
-                ]);
-              }} />
-            </View>
-            {reporting === row.user_id && (
-              <View style={styles.card}>
-                <Text style={styles.name}>Why are you reporting this rider?</Text>
-                <View style={styles.actions}>
-                  {[['harassment', 'Harassment'], ['profile', 'Offensive profile'], ['spam', 'Spam']]
-                    .map(([reason, label]) => (
-                      <FriendAction key={reason} label={label} disabled={busy}
-                        onPress={() => change('report', { user_id: row.user_id, reason })} />
-                    ))}
-                  <FriendAction label="Other" disabled={busy || customReport !== null} onPress={() => setCustomReport('')} />
-                  <FriendAction label="Cancel" disabled={busy} onPress={() => { setReporting(null); setCustomReport(null); }} />
-                </View>
-                {customReport !== null && <>
-                  <Text style={styles.detail}>Describe what happened. Your message is sent privately for review.</Text>
-                  <TextInput accessibilityLabel="Report details" placeholder="What happened?" placeholderTextColor="#d4c6d9"
-                    multiline maxLength={500} editable={!busy} value={customReport} onChangeText={setCustomReport}
-                    style={[styles.input, styles.reportInput]} />
-                  <FriendAction label="Send report" primary disabled={busy || !customReport.trim()}
-                    onPress={() => change('report', { user_id: row.user_id, reason: 'other', details: customReport.trim() })} />
-                </>}
-              </View>
-            )}
+      {showReportInbox ? (
+        <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />
+      ) : showPhotoQueue ? (
+        <PhotoModerationPanel requestSocial={requestSocial} onBack={() => { setShowPhotoQueue(false); void change(); }} />
+      ) : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={blue.content}
+        refreshControl={!page ? <RefreshControl refreshing={busy} onRefresh={() => change()}
+          tintColor={BLUE} colors={[BLUE]} /> : undefined}>
+        {message ? <Text accessibilityLiveRegion="polite" style={blue.detail}>{message}</Text> : null}
+        {page === 'Add friend' ? (
+          <View style={blue.form}>
+            <TextInput accessibilityLabel="Friend username" placeholder="Enter @username" placeholderTextColor="#AABACB"
+              autoCapitalize="none" autoCorrect={false} maxLength={25} value={handle} onChangeText={setHandle}
+              autoFocus returnKeyType="send" onSubmitEditing={sendRequest} style={blue.input} />
+            <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSend }}
+              disabled={!canSend} onPress={sendRequest} style={[blue.add, !canSend && styles.disabled]}>
+              <Text style={blue.addText}>Send request</Text>
+            </Pressable>
+            <Text style={blue.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
           </View>
-        );
-      })}
-      <FriendAction label={busy ? 'Working…' : 'Refresh friends'} disabled={busy} onPress={() => change()} />
-      {canReviewPhotos && <FriendAction label="Report inbox" onPress={() => setShowReportInbox(true)} />}
-      {canReviewPhotos && <FriendAction label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
-      {onSupport && <FriendAction label="Contact support" onPress={onSupport} />}
-      <Text accessibilityRole="header" style={styles.profileName}>Blocked riders</Text>
-      {!blocked.length && <Text style={styles.detail}>No blocked riders.</Text>}
-      {blocked.map((row) => (
-        <View key={row.user_id} style={[styles.card, styles.identity]}>
-          <Text style={[styles.name, styles.identityCopy]}>@{row.handle}</Text>
-          <FriendAction label="Unblock" disabled={busy} onPress={() => change('unblock', { user_id: row.user_id })} />
-        </View>
-      ))}
-    </ScrollView>
+        ) : page === 'Blocked riders' ? (
+          <>
+            {!blocked.length && <Text style={blue.detail}>No blocked riders.</Text>}
+            {blocked.map((row) => (
+              <View key={row.user_id} style={blue.rider}>
+                <Text style={[blue.name, blue.identity]}>@{row.handle}</Text>
+                <FriendAction label="Unblock" disabled={busy} onPress={() => change('unblock', { user_id: row.user_id })} />
+              </View>
+            ))}
+          </>
+        ) : (
+          <>
+            <View style={blue.tabs}>
+              {['Friends', 'Requests'].map((label) => (
+                <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
+                  onPress={() => { setTab(label); setMenu(null); setReporting(null); }}
+                  style={[blue.tab, tab === label && blue.selectedTab]}>
+                  <Text style={tab === label ? blue.addText : blue.tabText}>
+                    {label === 'Requests' && incoming > 0 ? `Requests (${incoming})` : label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {!busy && !visibleRows.length && <Text style={blue.detail}>
+              {tab === 'Friends' ? 'No friends yet.' : 'No friend requests.'}
+            </Text>}
+            {visibleRows.map((row) => {
+              const accepted = row.status === 'friend';
+              const card = accepted ? cards.get(row.user_id) : null;
+              const rank = card && getRiderRank(card);
+              const handleLabel = `@${row.handle}`;
+              const name = card?.display_name || handleLabel;
+              return (
+                <View key={row.user_id} style={blue.riderGroup}>
+                  <View style={blue.rider}>
+                    <View style={blue.avatar} accessible={false}>
+                      {card?.avatar_jpeg ? <Image source={{ uri: `data:image/jpeg;base64,${card.avatar_jpeg}` }}
+                        style={StyleSheet.absoluteFill} /> : <Text style={blue.name}>{Array.from(card?.display_name || row.handle)[0]?.toUpperCase()}</Text>}
+                    </View>
+                    <View style={blue.identity}>
+                      <Text style={blue.name} numberOfLines={2}>{name}</Text>
+                      {card?.display_name ? <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text> : null}
+                      {rank && <Text style={blue.detail}>
+                        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} sections` : ''}
+                      </Text>}
+                      {!accepted && <Text style={blue.detail}>{row.status === 'incoming' ? 'Friend request' : 'Request sent'}</Text>}
+                    </View>
+                    {rank && renderRankBadge(rank)}
+                    <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${name}`}
+                      accessibilityState={{ expanded: menu === row.user_id }} style={blue.iconButton}
+                      onPress={() => setMenu(menu === row.user_id ? null : row.user_id)}>
+                      <FriendsIcon name="more" color="#F5F8FC" />
+                    </Pressable>
+                  </View>
+                  {(row.status === 'incoming' || menu === row.user_id) && (
+                    <View style={styles.actions}>
+                      {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
+                        onPress={() => change('accept', { user_id: row.user_id })} />}
+                      {menu === row.user_id && <>
+                        <FriendAction destructive label={accepted ? 'Remove' : row.status === 'incoming' ? 'Decline' : 'Cancel request'}
+                          disabled={busy} onPress={() => change('remove', { user_id: row.user_id })} />
+                        <FriendAction label="Report" disabled={busy} onPress={() => {
+                          setReporting(row.user_id);
+                          setCustomReport(null);
+                          setMenu(null);
+                        }} />
+                        <FriendAction destructive label="Block" disabled={busy} onPress={() => {
+                          Alert.alert(`Block @${row.handle}?`, 'This removes the connection. You can unblock them under Blocked riders.', [
+                            { text: 'Cancel', style: 'cancel' },
+                            { text: 'Block', style: 'destructive', onPress: () => change('block', { user_id: row.user_id }) },
+                          ]);
+                        }} />
+                      </>}
+                    </View>
+                  )}
+                    {reporting === row.user_id && (
+                      <View style={styles.card}>
+                        <Text style={styles.name}>Why are you reporting this rider?</Text>
+                        <View style={styles.actions}>
+                          {[['harassment', 'Harassment'], ['profile', 'Offensive profile'], ['spam', 'Spam']]
+                            .map(([reason, label]) => (
+                              <FriendAction key={reason} label={label} disabled={busy}
+                                onPress={() => change('report', { user_id: row.user_id, reason })} />
+                            ))}
+                          <FriendAction label="Other" disabled={busy || customReport !== null} onPress={() => setCustomReport('')} />
+                          <FriendAction label="Cancel" disabled={busy} onPress={() => { setReporting(null); setCustomReport(null); }} />
+                        </View>
+                        {customReport !== null && <>
+                          <Text style={styles.detail}>Describe what happened. Your message is sent privately for review.</Text>
+                          <TextInput accessibilityLabel="Report details" placeholder="What happened?" placeholderTextColor="#d4c6d9"
+                            multiline maxLength={500} editable={!busy} value={customReport} onChangeText={setCustomReport}
+                            style={[styles.input, styles.reportInput]} />
+                          <FriendAction label="Send report" primary disabled={busy || !customReport.trim()}
+                            onPress={() => change('report', { user_id: row.user_id, reason: 'other', details: customReport.trim() })} />
+                        </>}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            <View style={blue.links}>
+              <FriendsLink icon="blocked" label="Blocked riders" onPress={() => { setMessage(''); setPage('Blocked riders'); }} />
+              {onSupport && <FriendsLink icon="support" label="Contact support" onPress={onSupport} />}
+              {canReviewPhotos && <FriendsLink icon="support" label="Report inbox" onPress={() => setShowReportInbox(true)} />}
+              {canReviewPhotos && <FriendsLink icon="support" label="Review profile photos" onPress={() => setShowPhotoQueue(true)} />}
+            </View>
+          </>
+        )}
+      </ScrollView>}
+    </>
   );
 }
+
+const BLUE = '#27D4F2';
+
+function FriendsIcon({ name, color = BLUE }) {
+  const paths = {
+    back: 'M15 5l-7 7 7 7',
+    next: 'M9 5l7 7-7 7',
+    blocked: 'M5 5l14 14',
+    support: 'M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01',
+  };
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24" accessible={false}>
+      {(name === 'blocked' || name === 'support') && <Circle cx={12} cy={12} r={10} fill="none" stroke={color} strokeWidth={1.8} />}
+      {name === 'more' ? [5, 12, 19].map((x) => <Circle key={x} cx={x} cy={12} r={1.7} fill={color} />)
+        : <Path d={paths[name]} fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />}
+    </Svg>
+  );
+}
+
+function FriendsLink({ icon, label, onPress }) {
+  return (
+    <Pressable accessibilityRole="button" style={blue.link} onPress={onPress}>
+      <FriendsIcon name={icon} />
+      <Text style={blue.linkText}>{label}</Text>
+      <FriendsIcon name="next" color="#F5F8FC" />
+    </Pressable>
+  );
+}
+
+const blue = StyleSheet.create({
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, gap: 4 },
+  title: { color: '#F5F8FC', fontSize: 28, fontWeight: '800', flex: 1 },
+  iconButton: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  add: { backgroundColor: BLUE, borderRadius: 16, minHeight: 44, paddingHorizontal: 18, paddingVertical: 10,
+    justifyContent: 'center', alignItems: 'center' },
+  addText: { color: '#031018', fontSize: 16, fontWeight: '800', textAlign: 'center' },
+  content: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 24, gap: 12 },
+  tabs: { flexDirection: 'row', backgroundColor: '#18212C', padding: 2, marginBottom: 14,
+    borderColor: '#384553', borderWidth: 1, borderRadius: 13 },
+  tab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', padding: 6, borderRadius: 10 },
+  selectedTab: { backgroundColor: BLUE },
+  tabText: { color: '#EDF5FF', fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  riderGroup: { gap: 8 },
+  rider: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12, paddingLeft: 12,
+    paddingRight: 2, backgroundColor: '#151D28', borderRadius: 16, minHeight: 86 },
+  avatar: { width: 58, height: 58, borderRadius: 29, borderWidth: 1, borderColor: '#54616E',
+    overflow: 'hidden', backgroundColor: '#24303E', justifyContent: 'center', alignItems: 'center' },
+  identity: { flex: 1, gap: 2 },
+  name: { color: '#F5F8FC', fontSize: 19, fontWeight: '800' },
+  detail: { color: '#D4DFEB', fontSize: 13 },
+  links: { marginTop: 12 },
+  link: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#465463', minHeight: 54, paddingHorizontal: 8, gap: 14 },
+  linkText: { color: '#F5F8FC', fontSize: 16, fontWeight: '600', flex: 1 },
+  form: { gap: 12 },
+  input: { backgroundColor: '#151D28', borderColor: '#465463', borderWidth: 1, borderRadius: 12,
+    minHeight: 48, color: '#F5F8FC', padding: 12, fontSize: 16 },
+});
 
 function ReportInbox({ requestSocial, onBack }) {
   const [reports, setReports] = useState([]);
@@ -518,25 +649,17 @@ const styles = StyleSheet.create({
   list: { padding: 16, gap: 12 },
   card: { backgroundColor: 'rgba(45,35,56,0.64)', padding: 14, borderRadius: 20, gap: 10,
     borderWidth: 1, borderColor: 'rgba(235,215,255,0.22)' },
-  sharedCard: { gap: 8 },
   identity: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   identityCopy: { flex: 1, gap: 3 },
-  avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: 'rgba(208,154,255,0.16)', borderWidth: 1, borderColor: 'rgba(208,154,255,0.4)' },
-  avatarLetter: { color: '#f4e5ff', fontSize: 19, fontWeight: '800' },
   profileName: { color: '#fff', fontSize: 18, fontWeight: '800' },
   detail: { color: '#ddd4e0', fontSize: 14 },
   name: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  addCard: { backgroundColor: 'rgba(68,45,72,0.88)', borderColor: '#9b6d99', borderWidth: 1,
-    borderRadius: 20, padding: 14, gap: 10 },
   input: { backgroundColor: '#201923', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16,
     minHeight: 48, borderWidth: 1, borderColor: '#b49ab8' },
   reportInput: { minHeight: 96, textAlignVertical: 'top' },
-  inputFocused: { borderColor: '#ff8bd0' },
   primary: { backgroundColor: '#ff8bd0' },
   primaryText: { color: '#281125' },
   primaryDisabled: { backgroundColor: '#624963' },
-  sectionHeader: { borderTopWidth: 1, borderTopColor: '#69566e', marginTop: 6, paddingTop: 14 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
   button: { backgroundColor: 'rgba(100,72,105,0.45)', alignSelf: 'flex-start', padding: 12, borderRadius: 12, minHeight: 44 },
   destructive: { color: '#ff7b85' },
