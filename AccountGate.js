@@ -195,6 +195,12 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
       return result.data;
     }
+    if (action.startsWith('liveGroup:')) {
+      const type = action.slice('liveGroup:'.length);
+      const result = await accountData('rpc/rider_live_group', 'POST', { action: type, args }, type !== 'sync');
+      if (!result.ok) throw new Error('Live group riding is unavailable. Try again.');
+      return result.data;
+    }
     if (action.startsWith('groupRide:')) {
       const result = await accountData('rpc/rider_group_rides', 'POST', { action: action.slice('groupRide:'.length), args });
       if (result.data?.message === 'route_share_friend_required') throw new Error('You can only invite accepted friends.');

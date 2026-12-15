@@ -1,3 +1,4 @@
+import { useLiveGroup } from './LiveGroup';
 import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
@@ -998,6 +999,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const followsCourse = navigating || riding;
   const navigationInset = navigating && follow ? [Math.round(windowHeight * 0.22), 0, 0, 0] : 0;
   const navigationFix = useRef(null);
+  const joinedGroups = useRef(new Set());
+  const joiningGroup = useRef(false);
+  const liveGroup = useLiveGroup(requestSocial, navigationFix, () => setRecordingNotice('Group ride ended · recording solo'));
+  const groupLocations = {
+    type: 'FeatureCollection',
+    features: liveGroup.pins.map(({ user_id, handle, lon, lat, stale }) => ({
+      type: 'Feature', id: user_id, properties: { name: stale ? `@${handle} · last seen` : `@${handle}`, stale },
+      geometry: { type: 'Point', coordinates: [lon, lat] },
+    })),
+  };
   const [encountersChoice, setEncountersChoice] = useState(undefined);
   const encountersPrompted = useRef(false);
   const encounterRide = useRef(null);
@@ -1212,7 +1223,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const friendLocations = {
     type: 'FeatureCollection',
-    features: friends.pins.map(({ user_id, handle, lon, lat }) => ({
+    features: friends.pins.filter((pin) => !liveGroup.pins.some((member) => member.user_id === pin.user_id))
+      .map(({ user_id, handle, lon, lat }) => ({
       type: 'Feature', id: user_id, properties: { name: `@${handle}`, userId: user_id },
       geometry: { type: 'Point', coordinates: [lon, lat] },
     })),
@@ -1871,6 +1883,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     appliedRideBatches.current = new Set();
     rideMatchingFailed.current = false;
     rideStartedAt.current = startedAt;
+    joinedGroups.current = new Set();
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
     liveDiscoveryRef.current = { lines: [] };
@@ -1945,6 +1958,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setRecordingNotice(null);
     ridingRef.current = false;
     friends.stop();
+    void liveGroup.exit().catch(() => {});
     setRiding(false);
     liveDiscoveryRef.current = { lines: [] };
     setLiveDiscoveryLines([]);
@@ -1958,6 +1972,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       date,
       seconds: Math.floor((date - rideStartedAt.current) / 1000),
       line: rideLineRef.current,
+      groupRides: [...joinedGroups.current],
       encounters: encounterRide.current === rideStartedAt.current,
       defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
       unlockCount: GEOAPIFY_TEST_KEY && (discoveryAllowed.current || rideUnlocks.current.size || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current)) ? rideUnlocks.current.size : null,
@@ -2354,6 +2369,44 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return null;
     }
     return { point: fix.point, label: 'Organiser’s chosen location', source: 'current' };
+  };
+
+  const joinLiveGroup = (plan) => {
+    Alert.alert('Join group ride?', 'Active group members can see your position while JOYRYDE is open. Ghost Mode still controls sharing outside this group.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Join ride', onPress: async () => {
+        if (joiningGroup.current) return;
+        joiningGroup.current = true;
+        try {
+          await liveGroup.join(plan);
+          if (!ridingRef.current) await startRide();
+          if (!ridingRef.current) {
+            await liveGroup.exit();
+            return;
+          }
+          joinedGroups.current.add(plan.group_id);
+          setLibraryView(null);
+          setRecordingNotice(friends.sharing ? 'Sharing with your group' : 'Sharing with your group · Ghost Mode on');
+        } catch (error) {
+          Alert.alert('Could not join group ride', error.message);
+        } finally {
+          joiningGroup.current = false;
+        }
+      } },
+    ]);
+  };
+
+  const manageLiveGroup = () => {
+    if (!liveGroup.group) return;
+    const exit = (action) => {
+      void liveGroup.exit(action).then(() => setRecordingNotice('Group sharing off · recording solo'))
+        .catch(() => Alert.alert('Could not reach the group', 'Sharing from this phone pauses when you leave. Try again if you need to end the ride for everyone.'));
+    };
+    Alert.alert('Live group ride', 'Leaving stops your group location sharing. Your own ride keeps recording.', [
+      { text: 'Keep riding', style: 'cancel' },
+      { text: 'Leave group', onPress: () => exit('leave') },
+      ...(liveGroup.group.isHost ? [{ text: 'End for everyone', style: 'destructive', onPress: () => exit('end') }] : []),
+    ]);
   };
 
   const navigateToMeetup = async (plan) => {
@@ -2903,6 +2956,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }} />
           </MapLibreGL.ShapeSource>
         )}
+        {liveGroup.pins.length > 0 && (
+          <MapLibreGL.ShapeSource id="live-group-locations" shape={groupLocations}>
+            <MapLibreGL.CircleLayer id="live-group-pin" style={{ circleRadius: 8,
+              circleColor: ['case', ['boolean', ['get', 'stale'], false], '#8e879b', '#67dcff'],
+              circleStrokeColor: '#152a36', circleStrokeWidth: 2 }} />
+            <MapLibreGL.SymbolLayer id="live-group-name" style={{ textField: ['get', 'name'],
+              textFont: ['Noto Sans Regular'], textAnchor: 'top', textOffset: [0, 0.9], textSize: 13,
+              textColor: '#fff', textHaloColor: '#152a36', textHaloWidth: 2 }} />
+          </MapLibreGL.ShapeSource>
+        )}
         {friends.pins.length > 0 && (
           <MapLibreGL.ShapeSource id="friend-locations" shape={friendLocations}
             hitbox={{ width: 44, height: 44 }} onPress={({ features }) => {
@@ -2923,7 +2986,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {(riding || navigating) && friendEdges.map((edge) => {
           const pin = friends.pins.find(({ user_id }) => user_id === edge.id);
-          if (!pin || pin.expires <= Date.now()) return null;
+          if (!pin || pin.expires <= Date.now() || liveGroup.pins.some((member) => member.user_id === pin.user_id)) return null;
           return (
             <View key={edge.edge} accessible accessibilityLabel={`@${pin.handle}, ${edge.distance} straight-line distance, off-screen`}
               style={[styles.friendEdge, { left: edge.x - 50, top: edge.y - 22 }]}>
@@ -2955,6 +3018,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           </View>
         )}
 
+        {liveGroup.group && riding && (
+          <View style={styles.groupMapControl}>
+            <RoundBtn label="Group ride" onPress={manageLiveGroup} />
+          </View>
+        )}
         {routeNotice && !riding && !navigation && !libraryView && (
           <View style={[styles.friendPinCard, styles.routeNoticeCard]}>
             <FrostedBackdrop tintStyle={styles.friendsTint} />
@@ -3444,6 +3512,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <GroupRidePlan plan={groupRide} requestSocial={requestSocial}
               placeSearchCache={placeSearchCache} near={searchNear} onCurrentMeetup={chooseCurrentMeetup}
               onUpdate={setGroupRide} onOpenRoute={openSharedRoute} onMeetup={navigateToMeetup}
+              onJoin={joinLiveGroup} onManageLive={manageLiveGroup} isLive={liveGroup.group?.id === groupRide.group_id}
               onCancelled={() => { setGroupRide(null); openRoutes('group'); }} />
           ) : libraryView === 'shareRoute' || (libraryView === 'routes' && routesTab === 'group' && accountId) ? (
             <SharedRoutesPanel key={libraryView} route={libraryView === 'shareRoute' ? routeToShare : null}
@@ -3521,6 +3590,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
+                <Text style={styles.rowDetail}>Joining a live group ride shares your current location with riders who have also joined, even with Ghost Mode on. Group members can see your username in their recap. Leaving or ending the session stops group sharing.</Text>
                 <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rides also store your meetup, departure time and RSVPs. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
@@ -4434,6 +4504,26 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
   );
 }
 
+function GroupRideRecap({ groups, requestSocial }) {
+  const [riders, setRiders] = useState([]);
+  useEffect(() => {
+    let active = true;
+    void Promise.allSettled(groups.map((group_id) => requestSocial('liveGroup:recap', { group_id }))).then((results) => {
+      if (!active) return;
+      const people = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+      setRiders([...new Map(people.map((person) => [person.user_id, person.handle])).values()].sort());
+    });
+    return () => { active = false; };
+  }, [groups, requestSocial]);
+  if (!riders.length) return null;
+  return (
+    <View style={styles.libraryRow}>
+      <Text accessibilityRole="header" style={styles.rowTitle}>Rode with</Text>
+      <Text style={styles.rowDetail}>{riders.map((handle) => `@${handle}`).join(' · ')}</Text>
+    </View>
+  );
+}
+
 function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -4525,6 +4615,9 @@ function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank
         </View>
       )}
       {paths.length > 0 && <Pill label="Replay on map" primary onPress={onReplay} />}
+      {requestSocial && ride.groupRides?.length > 0 && (
+        <GroupRideRecap key={ride.startedAt} groups={ride.groupRides} requestSocial={requestSocial} />
+      )}
       {requestSocial && ride.encounters && <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} />}
       <Pill label="Share ride" onPress={onShare} />
       <Pill destructive label="Delete ride" onPress={onDelete} />
@@ -4878,7 +4971,7 @@ function MeetupPicker({ value, onChange, onCurrentMeetup, near, cache, busy }) {
 
 const RSVP_LABELS = { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' };
 
-function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled, placeSearchCache, near, onCurrentMeetup }) {
+function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled, placeSearchCache, near, onCurrentMeetup, onJoin, onManageLive, isLive }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -4935,7 +5028,9 @@ function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, o
           </Text>
         ))}
       </View>}
-      {meetup && (plan.is_host || plan.rsvp === 'going') && <Pill label="Directions to meetup" primary disabled={busy} onPress={() => onMeetup(plan)} />}
+      <Pill label={isLive ? 'Manage live group' : 'Join group ride'} primary disabled={busy || Boolean(edit)}
+        onPress={() => isLive ? onManageLive() : onJoin(plan)} />
+      {meetup && (plan.is_host || plan.rsvp === 'going') && <Pill label="Directions to meetup"  disabled={busy} onPress={() => onMeetup(plan)} />}
       {route && <Pill label="Open ride route" disabled={busy} onPress={() => onOpenRoute(route)} />}
       {plan.is_host && route && !edit && <Pill label="Edit meetup or departure" disabled={busy}
         onPress={() => setEdit({ departure: new Date(plan.departure_at), meetup })} />}
@@ -5262,6 +5357,7 @@ const styles = StyleSheet.create({
   ghostEnabled: { backgroundColor: '#172c3c', borderColor: '#69ccff' },
   ghostPaused: { borderColor: '#bdb1c0' },
   ghostPausedText: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
+  groupMapControl: { alignSelf: 'flex-end', marginRight: 16, marginTop: 8 },
   topRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 8 },
   discoveryPanel: { marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 8, gap: 4, borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
   discoveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
