@@ -1127,6 +1127,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [routeNotices, setRouteNotices] = useState([]);
   const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
   const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
+  const [pendingRoomNotice, setPendingRoomNotice] = useState(null);
   const [pendingFriendNotice, setPendingFriendNotice] = useState(false);
   const pushProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
   const routeNotice = routeNotices.find(({ id }) => !hiddenRouteNotices.includes(id));
@@ -1155,6 +1156,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const openResponse = (response) => {
       const data = response?.notification.request.content.data;
       if (data?.kind === 'friendRequest') setPendingFriendNotice(true);
+      else if (data?.kind === 'roomMessage' && typeof data.roomId === 'string') setPendingRoomNotice(data.roomId);
       else if (data?.kind === 'groupRideCancelled') {
         void refreshRouteNotices();
         Alert.alert('Group ride cancelled', 'The organiser cancelled this ride.');
@@ -1187,6 +1189,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           });
           await Notifications.setNotificationChannelAsync('friend-requests', {
             name: 'Friend requests', importance: Notifications.AndroidImportance.DEFAULT,
+          });
+          await Notifications.setNotificationChannelAsync('group-messages', {
+            name: 'Group messages', importance: Notifications.AndroidImportance.DEFAULT,
           });
         }
         let permission = await Notifications.getPermissionsAsync();
@@ -2407,6 +2412,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setFriendsInitialTab('Friends');
     setLibraryView('friends');
   }, [pendingFriendNotice, riding, navigation]);
+
+  useEffect(() => {
+    if (!pendingRoomNotice || riding || navigation) return;
+    setPendingRoomNotice(null);
+    setFriendsInitialRoom({ id: pendingRoomNotice, name: 'Group' });
+    setFriendsInitialTab('Groups');
+    setLibraryView('friends');
+  }, [pendingRoomNotice, riding, navigation]);
 
   const openHostedRide = async (group_id) => {
     const plan = await requestSocial('groupRide:open', { group_id });
@@ -3651,7 +3664,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+            <FriendsPanel key={friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
               onSupport={supportEmail ? openSupport : undefined}
               getRiderRank={(card) => {
                 if (Number.isInteger(card.xp) && card.xp >= 0) return rideRank(card.xp);

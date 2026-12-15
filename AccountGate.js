@@ -195,6 +195,11 @@ export default function AccountGate({ children, backupActions }) {
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
       return result.data;
     }
+    if (action === 'room:unread') {
+      const result = await accountData('rpc/rider_room_unread', 'POST', args);
+      if (!result.ok) throw new Error('Could not sync unread group messages.');
+      return result.data;
+    }
     if (action.startsWith('room:')) {
       const result = await accountData('rpc/rider_rooms', 'POST', { action: action.slice(5), args });
       if (!result.ok) throw new Error(result.data?.message || 'Group request failed.');

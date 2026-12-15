@@ -47,7 +47,7 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return activeRide && riding ? pins : [];
 }
 
-export function RidingGroups({ request, friends, routes, initialRoom, onStart, onPlan }) {
+export function RidingGroups({ request, friends, routes, initialRoom, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState([]);
   const [room, setRoom] = useState(initialRoom ?? null);
   const [details, setDetails] = useState(null);
@@ -59,6 +59,17 @@ export function RidingGroups({ request, friends, routes, initialRoom, onStart, o
   const [share, setShare] = useState(false);
   const writing = useRef(false);
   const roomId = room?.id;
+  const readMarker = useRef(null);
+  const latestMessage = details?.messages.at(-1)?.id;
+  useEffect(() => {
+    if (!roomId || !latestMessage || AppState.currentState !== 'active' || !unread[roomId]) return;
+    const marker = `${roomId}:${latestMessage}`;
+    if (readMarker.current === marker) return;
+    readMarker.current = marker;
+    void onRead(roomId, latestMessage).catch(() => {
+      if (readMarker.current === marker) readMarker.current = null;
+    });
+  }, [roomId, latestMessage, unread, onRead]);
   useEffect(() => {
     let alive = true;
     let reading = false;
@@ -114,7 +125,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, onStart, o
       <Action label="Create group" disabled={busy || !name.trim()} onPress={() =>
         act('create', { name }, (id) => { open({ id, name }); setName(''); })} />
       {groups.map((group) => <View style={styles.card} key={group.id}>
-        <Text style={styles.title}>{group.name}</Text>
+        <Text style={styles.title}>{group.name}{unread[group.id] ? ` · ${unread[group.id]} unread` : ''}</Text>
         <Action label={group.accepted ? 'Open group' : 'Accept invitation'} disabled={busy}
           onPress={() => group.accepted ? open(group) : act('accept', { room: group.id }, () => open(group))} />
         {!group.accepted && <Action label="Decline invitation" disabled={busy}
@@ -122,7 +133,7 @@ export function RidingGroups({ request, friends, routes, initialRoom, onStart, o
       </View>)}
     </> : <>
       <Action label="‹ All groups" onPress={() => { setRoom(null); setError(''); }} />
-      <Text accessibilityRole="header" style={styles.title}>{room.name}</Text>
+      <Text accessibilityRole="header" style={styles.title}>{details?.name || room.name}</Text>
       {details && <>
         <View style={styles.card}>
           <Text style={styles.title}>Group ride</Text>
