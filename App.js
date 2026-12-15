@@ -3497,12 +3497,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </SafeAreaView>
           </View>
         ) : (
-        <SafeAreaView style={['friends', 'routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
-          {['friends', 'routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
-          <View style={styles.libraryHeader}>
-            <Text style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Invite friends' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'friends' ? 'Friends' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
+        <SafeAreaView style={libraryView === 'friends' ? styles.friendsScreen : ['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
+          {['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
+          {libraryView !== 'friends' && <View style={styles.libraryHeader}>
+            <Text style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Invite friends' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
             <RoundBtn label="Back" onPress={closeLibrary} />
-          </View>
+          </View>}
           {libraryView === 'routes' && accountId && <View accessibilityRole="tablist" style={styles.routeTabs}>
             <PreviewToggle label="Saved routes" active={routesTab === 'saved'} role="tab" onPress={() => setRoutesTab('saved')} />
             <PreviewToggle label={routeNotices.length ? `Group rides · ${routeNotices.length}` : 'Group rides'}
@@ -3524,14 +3524,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount} onSupport={supportEmail ? openSupport : undefined}
-              renderProfileCard={(card, handle) => {
-                const hasXp = Number.isInteger(card.xp) && card.xp >= 0;
-                const rank = hasXp ? rideRank(card.xp) : { ...ROAD_RANKS[card.rank_level - 1], level: card.rank_level };
-                return <RiderProfileCard profile={{ name: card.display_name || `@${handle}` }}
-                  handle={card.display_name ? handle : null} rank={rank} roads={hasXp ? card.xp : null}
-                  photo={card.avatar_jpeg ? `data:image/jpeg;base64,${card.avatar_jpeg}` : undefined} />;
-              }} />
+            <FriendsPanel onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+              onSupport={supportEmail ? openSupport : undefined}
+              getRiderRank={(card) => {
+                if (Number.isInteger(card.xp) && card.xp >= 0) return rideRank(card.xp);
+                const tier = ROAD_RANKS[card.rank_level - 1];
+                return tier ? { ...tier, level: card.rank_level } : null;
+              }}
+              renderRankBadge={(rank) => <RankBadge rank={rank} compact />} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
           ) : accountId && (libraryView === 'profile' || libraryView === 'profileRanks') ? (
@@ -4258,15 +4258,16 @@ function RecapMap({ lines, paths, mapStyle, thumbnail = false }) {
   );
 }
 
-function RankBadge({ rank }) {
+function RankBadge({ rank, compact = false }) {
+  const color = compact ? '#27D4F2' : rank.color;
   return (
-    <View accessible accessibilityLabel={`Rank ${rank.name}, level ${rank.level}`} style={styles.rankBadge}>
-      <Svg width={76} height={84} viewBox="0 0 76 84" accessible={false}>
+    <View accessible accessibilityLabel={`Rank ${rank.name}, level ${rank.level}`} style={compact ? { width: 46, height: 51, alignItems: 'center', justifyContent: 'center' } : styles.rankBadge}>
+      <Svg width={compact ? 46 : 76} height={compact ? 51 : 84} viewBox="0 0 76 84" accessible={false}>
         <Path d="M38 4 69 16v28c0 16-12 28-31 36C19 72 7 60 7 44V16Z"
-          fill="#292331" stroke={rank.color} strokeWidth={2} />
-        <Path d="M16 24 38 15l22 9M24 57l14 8 14-8" fill="none" stroke={rank.color} strokeWidth={2} opacity={0.6} />
+          fill={compact ? "#102632" : "#292331"} stroke={color} strokeWidth={compact ? 3 : 2} />
+        <Path d="M16 24 38 15l22 9M24 57l14 8 14-8" fill="none" stroke={color} strokeWidth={2} opacity={0.6} />
       </Svg>
-      <Text style={[styles.rankLevel, { color: rank.color }]}>{rank.level}</Text>
+      <Text style={[styles.rankLevel, { color }, compact && { fontSize: 22 }]}>{rank.level}</Text>
     </View>
   );
 }
@@ -5575,6 +5576,7 @@ const styles = StyleSheet.create({
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   friendsRoot: { flex: 1 },
+  friendsScreen: { flex: 1, backgroundColor: '#0B1119' },
   invitePanel: { flex: 1 },
   inviteFooter: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 12 },
   routeTabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 8 },
