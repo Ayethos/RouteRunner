@@ -1,6 +1,6 @@
 import { RidingGroups } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 
 export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
@@ -279,7 +279,6 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
   }, [requestSocial]);
   const unreadGroups = Object.values(groupUnread).reduce((total, count) => total + count, 0);
   const [openingRoom, setOpeningRoom] = useState(initialRoom);
-  const [insideRoom, setInsideRoom] = useState(Boolean(initialRoom));
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -365,20 +364,22 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
     </View>
   );
   const showGroups = !page && !showReportInbox && !showPhotoQueue && tab === 'Groups';
+  const insideRoom = showGroups && Boolean(openingRoom);
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {!(showGroups && insideRoom) && <View style={blue.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel={page || showReportInbox || showPhotoQueue ? 'Back to Friends' : 'Back'}
+      <View style={blue.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel={insideRoom ? 'Back to Groups' : page || showReportInbox || showPhotoQueue ? 'Back to Friends' : 'Back'}
           onPress={() => {
-            if (showReportInbox) setShowReportInbox(false);
+            if (insideRoom) { Keyboard.dismiss(); setOpeningRoom(null); }
+            else if (showReportInbox) setShowReportInbox(false);
             else if (showPhotoQueue) { setShowPhotoQueue(false); void change(); }
             else if (page) returnToList();
             else onBack();
           }} style={blue.iconButton}>
           <FriendsIcon name="back" color="#F5F8FC" />
         </Pressable>
-        <Text accessibilityRole="header" style={blue.title}>{page || 'Friends'}</Text>
-        {!page && !showReportInbox && !showPhotoQueue && (
+        <Text accessibilityRole="header" numberOfLines={1} style={blue.title}>{insideRoom ? openingRoom.name : page || 'Friends'}</Text>
+        {!insideRoom && !page && !showReportInbox && !showPhotoQueue && (
           <Pressable accessibilityRole="button" style={blue.add} onPress={() => {
             setMessage('');
             setPage('Add friend');
@@ -386,7 +387,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
             <Text style={blue.addText}>{incoming ? `Add friend (${incoming})` : 'Add friend'}</Text>
           </Pressable>
         )}
-      </View>}
+      </View>
       {showReportInbox ? (
         <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />
       ) : showPhotoQueue ? (
@@ -396,7 +397,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           {!insideRoom && tabs}
           <RidingGroups request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
-            initialRoom={openingRoom} onRoomChange={setInsideRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
+            room={openingRoom} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>
       ) : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={blue.content}
         refreshControl={!page ? <RefreshControl refreshing={busy} onRefresh={() => change()}
