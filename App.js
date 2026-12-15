@@ -1277,6 +1277,17 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     })),
   };
   const [rerouteStatus, setRerouteStatus] = useState(null);
+  const navigationRevision = useRef(0);
+
+  const stopDirections = () => {
+    navigationRevision.current += 1;
+    pendingNavigationStops.current = null;
+    setNavigation(null);
+    setRerouteStatus(null);
+    setStopSearch(null);
+    setRoomMeetup(null);
+    setRoomRide(null);
+  };
 
   const activeLines = navigation?.lines;
   const arrived = navigation?.arrived;
@@ -1287,6 +1298,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     if (!activeLines || arrived) return;
     let active = true;
+    const revision = navigationRevision.current;
     let previousFix;
     let offRouteFixes = 0;
     let lastRequest = 0;
@@ -1295,6 +1307,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     pendingNavigationStops.current = { lines: activeLines, remaining };
     let progress = 0;
     const timer = setInterval(async () => {
+      if (revision !== navigationRevision.current) return;
       const fix = navigationFix.current;
       if (!fix || fix === previousFix || Date.now() - fix.timestamp > 10_000) return;
       const gapSeconds = previousFix ? (fix.timestamp - previousFix.timestamp) / 1000 : 0;
@@ -1316,7 +1329,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         setRerouteStatus('Finding a new route…');
         try {
           const updated = await buildDirections(point, remaining, undefined, throughStops, directionPreferences);
-          if (!active) return;
+          if (!active || revision !== navigationRevision.current) return;
           if (!offRouteFixes) {
             setRerouteStatus(null);
             return;
@@ -1325,7 +1338,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           setNavigation((state) => state?.lines === activeLines ? updated : state);
           setRerouteStatus(null);
         } catch {
-          if (active) setRerouteStatus('Could not reroute. Retrying if you stay off route.');
+          if (active && revision === navigationRevision.current) setRerouteStatus('Could not reroute. Retrying if you stay off route.');
         } finally {
           rerouting = false;
         }
@@ -2006,7 +2019,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     ridingRef.current = false;
     friends.stop();
     void liveGroup.exit().catch(() => {});
-    setRoomMeetup(null);
+    stopDirections();
     setRiding(false);
     liveDiscoveryRef.current = { lines: [] };
     setLiveDiscoveryLines([]);
@@ -2237,6 +2250,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Already on the route', 'Choose a different stop.');
       return;
     }
+    const revision = navigationRevision.current;
     stopRouteRequest.current = true;
     setSavingRoute(true);
     try {
@@ -2246,6 +2260,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         planDirectionsRoute(here, remaining, navigation.throughStops, preferences),
         buildDirections(here, stops, undefined, true, preferences),
       ]);
+      if (revision !== navigationRevision.current) return;
       if (!updated) {
         Alert.alert('No route via that stop', 'Try another place. Your current route is still active.');
         return;
@@ -2255,7 +2270,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setStopSearch((state) => state?.place === place
         ? { ...state, review: { updated, extra, here, lines: navigation.lines, remaining } } : state);
     } catch {
-      Alert.alert('Could not plan that stop', 'Try again when your connection is available.');
+      if (revision === navigationRevision.current) Alert.alert('Could not plan that stop', 'Try again when your connection is available.');
     } finally {
       stopRouteRequest.current = false;
       setSavingRoute(false);
@@ -2578,6 +2593,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const lastPoint = (route.lines ?? [route.line]).at(-1)?.at(-1);
     const remaining = route.waypoints?.slice(1) ?? (lastPoint ? [lastPoint] : []);
     if (!remaining.length) return;
+    const revision = navigationRevision.current;
     savingRouteRef.current = true;
     setSavingRoute(true);
     try {
@@ -2590,6 +2606,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!route.activeRoom && !route.loop && previewStart && distM(here, previewStart) > 150) {
         const stops = route.keepMapStart ? [previewStart, ...remaining] : remaining;
         const updated = await planDirectionsRoute(here, stops, stops.length > 1, preferences);
+        if (revision !== navigationRevision.current) return;
         if (!updated.lines.length) {
           Alert.alert('No route from your location', 'Try a different destination or toll setting.');
           return;
@@ -2606,6 +2623,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const stops = route.activeRoom && previewStart && distM(here, previewStart) > 50 ? [previewStart, ...remaining] : remaining;
       const groupPreferences = route.activeRoom ? { ...preferences, mode: route.mode, avoidTolls: route.avoidTolls } : preferences;
       const directions = await buildDirections(here, stops, planned, Boolean(route.loop) || stops.length > 1, groupPreferences);
+      if (revision !== navigationRevision.current) return;
       if (!directions) {
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
@@ -2623,7 +2641,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         void requestSocial('room:status', { room: route.activeRoom.id, revision: route.activeRoom.revision, status: 'riding' }).catch(() => {});
       }
     } catch {
-      Alert.alert('Could not start directions', 'Check your connection and try again.');
+      if (revision === navigationRevision.current) Alert.alert('Could not start directions', 'Check your connection and try again.');
     } finally {
       savingRouteRef.current = false;
       setSavingRoute(false);
@@ -3153,7 +3171,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {navigation ? (
-          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={() => { setNavigation(null); setRoomMeetup(null); }} onAddStop={openStopSearch} onLocate={() => setFollow(true)} following={follow} />
+          <NavigationPanel navigation={navigation} rerouteStatus={rerouteStatus} onEnd={stopDirections} onAddStop={openStopSearch} onLocate={() => setFollow(true)} following={follow} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <Pressable accessibilityRole="button" accessibilityLabel="Open side menu" style={styles.round}
