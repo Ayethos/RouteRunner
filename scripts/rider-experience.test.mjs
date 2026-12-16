@@ -12,7 +12,7 @@ const { filtered } = await import(
 );
 const app = await source('App');
 const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
-const { distM, overview } = await import(
+const { distM, zoneOverlay, overview } = await import(
   uri(
     [
       'const toRad=v=>v*Math.PI/180;',
@@ -20,7 +20,7 @@ const { distM, overview } = await import(
       section('function routeOffsets(', 'function remainingRouteLines'),
       section('function offsetPoint(', 'async function planDirectionsRoute'),
       section('const LOOP_MODES =', 'const exploreShade ='),
-      'let planRoadRoute;export {distM};export function overview(mock,minutes,avoid,stop,progress){planRoadRoute=mock;return findExploreOverview([153,-27],[],[],0,avoid,minutes.map(minutes=>({minutes})),progress,stop)}',
+      'let planRoadRoute;export {distM,zoneOverlay};export function overview(mock,minutes,avoid,stop,progress){planRoadRoute=mock;return findExploreOverview([153,-27],[],[],0,avoid,minutes.map(minutes=>({minutes})),progress,stop)}',
     ].join('\n'),
   )
 );
@@ -108,4 +108,28 @@ test('Explore limits retries after a rate limit', async () => {
   assert.equal(n, 4);
   assert.equal(result.failed, true);
   assert.equal(result.options.length, 0);
+});
+test('Zone circles use saved metres, close at the date line and omit labels', () => {
+  const zones = [100, 250, 500, 1000].map((radius, i) => ({
+    kind: 'Home', point: i === 3 ? [179.999, 60] : [153.03, -27.46], radius,
+  }));
+  const { features } = zoneOverlay(zones, true);
+  assert.equal(features.length, zones.length);
+  features.forEach(({ geometry, properties }, index) => {
+    assert.deepEqual(properties, {});
+    const [ring] = geometry.coordinates;
+    assert.deepEqual(ring[0], ring.at(-1));
+    for (const point of ring) {
+      assert.ok(Math.abs(distM(zones[index].point, point) - zones[index].radius) < 0.01);
+      assert.ok(Math.abs(point[0] - zones[index].point[0]) < 1);
+    }
+  });
+});
+test('Hiding circles leaves the same zone protected and removes all overlay data', async () => {
+  const { hidden } = await import(uri(await source('privacyGeometry')));
+  const zones = [{ kind: 'Work', radius: 250, point: [153, -27] }];
+  assert.deepEqual(zoneOverlay(zones, false).features, []);
+  assert.deepEqual(zoneOverlay(null, true).features, []);
+  assert.ok(hidden(zones, zones[0].point));
+  assert.equal(zoneOverlay(zones, true).features.length, 1);
 });

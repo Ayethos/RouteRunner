@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Switch, Text, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { validZones, hidden, radii } from './privacyGeometry';
 import { ink, ui, StateCard, useNestedBack, feedback } from './Design';
@@ -7,6 +7,32 @@ import { ink, ui, StateCard, useNestedBack, feedback } from './Design';
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 export function useZones(accountId, gps) {
   const key = 'privacy.v1.' + (accountId || 'guest');
+  // The display preference never changes protection or the stored zone list.
+  const displayKey = key + '.overlay';
+  const [display, setDisplay] = useState({});
+  const writingDisplay = useRef(false);
+  useEffect(() => {
+    let active = true;
+    SecureStore.getItemAsync(displayKey, options).then(value => {
+      if (active) setDisplay({ key: displayKey, visible: value === null || value === '1' });
+    }).catch(() => {
+      if (active) setDisplay({ key: displayKey, visible: false });
+    });
+    return () => { active = false; };
+  }, [displayKey]);
+  const showZones = display.key === displayKey && display.visible;
+  const toggleZones = async visible => {
+    if (writingDisplay.current || display.key !== displayKey) return;
+    writingDisplay.current = true;
+    setDisplay({ key: displayKey, visible, busy: true });
+    try {
+      await SecureStore.setItemAsync(displayKey, visible ? '1' : '0', options);
+      setDisplay({ key: displayKey, visible });
+    } catch {
+      setDisplay(display);
+      Alert.alert('Could not save map preference', 'Your privacy zones are still active.');
+    } finally { writingDisplay.current = false; }
+  };
   const [record, setRecord] = useState({});
   const [attempt, retry] = useState(0);
   const saving = useRef(false);
@@ -46,7 +72,8 @@ export function useZones(accountId, gps) {
     },
     get current() { return this.blocked ? null : gps.current; },
   }), [gps]);
-  return { zones, social, save, error: record.key === key && record.error, reload: () => retry(n => n+1) };
+  return { zones, social, save, showZones, toggleZones, displayBusy: display.key !== displayKey || !!display.busy,
+    error: record.key === key && record.error, reload: () => retry(n => n+1) };
 }
 
 export function ZoneEditor({ privacy, shortcuts, near, cache, Search, Button, backRef }) {
@@ -64,6 +91,14 @@ export function ZoneEditor({ privacy, shortcuts, near, cache, Search, Button, ba
   return <View style={ui.card}>
     <Text style={ui.title}>Privacy zones</Text>
     <Text style={ui.detail}>Hide live pins and pause encounters here. Sharing resumes outside if enabled. Shared images omit these roads. Plans crossing a zone can’t be sent.</Text>
+    {!draft && <>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}>
+        <Text style={[ui.label, { flex: 1 }]}>Show privacy zones on map</Text>
+        <Switch accessibilityLabel="Show privacy zones on map" value={privacy.showZones}
+          onValueChange={privacy.toggleZones} disabled={privacy.displayBusy} trackColor={{ true: '#087F96' }} />
+      </View>
+      <Text style={ui.detail}>Only you see the circles. Hiding them keeps your zones active.</Text>
+    </>}
     {draft ? <>
       <Search title={draft.kind} near={near} cache={cache} selected={draft.place} placeholder="Search for an address"
         onSelect={place => edit({ ...draft, place })} />
