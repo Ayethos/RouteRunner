@@ -9,7 +9,7 @@ import {
   Alert,
   PanResponder,
   Animated,
-  Keyboard,
+  Keyboard, Modal, SafeAreaView,
 } from 'react-native';
 import * as Picker from 'expo-image-picker';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -69,17 +69,22 @@ export function Photo({ id, api }) {
   }, [id]);
   if (!data) return <Text style={ui.detail}>{error ? 'Image unavailable' : 'Loading photo…'}</Text>;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Resize photo" onPress={() => expand(!expanded)}>
+    <Pressable accessibilityRole="button" accessibilityLabel="View full photo" onPress={() => expand(!expanded)}>
       <Image
         resizeMode="contain"
         style={{
-          width: expanded ? 240 : 168,
-          height: expanded ? 270 : 144,
+          width:168,
+          height:144,
           borderRadius: 12,
           backgroundColor: ink.canvas,
         }}
         source={{ uri: 'data:image/jpeg;base64,' + data }}
       />
+      {expanded&&<Modal onRequestClose={()=>expand(false)} animationType="fade">
+      <SafeAreaView style={{flex:1,backgroundColor:'black'}}>
+        <Image resizeMode="contain" style={{flex:1}} source={{uri:'data:image/jpeg;base64,'+data}}/>
+        <Button label="Close" onPress={()=>expand(false)}/>
+      </SafeAreaView></Modal>}
     </Pressable>
   );
 }

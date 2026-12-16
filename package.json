@@ -4,6 +4,8 @@
   "main": "expo/AppEntry.js",
   "scripts": { "start": "expo start --dev-client" },
   "dependencies": {
+    "mp4-muxer": "5.2.2",
+    "expo-speech": "~13.0.1",
     "gifenc": "1.0.3",
     "base64-js": "1.5.1",
     "@maplibre/maplibre-react-native": "^10.0.0",

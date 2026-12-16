@@ -31,6 +31,7 @@ export function groupsAtFinish(sessions, metres, now) {
   for (const s of sessions) {
     const row = rows.get(s.revision) ?? {
       room: s.room,
+      name: s.name,
       revision: s.revision,
       metres: 0,
       roads: 0,

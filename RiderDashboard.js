@@ -1,3 +1,5 @@
+import {Bike,InsightsPanel} from './ProfileHighlights';
+import {pickImage} from './GroupTools';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -362,7 +364,7 @@ function Collection({ stats, roads }) {
   );
 }
 
-function Garage({ shelf, backRef }) {
+function Garage({ shelf, backRef,history }) {
   const [draft, edit] = useState(null);
   const {
     data: { bikes },
@@ -384,6 +386,8 @@ function Garage({ shelf, backRef }) {
     return (
       <View style={ui.card}>
         <Text style={ui.title}>{draft.id ? 'Edit motorcycle' : 'Add motorcycle'}</Text>
+        <Button label={draft.photo?'Change photo':'Add photo'} onPress={async()=>{try{const photo=await pickImage(true);if(photo)edit(d=>d?{...d,photo}:null)}catch{Alert.alert('Photo unavailable')}}}/>
+        {draft.photo&&<Button label="Remove photo" onPress={()=>edit({...draft,photo:null})}/>}
         {Object.entries({ model: 'Make and model', year: 'Year (optional)', name: 'Nickname (optional)' }).map(
           ([key, label]) => (
             <View key={key}>
@@ -407,7 +411,7 @@ function Garage({ shelf, backRef }) {
           label="Save motorcycle"
           disabled={!valid || busy}
           onPress={() => {
-            const bike = { id: draft.id || String(Date.now()), model, year, name: draft.name.trim() };
+            const bike = { photo:draft.photo,id: draft.id || String(Date.now()), model, year, name: draft.name.trim() };
             void persist(draft.id ? bikes.map((b) => (b.id === draft.id ? bike : b)) : [...bikes, bike]);
           }}
         />
@@ -441,6 +445,7 @@ function Garage({ shelf, backRef }) {
             <View style={s.grow}>
               {i === 0 && <Text style={[s.small, { color: ink.live }]}>PRIMARY BIKE</Text>}
               <Text style={ui.title}>{bike.name || bike.model}</Text>
+              <Text style={ui.detail}>{km(history.filter(r=>r.bikeId===bike.id).reduce((n,r)=>n+(r.meters||0),0))} recorded</Text>
               {bike.name || bike.year ? (
                 <Text style={ui.detail}>
                   {[bike.year, bike.name ? bike.model : null].filter(Boolean).join(' ')}
@@ -484,7 +489,7 @@ function Button({ primary, danger, label, disabled, onPress }) {
   );
 }
 
-export default function RiderDashboard({
+export default function RiderDashboard({request,
   shelf,
   owner,
   profile,
@@ -539,6 +544,7 @@ export default function RiderDashboard({
           style={{ gap: 8 }}
         >
           <Progress rank={rank} />
+          <Bike bike={data.bikes[0]}/>
         </Pressable>
       </View>
       <View style={s.row} accessibilityRole="tablist">
@@ -561,7 +567,7 @@ export default function RiderDashboard({
         ))}
       </View>
       {tab === 'Garage' ? (
-        <Garage shelf={shelf} backRef={backRef} />
+        <Garage history={stats.history} shelf={shelf} backRef={backRef} />
       ) : historyStatus !== 'ready' ? (
         <StateCard
           title={historyStatus === 'loading' ? 'Loading rides…' : 'Ride history unavailable'}
@@ -570,6 +576,7 @@ export default function RiderDashboard({
         />
       ) : (
         <>
+          <InsightsPanel stats={stats} rank={rank} shelf={shelf} zones={zones} request={request} collection={tab==='Awards'}/>
           {tab === 'Awards' ? (
             <Collection stats={stats} roads={rank.xp} />
           ) : (
