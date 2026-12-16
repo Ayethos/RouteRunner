@@ -1,3 +1,4 @@
+import { ui, ink, StateCard, feedback, useNestedBack } from './Design';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
@@ -63,6 +64,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
       const payload = { ...key };
       if (!activeRide.viewOnly) {
         Object.assign(payload, groupUpdate(activeRide, fix, sent, eta.current));
+        if (fixRef.blocked) { payload.private = true; delete payload.eta; }
         if (fix && fix.timestamp === lastFix) {
           delete payload.lon;
           delete payload.lat;
@@ -79,7 +81,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
           const elapsed = Date.now() - sent;
           if (elapsed >= 12000) { publish('offline'); return; }
           const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed);
-          const visible = Boolean(activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
+          const visible = Boolean(!fixRef.blocked && activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
           const lobby = result.lobby && { ...result.lobby, attendance: result.lobby.attendance.map(row => ({
             ...row, active: row.active && row.ttl * 1000 > elapsed,
           })) };
@@ -113,7 +115,7 @@ function when(value) {
 const rideStatuses = { going: 'Going', en_route: 'On the way', arrived: 'Arrived', riding: 'Riding' };
 const emptyFix = { current: null };
 
-export function RidingGroups({ request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ backRef, request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState(null);
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
@@ -223,7 +225,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
       } finally { reading = false; }
     };
     void refresh();
-    const timer = setInterval(refresh, 3000);
+    const timer = setInterval(refresh, roomId ? 3000 : 12000);
     const listener = AppState.addEventListener('change', state => {
       if (state === 'active') void refresh();
       else setFresh(false);
@@ -269,6 +271,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   };
 
   const chooseSection = (item) => {
+    if (item !== section) feedback();
     Keyboard.dismiss();
     setSelectedMember(null);
     setSection(item);
@@ -384,8 +387,14 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   </>;
   const visibleGroups = (groups ?? []).filter(group => !invitation || group.id === invitation.id)
     .sort((a, b) => Number(a.accepted) - Number(b.accepted) || (unread[b.id] || 0) - (unread[a.id] || 0));
+  useNestedBack(backRef, busy ? () => {} : selectedMember ? () => setSelectedMember(null)
+    : section === 'Ride' && preview ? () => setPreview(null) : section === 'Ride' && picker ? cancelEdit
+    : section === 'Members' && inviting ? () => setInviting(false)
+    : section === 'Members' && manage ? () => setManage(false) : section === 'Ride' && showMap ? () => setShowMap(false)
+    : creating ? () => setCreating(false) : null);
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-    {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
+    {!groups && !error && <StateCard title="Loading groups…" loading />}
+    {error ? <StateCard title="Groups unavailable" detail={error} retry={() => { setError(''); setRefresh(n => n+1); }} /> : null}
       {invitation && <Action label="All groups" onPress={() => onRoomChange(null)} />}
       {invitation && !visibleGroups.length && <Text style={styles.text}>{groups ? 'This invitation may have expired.' : 'Loading invitation…'}</Text>}
       {!invitation && !creating && <Action primary label="+ New group" onPress={() => setCreating(true)} />}
@@ -450,7 +459,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      {!details && !error && <Text style={styles.text}>Loading group…</Text>}
+      {!details && !error && <StateCard loading title="Loading group…" />}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
 
@@ -513,7 +522,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
             {[...new Set([...viewerPins.map(pin => pin.handle), ...attendance.map(row => row.handle)])].map(handle => {
               const pin = viewerPins.find(item => item.handle === handle);
               const row = attendance.find(item => item.handle === handle);
-              const label = pin ? pin.moving === true ? 'Moving' : pin.moving === false ? 'Stopped or slow' : 'Live' : '';
+              const label = pin ? pin.stale ? 'Last seen' : pin.moving === true ? 'Moving' : pin.moving === false ? 'Stopped or slow' : 'Live' : '';
               return <Pressable key={handle} style={styles.rider} accessibilityRole={pin ? 'button' : 'text'}
                 disabled={!pin || busy || rideTools.inRide} onPress={() => Alert.alert('Catch up to @' + handle + '?',
                   'Directions go to a fixed spot. Their pin keeps updating. ' + (share ? 'Your live pin will be shared.' : 'Your pin stays hidden.'), [
@@ -740,12 +749,12 @@ const styles = StyleSheet.create({
   sender: { color: '#FFABD6', fontSize: 13, fontWeight: '700' },
   fill: { flex: 1 },
   hidden: { display: 'none' },
-  primary: { backgroundColor: '#70DCFF', alignItems: 'center', minHeight: 50 },
-  primaryLabel: { color: '#091923', fontWeight: '800', fontSize: 16 },
+  primary: ui.primary,
+  primaryLabel: { color: ink.onAccent, fontWeight: '800', fontSize: 16 },
   hero: { fontSize: 23, fontWeight: '800', color: '#fff' },
   eyebrow: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, color: '#62DDF4' },
-  note: { color: '#BDBDC7', fontSize: 14, lineHeight: 19 },
-  live: { color: '#67F4BF', fontWeight: '700', fontSize: 14 },
+  note: ui.detail,
+  live: { color: ink.live, fontWeight: '700', fontSize: 14 },
   rider: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderTopColor: '#3B3B40', borderTopWidth: 1 },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#738392' },
   green: { backgroundColor: '#67F4BF' },
@@ -776,11 +785,11 @@ const styles = StyleSheet.create({
   delivery: { color: '#C3C3CA', fontSize: 12 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', paddingVertical: 8, gap: 8 },
   composerInput: { flex: 1, maxHeight: 110, backgroundColor: '#1E1E22' },
-  card: { backgroundColor: '#1E1E22', padding: 14, borderRadius: 16, gap: 10 },
+  card: ui.card,
   title: { color: '#fff', fontWeight: '800', fontSize: 18 },
   text: { color: '#F5F5F7', fontSize: 15 },
   author: { color: '#F6F6F8', fontWeight: '700', fontSize: 15 },
   input: { color: '#fff', borderColor: '#484851', borderWidth: 1, borderRadius: 10, minHeight: 44, padding: 10 },
-  button: { alignItems: 'center', minHeight: 46, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#303036' },
+  button: { ...ui.action, paddingHorizontal: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

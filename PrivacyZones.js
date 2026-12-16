@@ -1,0 +1,95 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Pressable, Text, View } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import { validZones, hidden, radii } from './privacyGeometry';
+import { ink, ui, StateCard, useNestedBack, feedback } from './Design';
+
+const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+export function useZones(accountId, gps) {
+  const key = 'privacy.v1.' + (accountId || 'guest');
+  const [record, setRecord] = useState({});
+  const [attempt, retry] = useState(0);
+  const saving = useRef(false);
+  const current = useRef(null);
+  const zones = record.key === key ? record.zones : null;
+  current.current = zones;
+  useEffect(() => {
+    let alive = true;
+    SecureStore.getItemAsync(key, options).then(raw => {
+      const list = raw === null ? [] : JSON.parse(raw);
+      if (!validZones(list)) throw Error();
+      if (alive) setRecord({ key, zones: list });
+    }).catch(() => { if (alive) setRecord({ key, error: true }); });
+    return () => { alive = false; current.current = null; };
+  }, [key, attempt]);
+  const save = async list => {
+    if (!zones || saving.current || !validZones(list)) return false;
+    saving.current = true;
+    setRecord({ key, busy: true });
+    current.current = null;
+    try {
+      await SecureStore.setItemAsync(key, JSON.stringify(list), options);
+      setRecord({ key, zones: list });
+      feedback(true);
+      return true;
+    } catch {
+      setRecord({ key, error: true });
+      Alert.alert('Changes not saved', 'Sharing is paused. Reload your saved zones and try again.');
+      return false;
+    } finally { saving.current = false; }
+  };
+  const social = useMemo(() => ({
+    get blocked() {
+      const fix = gps.current;
+      return !current.current || Boolean(current.current.length && (!fix || !Number.isFinite(fix.accuracy) ||
+        fix.accuracy <= 0 || fix.accuracy > 35 || hidden(current.current, fix.point, fix.point, fix.accuracy)));
+    },
+    get current() { return this.blocked ? null : gps.current; },
+  }), [gps]);
+  return { zones, social, save, error: record.key === key && record.error, reload: () => retry(n => n+1) };
+}
+
+export function ZoneEditor({ privacy, shortcuts, near, cache, Search, Button, backRef }) {
+  const [draft, edit] = useState(null);
+  const { zones, save, error, reload } = privacy;
+  useNestedBack(backRef, draft ? () => edit(null) : null);
+  if (!zones) return <StateCard loading={!error} title={error ? 'Sharing paused' : 'Checking privacy zones…'}
+    detail={error ? 'Unlock your device and reload your saved zones.' : undefined} retry={error ? reload : null} />;
+  const apply = async next => { if (await save(next)) edit(null); };
+  const begin = (kind, index = -1) => {
+    const previous = zones[index];
+    const place = previous ? { label: 'Saved centre', point: previous.point } : shortcuts[kind];
+    edit({ kind, index, place, radius: previous?.radius ?? 250 });
+  };
+  return <View style={ui.card}>
+    <Text style={ui.title}>Privacy zones</Text>
+    <Text style={ui.detail}>Hide live pins and pause encounters here. Sharing resumes outside if enabled. Shared images omit these roads. Plans crossing a zone can’t be sent.</Text>
+    {draft ? <>
+      <Search title={draft.kind} near={near} cache={cache} selected={draft.place} placeholder="Search for an address"
+        onSelect={place => edit({ ...draft, place })} />
+      <Text style={ui.detail}>Hide within</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        {radii.map(radius => <Pressable key={radius} accessibilityRole="radio" accessibilityState={{ selected: draft.radius === radius }}
+          style={[ui.action, { paddingHorizontal: 10 }, draft.radius === radius && { borderColor: ink.navigation }]}
+          onPress={() => { feedback(); edit({ ...draft, radius }); }}>
+          <Text style={[ui.label, draft.radius === radius && { color: ink.navigation }]}>{radius === 1000 ? '1 km' : radius + ' m'}</Text>
+        </Pressable>)}
+      </View>
+      <Button primary label="Save zone" disabled={!draft.place?.point} onPress={() => {
+        const next = [...zones];
+        next[draft.index < 0 ? next.length : draft.index] = { kind: draft.kind, point: draft.place.point, radius: draft.radius };
+        void apply(next);
+      }} />
+      <Button label="Cancel" onPress={() => edit(null)} />
+      {draft.index >= 0 && <Button destructive label="Remove zone" onPress={() => Alert.alert('Remove privacy zone?',
+        'Live sharing can resume here immediately.', [{ text: 'Cancel' }, { text: 'Remove', style: 'destructive',
+          onPress: () => apply(zones.filter((_,i) => i !== draft.index)) }])} />}
+    </> : <>
+      {zones.map((zone, i) => <Button key={i} label={zone.kind + (zone.kind === 'Custom' ? ' ' + (i+1) : '') + ' · ' + zone.radius + ' m  ›'}
+        onPress={() => begin(zone.kind, i)} />)}
+      {zones.length < 10 && ['Home','Work','Custom'].filter(k => k === 'Custom' || !zones.some(z => z.kind === k))
+        .map(k => <Button key={k} label={'Add ' + k.toLowerCase() + ' zone'} onPress={() => begin(k)} />)}
+    </>}
+    <Text style={ui.detail}>Saved on this device only. Changing a shortcut won’t move a zone. Private history, discovery, earlier shares and photos are unchanged.</Text>
+  </View>;
+}

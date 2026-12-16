@@ -1,3 +1,4 @@
+import { ink, ui, BackSurface, BackButton } from './Design';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -482,9 +483,16 @@ export default function AccountGate({ children, backupActions }) {
 
   const openAccount = () => { setMode(null); setMessage(''); setAccountOpen(true); };
   const selectMode = (next) => { setMode(next); setRecoveryCode(''); setNeedsConfirmation(false); setMessage(''); setPassword(''); };
+  const goBack = () => {
+    if (busy) return;
+    if (mode) selectMode(mode === 'reset' || mode === 'forgot' ? 'signIn' : null);
+    else { setPassword(''); setAccountOpen(false); }
+  };
   const welcome = (
+    <BackSurface hardware onBack={accountOpen || mode ? goBack : null}>
     <SafeAreaView style={styles.screen}>
       {!session && <DiscoveryBackdrop />}
+      {(accountOpen || mode) && <BackButton disabled={busy} onPress={goBack} />}
       <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Image source={require('./icon.png')} style={[styles.icon, !session && !mode && styles.heroIcon]} />
@@ -521,7 +529,6 @@ export default function AccountGate({ children, backupActions }) {
                   )}
                   <Action primary label={mode === 'forgot' ? 'Send reset code' : 'Update password'} disabled={busy} onPress={recoverPassword} />
                   {mode === 'reset' && <Action label="Request another code" disabled={busy} onPress={() => selectMode('forgot')} />}
-                  <Action label="Back to sign in" disabled={busy} onPress={() => selectMode('signIn')} />
                 </>
               ) : mode ? (
                 <>
@@ -550,10 +557,10 @@ export default function AccountGate({ children, backupActions }) {
               {!accountOpen && mode && <Action disabled={busy} label="Try JOYRYDE as a guest" onPress={enterAsGuest} />}
             </>
           )}
-          {accountOpen && <Action disabled={busy} label="Back to map" onPress={() => { setPassword(''); setAccountOpen(false); }} />}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+    </BackSurface>
   );
   if (!ready) return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
   if (!guest && !session) return welcome;
@@ -751,17 +758,17 @@ function Action({ label, onPress, primary, destructive, disabled }) {
 
 const styles = StyleSheet.create({
   accountOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 30 },
-  screen: { flex: 1, backgroundColor: '#111114' },
+  screen: { flex: 1, backgroundColor: ink.canvas },
   backdrop: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
   heroIcon: { marginTop: 74 },
-  loading: { flex: 1, justifyContent: 'center', backgroundColor: '#111114' },
+  loading: { flex: 1, justifyContent: 'center', backgroundColor: ink.canvas },
   grow: { flex: 1 },
   content: { flexGrow: 1, justifyContent: 'center', padding: 24, gap: 14 },
   icon: { width: 76, height: 76, borderRadius: 18, marginBottom: 6 },
   title: { color: '#fff', fontSize: 35, fontWeight: '800' },
-  detail: { color: '#d4d4dc', fontSize: 16, lineHeight: 23 },
-  action: { minHeight: 52, borderWidth: 1, borderColor: '#4d4d57', borderRadius: 14, justifyContent: 'center', alignItems: 'center', padding: 10 },
-  primary: { backgroundColor: '#FF2D95', borderColor: '#FF2D95' },
+  detail: ui.detail,
+  action: ui.action,
+  primary: ui.primary,
   disabled: { opacity: 0.5 },
   destructive: { color: '#ff7b85' },
   actionText: { color: '#fff', fontWeight: '800', fontSize: 16, textAlign: 'center' },
