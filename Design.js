@@ -71,9 +71,22 @@ export function Reveal({children}) {
   },[y]);
   return <Animated.View style={{transform:[{translateY:y}]}}>{children}</Animated.View>;
 }
+function Skeleton(){
+ const alpha=useRef(new Animated.Value(1)).current;
+ useEffect(()=>{
+  let live=true,anim;
+  AccessibilityInfo.isReduceMotionEnabled().then(reduced=>{
+   if(!live||reduced)return;
+   const fade=toValue=>Animated.timing(alpha,{toValue,duration:650,useNativeDriver:true});
+   anim=Animated.loop(Animated.sequence([fade(.35),fade(1)]));anim.start();
+  }).catch(()=>{});
+  return()=>{live=false;anim?.stop()}
+ },[alpha]);
+ return <Animated.View style={{gap:7,opacity:alpha}}>{['72%','45%'].map(width=><View key={width} style={{height:10,width,borderRadius:6,backgroundColor:ink.line}}/>)}</Animated.View>
+}
 export function StateCard({title,detail,loading,retry}) {
   return <View style={ui.card} accessibilityLiveRegion="polite">
-    {loading && <ActivityIndicator color={ink.navigation}/>}
+    {loading && <Skeleton/>}
     <Text style={ui.title}>{title}</Text>
     {detail && <Text style={ui.detail}>{detail}</Text>}
     {retry && <Pressable accessibilityRole="button" style={ui.action} onPress={retry}><Text style={ui.label}>Try again</Text></Pressable>}
