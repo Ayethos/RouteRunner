@@ -1,3 +1,4 @@
+import { pausedDuration, readBatches } from './rideRecovery';
 import { ink, ui, BackButton, BackSurface, feedback, StateCard, Reveal, useNestedBack } from './Design';
 import { useZones, ZoneEditor } from './PrivacyZones';
 import { protectedPlan, publicLines } from './privacyGeometry';
@@ -941,6 +942,31 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const backgroundRideRef = useRef(false);
   const lastRecordedTime = useRef(0);
   const readLocationBatches = useRef(new Set());
+  const foregroundBuffer = useRef([]);
+  const recovering = useRef(true);
+  const pausedMs = useRef(0);
+  const recoveredSession = useRef(null);
+  const [recoveryRetry, retryRecovery] = useState(0);
+  const [recoveryFailed, setRecoveryFailed] = useState(false);
+  const [interrupted, setInterrupted] = useState(false);
+  const persistForeground = useCallback(() => {
+    const samples = foregroundBuffer.current.splice(0);
+    if (!samples.length) return;
+    const id = rideStartedAt.current;
+    const key = rideLocationKey(id) + ':batch:fg:' + samples[0].timestamp;
+    const write = backgroundWrites.then(() => AsyncStorage.setItem(key, JSON.stringify(samples)));
+    backgroundWrites = write.then(() => {
+      if (rideStartedAt.current === id) readLocationBatches.current.add(key);
+    }, () => {
+      if (rideStartedAt.current !== id) return;
+      foregroundBuffer.current.unshift(...samples);
+      setRecordingNotice('Checkpoint failed · check device storage');
+    });
+  }, []);
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => { if (state !== 'active') persistForeground(); });
+    return () => { listener.remove(); persistForeground(); };
+  }, [persistForeground]);
   const [pendingRideSave, setPendingRideSave] = useState(null);
   const [recordingNotice, setRecordingNotice] = useState(null);
   const [firstRideHint, setFirstRideHint] = useState(false);
@@ -1709,7 +1735,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const pt = [longitude, latitude];
       const recording = ridingRef.current && loc.timestamp >= rideStartedAt.current;
       if (recording && loc.timestamp <= lastRecordedTime.current) return;
-      if (GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
+      if (!loc.alreadyProcessed && GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
         const seconds = Math.floor(loc.timestamp / 1000);
         const rideId = recording ? rideStartedAt.current : null;
         const last = pendingSamples.current.at(-1);
@@ -1840,7 +1866,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 }
               }
             }
-            if (!backgroundRideRef.current) onLocation(location);
+            if (!backgroundRideRef.current && !recovering.current) {
+              if (ridingRef.current && location.timestamp > lastRecordedTime.current && accuracy > 0 && accuracy <= 30) {
+                foregroundBuffer.current.push({ timestamp: location.timestamp, coords: location.coords, alreadyProcessed: true });
+                if (foregroundBuffer.current.length === 1 && !lastRecordedTime.current) persistForeground();
+              }
+              onLocation(location);
+            }
           }
         );
         if (!active) sub.remove();
@@ -1856,7 +1888,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       clearTimeout(timeout);
       sub?.remove();
     };
-  }, [onLocation, trailLoaded, permission, preciseGps, gpsRetry]);
+  }, [onLocation, trailLoaded, permission, preciseGps, gpsRetry, persistForeground]);
 
   const drainBackground = useCallback(async () => {
     const startedAt = rideStartedAt.current;
@@ -1867,37 +1899,54 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!keys.length) return;
     const entries = await AsyncStorage.multiGet(keys);
     if (startedAt !== rideStartedAt.current || !ridingRef.current) return;
-    const locations = [];
-    for (const [key, raw] of entries) {
-      if (!raw || readLocationBatches.current.has(key)) continue;
-      locations.push(...JSON.parse(raw));
-      readLocationBatches.current.add(key);
+    const batch = readBatches(entries, readLocationBatches.current);
+    batch.locations.forEach(onLocation);
+    batch.keys.forEach(key => readLocationBatches.current.add(key));
+    if (batch.partial) {
+      rideMatchingFailed.current = true;
+      Alert.alert('Partial recording', 'Some GPS samples were unreadable. The rest of the ride was retained.');
     }
-    locations.sort((a, b) => a.timestamp - b.timestamp).forEach(onLocation);
   }, [onLocation]);
 
   useEffect(() => {
     if (!trailLoaded) return;
+    let alive = true;
+    recovering.current = true;
+    setRecoveryFailed(false);
     (async () => {
-      const draft = await AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY);
+      const [raw, draft] = await Promise.all([AsyncStorage.getItem(ACTIVE_RIDE_KEY), AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY)]);
+      if (!alive) return;
+      const session = raw ? JSON.parse(raw) : null;
+      if (session?.owner && session.owner !== trailKey) return;
       if (draft) {
-        setPendingRideSave(JSON.parse(draft));
+        const saved = JSON.parse(draft);
+        if (!saved.owner || saved.owner === trailKey) setPendingRideSave(saved);
         return;
       }
-      if (Platform.OS !== 'ios') return;
-      const raw = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
-      if (!raw || ridingRef.current || finishingRideRef.current) return;
-      const { startedAt, owner } = JSON.parse(raw);
-      if (owner != null && owner !== trailKey) return;
-      const active = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
-      if (ridingRef.current || finishingRideRef.current) return;
+      if (!session || ridingRef.current || finishingRideRef.current) return;
+      const { startedAt } = session;
+      if (!Number.isFinite(startedAt)) throw Error();
+      const active = Platform.OS === 'ios' && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
+      if (!alive) return;
       rideStartedAt.current = startedAt;
+      recoveredSession.current = session;
+      pausedMs.current = session.pausedMs ?? 0;
       backgroundRideRef.current = active;
       ridingRef.current = true;
-      setRiding(true);
       await drainBackground();
-    })().catch(() => {});
-  }, [trailLoaded, drainBackground]);
+      if (!alive) return;
+      if (!active) {
+        ridingRef.current = false;
+        setInterrupted(true);
+        return;
+      }
+      setRiding(true);
+      setRecordingNotice('Ride restored · recording solo');
+    })().then(() => { if (alive) recovering.current = false; }).catch(() => {
+      if (alive) { ridingRef.current = false; setRecoveryFailed(true); }
+    });
+    return () => { alive = false; };
+  }, [trailLoaded, drainBackground, trailKey, recoveryRetry]);
 
   useEffect(() => {
     if (!riding) return;
@@ -1910,15 +1959,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   // ride timer
   useEffect(() => {
     if (!riding) return;
-    const id = setInterval(async () => {
+    let ticks = 0, reading = false;
+    const id = setInterval(() => {
+      ticks++;
+      if (!backgroundRideRef.current && ticks % 5 === 0) persistForeground();
       if (latestSpeed.current && Date.now() - latestSpeed.current.timestamp > LIVE_SPEED_MAX_AGE_MS) setLiveSpeed(null);
-      if (backgroundRideRef.current) await drainBackground().catch(() => {});
+      if (backgroundRideRef.current && !reading && ticks % 3 === 0 && AppState.currentState === 'active') {
+        reading = true;
+        void drainBackground().catch(() => setRecordingNotice('GPS data delayed · retrying')).finally(() => { reading = false; });
+      }
       if (!ridingRef.current) return;
-      statsRef.current.seconds = Math.floor((Date.now() - rideStartedAt.current) / 1000);
+      statsRef.current.seconds = Math.floor((Date.now() - rideStartedAt.current - pausedMs.current) / 1000);
       setStats({ ...statsRef.current });
     }, 1000);
     return () => clearInterval(id);
-  }, [riding, drainBackground]);
+  }, [riding, drainBackground, persistForeground]);
 
   useEffect(() => {
     if (!trailLoaded || !GEOAPIFY_TEST_KEY) return;
@@ -1932,6 +1987,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, [trailLoaded, flushSamples, processMatches]);
 
   const startRide = async () => {
+    if (recovering.current || interrupted) { Alert.alert('Previous ride', 'Finish recovery before starting another ride.'); return; }
     if (!trailLoaded || ridingRef.current || finishingRideRef.current || pendingRideSave) return;
     if (locationFailed) {
       Alert.alert('GPS unavailable', 'Check Location Services, then tap Retry GPS.');
@@ -1948,33 +2004,36 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     if (GEOAPIFY_TEST_KEY && discoveryChoice === null) await askDiscoveryPermission();
     let backgroundEnabled = false;
-    let startedAt = Date.now();
-    if (Platform.OS === 'ios') {
-      try {
-        const existing = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
-        const owner = existing && JSON.parse(existing).owner;
-        if (owner && owner !== trailKey) {
-          finishingRideRef.current = false;
-          Alert.alert('Another ride is still recording', 'Return to the account that started it and finish the ride.');
-          return;
-        }
-        const { granted } = await Location.requestBackgroundPermissionsAsync();
-        startedAt = Date.now();
-        if (granted) {
-          await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey }));
+    let startedAt;
+    try {
+      const existing = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
+      const pending = await AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY);
+      if (existing || pending) {
+        finishingRideRef.current = false;
+        Alert.alert('Unfinished ride', 'Finish the ride on the account where it started.');
+        return;
+      }
+      const granted = Platform.OS === 'ios' &&
+        (await Location.requestBackgroundPermissionsAsync().catch(() => null))?.granted;
+      startedAt = Date.now();
+      await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey }));
+      if (granted) {
+        try {
           await Location.startLocationUpdatesAsync(BACKGROUND_TASK, {
-            accuracy: Location.Accuracy.BestForNavigation,
-            distanceInterval: 5,
+            accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 5,
             activityType: Location.ActivityType.AutomotiveNavigation,
-            pausesUpdatesAutomatically: false,
-            showsBackgroundLocationIndicator: true,
+            pausesUpdatesAutomatically: false, showsBackgroundLocationIndicator: true,
           });
           backgroundEnabled = true;
-        }
-      } catch {
-        await AsyncStorage.removeItem(ACTIVE_RIDE_KEY).catch(() => {});
+        } catch { /* Foreground checkpoints remain enabled. */ }
       }
+    } catch {
+      finishingRideRef.current = false;
+      Alert.alert('Can’t start recording', 'Check your device storage and try again.');
+      return;
     }
+    pausedMs.current = 0;
+    foregroundBuffer.current = [];
     flushSamples();
     backgroundRideRef.current = backgroundEnabled;
     hideFirstRideHint();
@@ -1999,6 +2058,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setStats({ ...statsRef.current });
     ridingRef.current = true;
     setRiding(true);
+    feedback();
     setFollow(true);
     finishingRideRef.current = false;
   };
@@ -2029,7 +2089,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       await AsyncStorage.getAllKeys().then((keys) => AsyncStorage.multiRemove([
         ACTIVE_RIDE_KEY, PENDING_RIDE_SAVE_KEY,
         ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`)),
-      ])).catch(() => {});
+      ]));
+      foregroundBuffer.current = [];
+      feedback(true);
       setPendingRideSave(null);
       setShareRide(null);
       setRideMenu(null);
@@ -2055,12 +2117,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (backgroundRideRef.current && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
         await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
       }
+      backgroundRideRef.current = false;
       await drainBackground();
     } catch {
       finishingRideRef.current = false;
       Alert.alert('Could not finish ride', 'Try ending the ride again.');
       return;
     }
+    persistForeground();
     backgroundRideRef.current = false;
     setRecordingNotice(null);
     ridingRef.current = false;
@@ -2073,12 +2137,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setRideEndPrompt(null);
     flushSamples();
     const date = Date.now();
+    await backgroundWrites;
     await matchQueue.current;
     const summary = {
+      owner: trailKey,
       ...statsRef.current,
       startedAt: rideStartedAt.current,
       date,
-      seconds: Math.floor((date - rideStartedAt.current) / 1000),
+      seconds: Math.max(0, Math.floor((date - rideStartedAt.current - pausedMs.current) / 1000)),
       line: rideLineRef.current,
       groupRides: [...joinedGroups.current],
       encounters: encounterRide.current === rideStartedAt.current,
@@ -2091,6 +2157,30 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
     };
     await saveFinishedRide(summary);
+  };
+
+  const restoreRide = async resume => {
+    if (!interrupted || recovering.current || finishingRideRef.current) return;
+    recovering.current = true;
+    try {
+      if (resume && !await ensureForegroundLocation()) {
+        Alert.alert('Location needed', 'Enable location access or save the recorded section.');
+        return;
+      }
+      const startedAt = rideStartedAt.current;
+      const resumedAt = Date.now();
+      const offset = pausedDuration(recoveredSession.current, lastRecordedTime.current, resumedAt);
+      if (resume) await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, pausedMs: offset, resumedAt }));
+      pausedMs.current = offset;
+      lastPtRef.current = null;
+      ridingRef.current = true;
+      setInterrupted(false);
+      setRiding(true);
+      if (resume) setRecordingNotice('Resumed solo · keep JOYRYDE open');
+      else await endRide();
+    } catch {
+      Alert.alert('Couldn’t restore ride', 'Check device storage and retry.');
+    } finally { recovering.current = false; }
   };
 
   const onMapPress = (event) => {
@@ -3529,6 +3619,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <Text style={styles.bannerText}>{matchingFailed ? 'Saved discoveries waiting to retry' : 'Matching saved discoveries…'}</Text>
           </View>
         )}
+        {recoveryFailed && <View style={styles.banner}>
+          <Text style={styles.bannerText}>Couldn’t restore your ride. Recording paused.</Text>
+          <Pressable accessibilityRole="button" style={styles.retryButton} onPress={() => retryRecovery(n => n + 1)}>
+            <Text style={styles.retryText}>Retry recovery</Text>
+          </Pressable>
+        </View>}
         {locationFailed && (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>GPS unavailable. Check Location Services.</Text>
@@ -3751,6 +3847,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           <Text style={styles.hint}>{draft.length ? `${draft.length}/12 waypoints` : 'Tap the map to add at least two waypoints'}</Text>
         )}
       </SafeAreaView>
+      <Modal transparent visible={interrupted} animationType="fade" onRequestClose={() => {}}>
+        <View style={styles.rideOptionsOverlay}>
+          <View style={ui.card}>
+            <Text style={ui.title}>Interrupted ride</Text>
+            <Text style={ui.detail}>{formatDistance(statsRef.current.meters)} recovered. Sharing is off. Keep JOYRYDE open if you resume.</Text>
+            <Pill primary label="Resume solo" onPress={() => restoreRide(true)} />
+            <Pill label="Save and finish" onPress={() => restoreRide(false)} />
+          </View>
+        </View>
+      </Modal>
       <Modal visible={Boolean(stopSearch)} transparent animationType="slide"
         onRequestClose={backStop}>
         <BackSurface onBack={backStop}>
