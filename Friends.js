@@ -394,8 +394,8 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
           }} style={blue.iconButton}>
           <FriendsIcon name="back" color="#F5F8FC" />
         </Pressable>
-        <Text accessibilityRole="header" numberOfLines={1} style={blue.title}>{insideRoom ? openingRoom.name : page || 'Friends'}</Text>
-        {!insideRoom && !page && !showReportInbox && !showPhotoQueue && (
+        <Text accessibilityRole="header" numberOfLines={1} style={blue.title}>{insideRoom ? openingRoom.name : showGroups ? 'Groups' : page || 'Friends'}</Text>
+        {!showGroups && !page && !showReportInbox && !showPhotoQueue && (
           <Pressable accessibilityRole="button" style={blue.add} onPress={() => {
             setMessage('');
             setPage('Add friend');
