@@ -39,7 +39,7 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
       if (!activeRide.viewOnly) {
         payload.phase = activeRide.phase;
         payload.private = !activeRide.share;
-        if (activeRide.share && fix && fix.timestamp !== lastFix && fix.timestamp <= sent && sent - fix.timestamp < 5000) {
+        if (activeRide.phase === 'riding' && activeRide.share && fix && fix.timestamp !== lastFix && fix.timestamp <= sent && sent - fix.timestamp < 5000) {
           payload.lon = Number(fix.point[0].toFixed(4));
           payload.lat = Number(fix.point[1].toFixed(4));
           if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
@@ -115,7 +115,10 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const invitation = selection?.invited ? selection : null;
   const room = invitation ? null : selection;
   const [departure, setDeparture] = useState(() => selection?.draftRoute ? rideTools.defaultDeparture() : null);
-  const [meetup, setMeetup] = useState(null);
+  const [meetup, setMeetup] = useState(() => selection?.draftRoute ? {
+    point: selection.draftRoute.waypoints[0], label: selection.draftRoute.originLabel, source: 'search',
+  } : null);
+  const [preview, setPreview] = useState(null);
   const [showMap, setShowMap] = useState(false);
   const roomId = room?.id;
   const [memberProfiles, setMemberProfiles] = useState(null);
@@ -239,6 +242,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
     setCreating(false);
     setExpanded(false);
     setDraft(null);
+    setPreview(null);
     setInviting(false);
     setMemberProfiles(null);
     setSelectedMember(null);
@@ -282,19 +286,27 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const meetupName = details?.meetup?.label || route?.originLabel || 'Route start';
   const edit = (nextRoute) => {
     const planned = details.departure_at ? new Date(details.departure_at) : null;
+    setPreview(null);
     setDraft(nextRoute);
     setEditingRevision(revision);
     setDeparture(!nextRoute && planned > new Date() ? planned : rideTools.defaultDeparture());
     setMeetup(nextRoute ? null : details.meetup);
     setPicker('plan');
   };
-  const cancelEdit = () => { setDraft(null); setPicker(null); };
+  const cancelEdit = () => { setPreview(null); setDraft(null); setPicker(null); };
   const updateRide = (action, args = {}) => act(action, { room: roomId, revision, ...args }, () => {
     cancelEdit();
     if (action !== 'status' && action !== 'withdraw') setDetails(null);
     setRefresh(n => n + 1);
   });
+  const review = () => act(null, null, async () => {
+    const prepared = await rideTools.prepareRoute(draft || route, meetup);
+    if (roomId !== currentRoom.current) return;
+    setPreview({ route: prepared, meetup, revision });
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  });
   const save = () => {
+    if (!preview || preview.revision !== revision || preview.meetup !== meetup) return;
     if (departure.getTime() < Date.now() - 60000) {
       Alert.alert('Choose a new departure', 'The selected time is in the past.');
       return;
@@ -303,8 +315,8 @@ export function RidingGroups({ request, friends, routes, room: selection, render
       cancelEdit();
       return;
     }
-    const post = () => updateRide(draft ? 'route' : 'plan', {
-      ...(draft && { route: draft }), meetup, departure_at: departure.toISOString(),
+    const post = () => updateRide('route', {
+      route: preview.route, meetup, reviewed: true, departure_at: departure.toISOString(),
     });
     if (!route) return post();
     Alert.alert('Update this ride?', 'This resets RSVPs and stops live sharing for the current plan.', [
@@ -428,13 +440,18 @@ export function RidingGroups({ request, friends, routes, room: selection, render
 
           <Text style={styles.hero}>{planRoute?.name}</Text>
           {editingRevision !== revision ? <Text style={styles.note}>This plan changed. Return to the ride to see the latest details.</Text> : <>
-            {rideTools.renderPlanFields({ departure, setDeparture, meetup, setMeetup, busy })}
-            <View style={styles.pinnedRide}>
-              <Text style={styles.author}>{when(departure)}</Text>
-              <Text style={styles.text}>Meet at {meetup?.label || planRoute?.originLabel || 'Route start'}</Text>
-              <Text style={styles.note}>{draft ? 'You’ll be marked as going.' : 'Everyone will need to RSVP again.'}</Text>
-            </View>
-            <Action primary label={busy ? 'Saving…' : draft ? 'Post ride to group' : 'Save ride details'} disabled={busy} onPress={save} />
+            {preview ? <>
+              <Text style={styles.title}>Everyone will see this route</Text>
+              {rideTools.renderMap(meetup.point, [], preview.route)}
+              <Text style={styles.text}>{meetup.label} · {when(departure)}</Text>
+              <Text style={styles.note}>Check every stop and the finish for private addresses.</Text>
+              <Action primary label={busy ? 'Posting…' : 'Share this route'} disabled={busy} onPress={save} />
+              <Action label="Edit details" disabled={busy} onPress={() => setPreview(null)} />
+            </> : <>
+              <Text style={styles.note}>Choose a public meetup. The group route starts there.</Text>
+              {rideTools.renderPlanFields({ departure, setDeparture, meetup, setMeetup, busy })}
+              <Action primary label={busy ? 'Preparing…' : 'Preview shared route'} disabled={busy || !meetup} onPress={review} />
+            </>}
           </>}
           <Action label="Cancel" disabled={busy} onPress={cancelEdit} />
         </View> : !route || picker === 'route' ? chooseRoute : <>
@@ -464,7 +481,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
               <Text style={[styles.text, styles.fill]}>Share live location</Text>
               <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
-            <Text style={styles.note}>{share ? 'Visible to this group during navigation, even in Ghost Mode.'
+            <Text style={styles.note}>{share ? 'Off to the meetup. Live on the group route or catch-up, even in Ghost Mode.'
               : 'Only ride status is shared with the group.'}</Text>
             {[meetupFirst, !meetupFirst].map((toMeet, index) => <Action key={String(toMeet)} primary={!index}
               label={starting === (toMeet ? 'meetup' : 'route') ? 'Getting directions…' : toMeet ? 'Navigate to meetup' : 'Start group route'} disabled={busy || live.state === 'closed'} onPress={() => start(toMeet)} />)}
