@@ -1,7 +1,8 @@
+import { SignatureLaunch, StaticLaunch } from './SignatureLaunch';
 import {watchInbox} from './Inbox';
 import { ink, ui, BackSurface, BackButton } from './Design';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
@@ -74,7 +75,20 @@ function errorMessage(error) {
   return 'Account service unavailable. Check your connection or continue as a guest.';
 }
 
-export default function AccountGate({ children, backupActions }) {
+export default function AccountGate(props) {
+  const [showLaunch, setShowLaunch] = useState(true);
+  const [canEnter, setCanEnter] = useState(false);
+  const allowEntry = useCallback(() => setCanEnter(true), []);
+  const dismiss = useCallback(() => setShowLaunch(false), []);
+  return (
+    <View style={styles.grow}>
+      <AccountContent {...props} allowEntry={allowEntry} showLaunch={showLaunch} />
+      {showLaunch && <SignatureLaunch ready={canEnter} onDone={dismiss} />}
+    </View>
+  );
+}
+
+function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   const [ready, setReady] = useState(false);
   const [guest, setGuest] = useState(false);
   const [session, setSession] = useState(null);
@@ -495,6 +509,9 @@ export default function AccountGate({ children, backupActions }) {
     if (mode) selectMode(mode === 'reset' || mode === 'forgot' ? 'signIn' : null);
     else { setPassword(''); setAccountOpen(false); }
   };
+  useEffect(() => {
+    if (ready && !session?.user?.id) allowEntry();
+  }, [ready, session?.user?.id, allowEntry]);
   const welcome = (
     <BackSurface hardware onBack={accountOpen || mode ? goBack : null}>
     <SafeAreaView style={styles.screen}>
@@ -569,11 +586,11 @@ export default function AccountGate({ children, backupActions }) {
     </SafeAreaView>
     </BackSurface>
   );
-  if (!ready) return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
+  if (!ready) return null;
   if (!guest && !session) return welcome;
   if (session?.user?.id) {
     return (
-      <RequiredHandle key={session.user.id} accountId={session.user.id} requestHandle={requestHandle}>
+      <RequiredHandle allowEntry={allowEntry} showLaunch={showLaunch} key={session.user.id} accountId={session.user.id} requestHandle={requestHandle}>
         {children(openAccount, session.user.id, requestHandle, requestSocial)}
         {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
       </RequiredHandle>
@@ -587,7 +604,7 @@ export default function AccountGate({ children, backupActions }) {
   );
 }
 
-function RequiredHandle({ accountId, requestHandle, children }) {
+function RequiredHandle({ accountId, requestHandle, children, allowEntry, showLaunch }) {
   const handleCacheKey = `verified-handle:v1:${accountId}`;
   const [stage, setStage] = useState('loading');
   const [draft, setDraft] = useState('');
@@ -643,9 +660,12 @@ function RequiredHandle({ accountId, requestHandle, children }) {
     }
   };
 
+  useEffect(() => {
+    if (stage !== 'loading') allowEntry();
+  }, [stage, allowEntry]);
   if (stage === 'ready') return children;
   if (stage === 'loading') {
-    return <SafeAreaView style={styles.loading}><ActivityIndicator color="#FF2D95" accessibilityLabel="Loading JOYRYDE" /></SafeAreaView>;
+    return showLaunch ? null : <StaticLaunch />;
   }
   return (
     <SafeAreaView style={styles.screen} accessibilityViewIsModal>
@@ -768,7 +788,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: ink.canvas },
   backdrop: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
   heroIcon: { marginTop: 74 },
-  loading: { flex: 1, justifyContent: 'center', backgroundColor: ink.canvas },
   grow: { flex: 1 },
   content: { flexGrow: 1, justifyContent: 'center', padding: 24, gap: 14 },
   icon: { width: 76, height: 76, borderRadius: 18, marginBottom: 6 },
