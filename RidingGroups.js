@@ -2,27 +2,52 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
-export function useRoomRide(request, activeRide, riding, fixRef) {
+function groupUpdate(ride, fix, now, etaSeconds) {
+  const payload = { phase: ride.phase, private: !ride.share };
+  const lobby = ride.phase === 'en_route' || ride.phase === 'arrived';
+  if (lobby) {
+    payload.lobby = true;
+    if (ride.phase === 'en_route' && etaSeconds > 0) payload.eta = Math.min(1440, Math.ceil(etaSeconds / 60));
+  }
+  if (!fix || fix.timestamp > now || now - fix.timestamp >= 5000) {
+    if (lobby) payload.phase = 'en_route';
+    return payload;
+  }
+  const point = fix.point.map(value => Number(value.toFixed(4)));
+  if (lobby) {
+    const distance = ride.distance(fix.point, ride.route.waypoints[0]);
+    if (distance > 75) payload.phase = 'en_route';
+    if (!Number.isFinite(fix.accuracy) || distance + fix.accuracy > 500 || ride.distance(point, ride.route.waypoints[0]) > 500) return payload;
+    if (ride.share) payload.near_meetup = true;
+  }
+  if (ride.share) {
+    [payload.lon, payload.lat] = point;
+    if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
+  }
+  return payload;
+}
+
+export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
+  const eta = useRef(null);
+  eta.current = etaSeconds;
   // Serialize shutdown across foreground changes, rapid sharing toggles and handoffs.
   const shutdown = useRef(Promise.resolve());
   const [snapshot, setSnapshot] = useState(null);
   useEffect(() => {
     if (!activeRide || !riding) { setSnapshot(null); return; }
     let alive = true, pending, lastFix, version = 0, expiry;
-    let checkedIn = false;
+
     const key = { room: activeRide.id, revision: activeRide.revision };
-    const publish = (state, pins = [], visible = false) => {
+    const publish = (state, pins = [], visible = false, lobby = null) => {
       clearTimeout(expiry);
-      setSnapshot({ ride: activeRide, state, pins, visible });
+      setSnapshot({ ride: activeRide, state, pins, visible, lobby });
     };
     const stop = () => {
       version++;
       lastFix = null;
       clearTimeout(expiry);
       if (alive) publish('checking');
-      if (activeRide.checkIn && pending) {
-        shutdown.current = Promise.allSettled([shutdown.current, pending]);
-      } else if (!activeRide.viewOnly) {
+      if (!activeRide.viewOnly) {
         shutdown.current = Promise.allSettled([shutdown.current, pending])
           .then(() => request('room:stop', key)).catch(() => {});
       }
@@ -37,28 +62,14 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
       const fix = fixRef.current;
       const payload = { ...key };
       if (!activeRide.viewOnly) {
-        payload.phase = activeRide.phase;
-        payload.private = !activeRide.share;
-        if (activeRide.phase === 'riding' && activeRide.share && fix && fix.timestamp !== lastFix && fix.timestamp <= sent && sent - fix.timestamp < 5000) {
-          payload.lon = Number(fix.point[0].toFixed(4));
-          payload.lat = Number(fix.point[1].toFixed(4));
-          if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
+        Object.assign(payload, groupUpdate(activeRide, fix, sent, eta.current));
+        if (fix && fix.timestamp === lastFix) {
+          delete payload.lon;
+          delete payload.lat;
+          delete payload.moving;
         }
       }
-      // Check in after the last en-route write finishes, never during a catch-up.
-      pending = (async () => {
-        if (activeRide.checkIn && !checkedIn) {
-          try { await request('room:status', { ...key, status: 'arrived' }); }
-          catch (error) {
-            const status = await request('room:sync', key);
-            if (status.closed) return status;
-            throw error;
-          }
-          checkedIn = true;
-          if (!alive || ticket !== version) return;
-        }
-        return request('room:sync', payload);
-      })().then((result) => {
+      pending = request('room:sync', payload).then(result => {
         if (!alive || ticket !== version || AppState.currentState !== 'active') return;
         if (result.closed) { publish('closed'); return; }
         if (payload.lon != null) lastFix = fix.timestamp;
@@ -69,7 +80,10 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
           if (elapsed >= 12000) { publish('offline'); return; }
           const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed);
           const visible = Boolean(activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
-          publish('ready', pins, visible);
+          const lobby = result.lobby && { ...result.lobby, attendance: result.lobby.attendance.map(row => ({
+            ...row, active: row.active && row.ttl * 1000 > elapsed,
+          })) };
+          publish('ready', pins, visible, lobby);
           const deadline = Math.min(12000, visible ? result.own_ttl * 1000 : Infinity, ...pins.map(pin => pin.ttl * 1000));
           expiry = setTimeout(expire, deadline - elapsed + 1);
         };
@@ -84,10 +98,11 @@ export function useRoomRide(request, activeRide, riding, fixRef) {
   return riding && activeRide && snapshot?.ride === activeRide ? snapshot : { pins: [], state: 'checking', visible: false };
 }
 
-function riderPhase(row) {
+export function riderPhase(row) {
   if (!row) return 'No response';
-  if (row.status === 'arrived') return 'Checked in at meetup';
-  if (row.status === 'going') return 'Going';
+  if (row.status === 'arrived') return row.active ? 'Ready' : 'Last seen at meetup';
+  if (row.status === 'en_route' && row.active && row.eta) return 'About ' + row.eta + ' min away';
+  if (row.status === 'going') return 'Yet to leave';
   return row.active ? rideStatuses[row.status] : 'Last seen · ' + rideStatuses[row.status];
 }
 
@@ -280,8 +295,9 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const route = details?.route;
   const attendance = (details?.attendance ?? []).map(row => ({ ...row, active: fresh && row.active && (row.ttl == null || Date.now() - details.sent < row.ttl * 1000) }));
   const active = attendance.filter(row => row.active && ['riding', 'en_route'].includes(row.status));
-  const underway = active.some(row => row.status === 'riding');
-  const headline = !fresh ? 'Checking ride status…' : underway ? 'Ride underway' : active.length ? 'Heading to meetup'
+  const underway = Boolean(details?.started_at);
+  const readyCount = attendance.filter(row => row.status === 'arrived' && row.active).length;
+  const headline = !fresh ? 'Checking ride status…' : underway ? 'Ride underway' : readyCount ? readyCount + ' ready' : active.length ? 'Heading to meetup'
     : Date.parse(details?.departure_at) <= Date.now() ? 'Departure time passed' : 'Planned ride';
   const meetupName = details?.meetup?.label || route?.originLabel || 'Route start';
   const edit = (nextRoute) => {
@@ -340,19 +356,19 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const planRoute = draft || route;
   const liveLabel = live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
-  const meetupFirst = details?.my_status !== 'arrived' && !underway;
+
   const availableFriends = friends.filter(friend => !details?.members?.some(member => member.handle === friend.handle));
   const moving = viewerPins.filter(pin => pin.moving === true).length;
-  const start = async (toMeetup) => {
+  const start = async () => {
     if (writing.current) return;
-    setStarting(toMeetup ? 'meetup' : 'route');
+    setStarting(true);
     await act('dashboard', { room: roomId }, async latest => {
       if (latest.revision !== revision) {
         setDetails({ ...latest, sent: Date.now() });
         setError('The plan changed. Check the new details before starting.');
         return;
       }
-      await onStart(roomId, latest, share, toMeetup);
+      await onStart(roomId, latest, share);
     });
     setStarting(null);
   };
@@ -481,10 +497,12 @@ export function RidingGroups({ request, friends, routes, room: selection, render
               <Text style={[styles.text, styles.fill]}>Share live location</Text>
               <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
-            <Text style={styles.note}>{share ? 'Off to the meetup. Live on the group route or catch-up, even in Ghost Mode.'
-              : 'Only ride status is shared with the group.'}</Text>
-            {[meetupFirst, !meetupFirst].map((toMeet, index) => <Action key={String(toMeet)} primary={!index}
-              label={starting === (toMeet ? 'meetup' : 'route') ? 'Getting directions…' : toMeet ? 'Navigate to meetup' : 'Start group route'} disabled={busy || live.state === 'closed'} onPress={() => start(toMeet)} />)}
+            <Text style={styles.note}>{share ? 'Your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode.'
+              : 'Only your status and approximate ETA are shared.'}</Text>
+            <Action primary label={starting ? 'Joining…' : 'Join ride & navigate to meetup'}
+              disabled={busy || live.state === 'closed'} onPress={start} />
+            <Text style={styles.note}>{underway ? 'Already underway. Tap a live rider below to catch up.'
+              : 'The group sees your ETA. Once ready, you’ll follow the organiser’s start automatically.'}</Text>
           </View>}
           <View style={styles.card}>
             <View style={styles.row}>
