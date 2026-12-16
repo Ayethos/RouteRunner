@@ -42,10 +42,18 @@ export function BackSurface({onBack,hardware,children}) {
     const sub=BackHandler.addEventListener('hardwareBackPress',()=>{handler.current?.();return true;});
     return ()=>sub.remove();
   },[hardware,Boolean(onBack)]);
+  // A pinch can finish with a single finger dragging from the left edge.
+  // Remember the entire touch sequence, even after one finger lifts.
+  const pinching=useRef(false);
   const edge=useMemo(()=>PanResponder.create({
-    onMoveShouldSetPanResponderCapture:(_,g)=>!!handler.current && g.numberActiveTouches===1 && g.x0<=24 && g.dx>12 && g.dx>2*Math.abs(g.dy),
+    onStartShouldSetPanResponderCapture:(_,g)=>{
+      pinching.current=g.numberActiveTouches>1;
+      return false;
+    },
+    onPanResponderStart:(_,g)=>{ if(g.numberActiveTouches>1) pinching.current=true; },
+    onMoveShouldSetPanResponderCapture:(_,g)=>!pinching.current && !!handler.current && g.numberActiveTouches===1 && g.x0<=24 && g.dx>12 && g.dx>2*Math.abs(g.dy),
     onPanResponderRelease:(_,g)=>{
-      if(g.dx>2*Math.abs(g.dy) && (g.dx>=72 || (g.dx>=32 && g.vx>0.55))) handler.current?.();
+      if(!pinching.current && g.dx>2*Math.abs(g.dy) && (g.dx>=72 || (g.dx>=32 && g.vx>0.55))) handler.current?.();
     },
   }),[]);
   return <View style={{flex:1}} {...(Platform.OS==='ios'?edge.panHandlers:{})} onAccessibilityEscape={onBack}>{children}</View>;

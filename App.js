@@ -1,3 +1,4 @@
+import { fc, routeShape, routeTiles, routeZoomBand } from './routeRendering';
 import {Results} from './GroupTools';
 import {useInvite,useGroupMap,GroupMarker} from './GroupMap';
 import {Insights,Playback} from './Recap';
@@ -276,12 +277,6 @@ function distM(a, b) {
     Math.cos(toRad(a[1])) * Math.cos(toRad(b[1])) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
-const fc = (lines) => ({
-  type: 'FeatureCollection',
-  features: lines
-    .filter((l) => l.length > 1)
-    .map((l) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: l } })),
-});
 const LIVE_DISCOVERY_MAX_POINTS = 1200;
 
 function appendLiveDiscoveryFix(trail, { coords, timestamp }, startedAt) {
@@ -936,6 +931,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [permission, setPermission] = useState(null);
   const [locationFailed, setLocationFailed] = useState(false);
   const [mapFailed, setMapFailed] = useState(false);
+  const [routeBand, setRouteBand] = useState(0);
   const [mapAttempt, setMapAttempt] = useState(0);
 
   // ride state
@@ -3341,7 +3337,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {(riding || navigating) && <KeepRideAwake />}
       <MapLibreGL.MapView
         ref={mapViewRef}
-        onRegionDidChange={e=>{if(groupPins.length)team.setHeading(e?.properties?.heading??0)}}
+        regionDidChangeDebounceTime={0}
+        onRegionDidChange={({ properties }) => {
+          if (groupPins.length) team.setHeading(properties?.heading ?? 0);
+          const zoom = properties?.zoomLevel;
+          setRouteBand(previous => routeZoomBand(zoom, previous));
+        }}
         key={mapAttempt}
         contentInset={navigationInset}
         onDidFailLoadingMap={() => setMapFailed(true)}
@@ -3415,34 +3416,34 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         </MapLibreGL.ShapeSource>
 
         {!selectedRide && explore && !routePreview && !navigation && [...exploreLoops].reverse().map(({ minutes, color, route }) => (
-          <MapLibreGL.ShapeSource key={minutes} id={`explore-loop-${minutes}`} shape={fc(route.lines)}>
-            <MapLibreGL.LineLayer id={`explore-loop-line-${minutes}`}
+          <MapLibreGL.ShapeSource {...routeTiles} key={minutes} id={`explore-loop-${minutes}`} shape={routeShape(route.lines, routeBand)}>
+            <MapLibreGL.LineLayer maxZoomLevel={24} id={`explore-loop-line-${minutes}`}
               style={{ ...pinkLayerStyle.core, lineColor: color, lineWidth: minutes === 90 ? 8 : minutes === 60 ? 6 : 4 }} />
           </MapLibreGL.ShapeSource>
         ))}
 
         {selectedRide && (
-          <MapLibreGL.ShapeSource id="recorded-ride" shape={fc(selectedRide.lines)}>
-            <MapLibreGL.LineLayer id="recorded-ride-outline" style={{
+          <MapLibreGL.ShapeSource {...routeTiles} id="recorded-ride" shape={routeShape(selectedRide.lines, routeBand)}>
+            <MapLibreGL.LineLayer maxZoomLevel={24} id="recorded-ride-outline" style={{
               lineColor: '#fff', lineWidth: 8, lineCap: 'round', lineJoin: 'round',
             }} />
-            <MapLibreGL.LineLayer id="recorded-ride-line" style={{
+            <MapLibreGL.LineLayer maxZoomLevel={24} id="recorded-ride-line" style={{
               lineColor: PINK, lineWidth: 5, lineCap: 'round', lineJoin: 'round',
             }} />
           </MapLibreGL.ShapeSource>
         )}
 
         {!selectedRide && navigation && !navigation.arrived && (
-          <MapLibreGL.ShapeSource id="navigation-route"
-            shape={fc(remainingRouteLines(navigation.lines, navigation.offsets, navigation.progress))}>
-            <MapLibreGL.LineLayer id="navigation-outline" style={directionOutline} />
-            <MapLibreGL.LineLayer id="navigation-core" style={directionStyle} />
+          <MapLibreGL.ShapeSource {...routeTiles} id="navigation-route"
+            shape={routeShape(remainingRouteLines(navigation.lines, navigation.offsets, navigation.progress), routeBand)}>
+            <MapLibreGL.LineLayer maxZoomLevel={24} id="navigation-outline" style={directionOutline} />
+            <MapLibreGL.LineLayer maxZoomLevel={24} id="navigation-core" style={directionStyle} />
           </MapLibreGL.ShapeSource>
         )}
         {!selectedRide && routePreview && !navigation && (
-          <MapLibreGL.ShapeSource id="address-preview" shape={fc(routePreview.lines)}>
-            {!routePreview.loop && <MapLibreGL.LineLayer id="address-preview-outline" style={directionOutline} />}
-            <MapLibreGL.LineLayer id="address-preview-core"
+          <MapLibreGL.ShapeSource {...routeTiles} id="address-preview" shape={routeShape(routePreview.lines, routeBand)}>
+            {!routePreview.loop && <MapLibreGL.LineLayer maxZoomLevel={24} id="address-preview-outline" style={directionOutline} />}
+            <MapLibreGL.LineLayer maxZoomLevel={24} id="address-preview-core"
               style={!routePreview.loop ? directionStyle : { ...pinkLayerStyle.core, lineColor: routePreview.color ?? pinkLayerStyle.core.lineColor }} />
           </MapLibreGL.ShapeSource>
         )}
