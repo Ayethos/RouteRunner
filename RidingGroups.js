@@ -107,7 +107,10 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState(selection?.draftRoute ? 'plan' : null);
-  const [share, setShare] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [manage, setManage] = useState(false);
+  const [older, setOlder] = useState([]);
+  const [expanded, setExpanded] = useState(false);
   const writing = useRef(false);
   const invitation = selection?.invited ? selection : null;
   const room = invitation ? null : selection;
@@ -120,7 +123,8 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   const [selectedMember, setSelectedMember] = useState(null);
   const membersVersion = JSON.stringify(details?.members ?? []);
   useEffect(() => {
-    if (!roomId || section !== 'Members') return;
+    if (!roomId || !details?.members) return;
+    setMemberProfiles(null);
     let active = true;
     setMemberError('');
     void request('room:memberProfiles', { room_id: roomId }).then((profiles) => {
@@ -129,9 +133,18 @@ export function RidingGroups({ request, friends, routes, room: selection, render
       if (active) setMemberError(err.message);
     });
     return () => { active = false; };
-  }, [roomId, section, membersVersion, request]);
+  }, [roomId, membersVersion, request]);
+  useEffect(() => {
+    if (roomId) return;
+    let active = true;
+    Promise.all([request('sharedRoute:list'), request('groupRide:hosting')]).then(([invites, hosted]) => {
+      if (active) setOlder([...invites.filter(item => item.group_id), ...hosted.map(item => ({ ...item, hosted: true }))]);
+    }).catch(() => { if (active) setOlder([]); });
+    return () => { active = false; };
+  }, [request, roomId]);
   const selectedProfile = memberProfiles?.find(({ handle }) => handle === selectedMember);
   const revision = details?.revision;
+  const share = rideTools.pinEnabled(revision);
   const canViewMap = Boolean(roomId && revision && details?.route && section === 'Ride');
   const watchedRide = useMemo(() => canViewMap
     ? { id: roomId, revision, share: false, viewOnly: true } : null, [canViewMap, revision, roomId]);
@@ -223,12 +236,14 @@ export function RidingGroups({ request, friends, routes, room: selection, render
     setDetails(null);
     setPicker(null);
     setSection('Chat');
+    setCreating(false);
+    setExpanded(false);
     setDraft(null);
     setInviting(false);
     setMemberProfiles(null);
     setSelectedMember(null);
     setShowMap(false);
-    setShare(false);
+    setManage(false);
     setError('');
     Keyboard.dismiss();
     onRoomChange(group);
@@ -254,7 +269,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
     return () => { clearTimeout(timer); expiries.forEach(clearTimeout); };
   }, [details?.sent]);
   useEffect(() => {
-    setShare(false);
+    setManage(false);
     setShowMap(false);
   }, [roomId, revision]);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [section, picker]);
@@ -296,15 +311,20 @@ export function RidingGroups({ request, friends, routes, room: selection, render
       { text: 'Cancel', style: 'cancel' }, { text: 'Update ride', onPress: post },
     ]);
   };
-  const rideSummary = details && <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]}
-    onPress={() => chooseSection('Ride')}>
-    <View style={styles.fill}>
-      <Text style={styles.author}>{route ? headline + (active.length ? ' · ' + active.length + ' active' : '') : 'Plan a group ride'}</Text>
-      <Text numberOfLines={1} style={styles.text}>{route ? route.name : 'Pick a route, meetup and time'}</Text>
-      {route && <Text numberOfLines={1} style={styles.delivery}>{when(details.departure_at)} · {meetupName}</Text>}
-    </View>
-    <Text style={styles.author}>{route ? 'Ride & map ›' : 'Start ›'}</Text>
-  </Pressable>;
+  const rideSummary = details && (route ? (
+    <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]} onPress={() => chooseSection('Ride')}>
+      <View style={styles.fill}>
+        <Text numberOfLines={1} style={styles.author}>{route.name}</Text>
+        <Text numberOfLines={1} style={active.length ? styles.live : styles.note}>
+          {active.length ? headline + ' · ' + active.length + ' active' : when(details.departure_at)}
+        </Text>
+      </View>
+      <Text style={styles.link}>View ride ›</Text>
+    </Pressable>
+  ) : <View style={styles.row}>
+    <View style={styles.fill}><Action label="+ Invite friends" onPress={() => { setInviting(true); chooseSection('Members'); }} /></View>
+    <View style={styles.fill}><Action primary label="Plan ride" onPress={() => chooseSection('Ride')} /></View>
+  </View>);
   const planRoute = draft || route;
   const liveLabel = live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
@@ -326,26 +346,28 @@ export function RidingGroups({ request, friends, routes, room: selection, render
   };
   const chooseRoute = section === 'Ride' && (!route || picker === 'route') && <>
     <View style={styles.card}>
-      {details?.members?.length === 1 && <Action label="Invite friends to this group" onPress={() => { setInviting(true); chooseSection('Members'); }} />}
-      <Text style={styles.eyebrow}>STEP 1 OF 2</Text>
       <Text style={styles.hero}>Choose your route</Text>
-      <Text style={styles.note}>Next, set the meetup and departure before posting to chat.</Text>
+
       <Action primary label="Create a new route" disabled={busy} onPress={() => onPlan({ id: roomId, name: room.name, draftRevision: revision })} />
       {routes.length > 0 && <Text style={styles.eyebrow}>SAVED ROUTES</Text>}
       {routes.map((item, i) => <Action key={i} label={item.name + '  ›'} disabled={busy} onPress={() => edit(item)} />)}
       {route && <Action label="Cancel" disabled={busy} onPress={cancelEdit} />}
     </View>
   </>;
-  const visibleGroups = (groups ?? []).filter((group) => !invitation || group.id === invitation.id);
+  const visibleGroups = (groups ?? []).filter(group => !invitation || group.id === invitation.id)
+    .sort((a, b) => Number(a.accepted) - Number(b.accepted) || (unread[b.id] || 0) - (unread[a.id] || 0));
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
       {invitation && <Action label="All groups" onPress={() => onRoomChange(null)} />}
       {invitation && !visibleGroups.length && <Text style={styles.text}>{groups ? 'This invitation may have expired.' : 'Loading invitation…'}</Text>}
-      {!invitation && <>
-      <TextInput accessibilityLabel="Group name" placeholder="Group name" placeholderTextColor="#aabacb"
+      {!invitation && !creating && <Action primary label="+ New group" onPress={() => setCreating(true)} />}
+      {!invitation && !creating && groups?.length === 0 && <Text style={styles.note}>Create a group to chat and plan rides with friends. Invitations appear here.</Text>}
+      {!invitation && creating && <>
+      <TextInput autoFocus accessibilityLabel="Group name" placeholder="Group name" placeholderTextColor="#aabacb"
         value={name} onChangeText={setName} maxLength={60} style={styles.input} />
-      <Action label="Create group" disabled={busy || !name.trim()} onPress={() =>
-        act('create', { name }, (id) => { open({ id, name }); setName(''); })} />
+      <Action primary label="Create group" disabled={busy || !name.trim()} onPress={() =>
+        act('create', { name: name.trim() }, (id) => { open({ id, name }); setName(''); })} />
+      <Action label="Cancel" onPress={() => setCreating(false)} />
       </>}
       <View style={styles.groupList}>
         {visibleGroups.map((group) => group.accepted ? (
@@ -366,7 +388,8 @@ export function RidingGroups({ request, friends, routes, room: selection, render
         ) : (
           <View style={styles.card} key={group.id}>
             <Text style={styles.title}>{group.name}</Text>
-            <Action label="Accept invitation" disabled={busy} onPress={() =>
+            <Text style={styles.note}>Group invitation</Text>
+            <Action primary label="Join group" disabled={busy} onPress={() =>
               act('accept', { room: group.id }, (accepted) => {
                 if (accepted) open(group);
                 else setError('This invitation is no longer available.');
@@ -376,10 +399,14 @@ export function RidingGroups({ request, friends, routes, room: selection, render
           </View>
         ))}
       </View>
+      {!invitation && older.length > 0 && <Action label={expanded ? 'Hide earlier rides' : 'Earlier ride invitations ›'} onPress={() => setExpanded(!expanded)} />}
+      {!invitation && expanded && older.map(item => <Action key={item.id ?? item.group_id}
+        label={item.name || item.route?.name || 'Ride invitation'} disabled={busy}
+        onPress={() => act(null, null, () => item.hosted ? rideTools.openHosted(item.group_id) : rideTools.openInvite(item.id))} />)}
   </ScrollView>;
 
   return <View style={styles.fill}>
-    <View style={styles.sectionTabs}>
+    <View accessibilityRole="tablist" style={styles.sectionTabs}>
       {['Chat', 'Ride', 'Members'].map((item) => (
         <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }}
           onPress={() => chooseSection(item)}
@@ -391,21 +418,21 @@ export function RidingGroups({ request, friends, routes, room: selection, render
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
     {section === 'Chat' && rideSummary}
     <View style={section === 'Chat' ? styles.fill : styles.hidden}>
-      <RoomChat key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
+      <RoomChat profiles={memberProfiles} onProfile={handle => { chooseSection('Members'); setSelectedMember(handle); }} key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
       {!details && !error && <Text style={styles.text}>Loading group…</Text>}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
-          <Text style={styles.eyebrow}>{draft ? 'STEP 2 OF 2' : 'EDIT RIDE'}</Text>
+
           <Text style={styles.hero}>{planRoute?.name}</Text>
           {editingRevision !== revision ? <Text style={styles.note}>This plan changed. Return to the ride to see the latest details.</Text> : <>
             {rideTools.renderPlanFields({ departure, setDeparture, meetup, setMeetup, busy })}
             <View style={styles.pinnedRide}>
               <Text style={styles.author}>{when(departure)}</Text>
               <Text style={styles.text}>Meet at {meetup?.label || planRoute?.originLabel || 'Route start'}</Text>
-              <Text style={styles.note}>{draft ? 'Posting marks you as going. Your location stays off.' : 'Everyone will need to RSVP again.'}</Text>
+              <Text style={styles.note}>{draft ? 'You’ll be marked as going.' : 'Everyone will need to RSVP again.'}</Text>
             </View>
             <Action primary label={busy ? 'Saving…' : draft ? 'Post ride to group' : 'Save ride details'} disabled={busy} onPress={save} />
           </>}
@@ -426,31 +453,27 @@ export function RidingGroups({ request, friends, routes, room: selection, render
                   { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
                 ]) : updateRide('status', { status: 'going' })} />
             </View>
-            <Action label={showMap ? 'Hide map' : 'Show route & riders  ·  ' + liveLabel} onPress={() => setShowMap(v => !v)} />
+            <Action label={showMap ? 'Hide map' : 'View map'} onPress={() => setShowMap(v => !v)} />
             {showMap && <>
               {rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route)}
               <Text style={styles.note}>Pink · Meetup     Blue · Live riders</Text>
             </>}
           </View>
           {rideTools.inRide ? <Text style={styles.text}>Return to the map to manage your current ride.</Text> : <View style={styles.card}>
-            <Text style={styles.title}>{underway ? 'Joining late?' : 'Ready to go?'}</Text>
-            <Text style={styles.note}>{underway ? 'Use Catch up below to reach a rider, or start from the beginning.' : 'Start directly, even without an RSVP.'}</Text>
             <View style={styles.row}>
-              <Text style={[styles.text, styles.fill]}>Share my live pin</Text>
-              <Switch accessibilityLabel="Share my live pin" value={share} disabled={busy} onValueChange={setShare} trackColor={{ true: '#087F96' }} />
+              <Text style={[styles.text, styles.fill]}>Share live location</Text>
+              <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
-            <Text style={styles.note}>{share ? 'Group members can see your pin during navigation with the app open, even in Ghost Mode. Sharing stops when navigation ends.'
-              : 'Your group pin stays off. Riders see your status. Friend sharing is separate.'}</Text>
+            <Text style={styles.note}>{share ? 'Visible to this group during navigation, even in Ghost Mode.'
+              : 'Only ride status is shared with the group.'}</Text>
             {[meetupFirst, !meetupFirst].map((toMeet, index) => <Action key={String(toMeet)} primary={!index}
               label={starting === (toMeet ? 'meetup' : 'route') ? 'Getting directions…' : toMeet ? 'Navigate to meetup' : 'Start group route'} disabled={busy || live.state === 'closed'} onPress={() => start(toMeet)} />)}
           </View>}
           <View style={styles.card}>
             <View style={styles.row}>
-              <Text style={[styles.title, styles.fill]}>Group map</Text>
+              <Text style={[styles.title, styles.fill]}>Riders</Text>
               <Text style={viewerPins.length ? styles.live : styles.note}>{liveLabel}</Text>
             </View>
-            <Text style={styles.note}>{viewerPins.length ? (rideTools.inRide ? 'Live positions are shown on the map.' : 'Tap a rider below for directions to their latest position.')
-              : 'Pins appear when riders share during navigation. They disappear if updates stop. An RSVP alone never shows a pin.'}</Text>
             {attendance.length === 0 && !viewerPins.length && <Text style={styles.text}>No one has joined yet.</Text>}
             {[...new Set([...viewerPins.map(pin => pin.handle), ...attendance.map(row => row.handle)])].map(handle => {
               const pin = viewerPins.find(item => item.handle === handle);
@@ -465,7 +488,7 @@ export function RidingGroups({ request, friends, routes, room: selection, render
                 <View style={[styles.dot, pin && styles.green]} />
                 <View style={styles.fill}>
                   <Text style={styles.text}>{row?.self ? 'You' : '@' + handle}</Text>
-                  <Text style={styles.note}>{row ? riderPhase(row) : 'Active'}{pin ? ' · On map · ' + label : ''}</Text>
+                  <Text style={styles.note}>{row ? riderPhase(row) : 'Active'}{pin ? ' · ' + label : ''}</Text>
                 </View>
                 <Text style={pin ? styles.live : styles.delivery}>{pin ? (rideTools.inRide ? 'On map' : 'Catch up ›')
                   : row?.self && rideTools.onMap === roomId ? 'On map' : live.state === 'ready' ? 'Off map' : 'Checking…'}</Text>
@@ -473,24 +496,30 @@ export function RidingGroups({ request, friends, routes, room: selection, render
             })}
           </View>
           {details.can_edit && <View style={styles.card}>
-            <Text style={styles.eyebrow}>ORGANISER</Text>
+            <Action label={manage ? 'Done' : 'Manage ride  ›'} onPress={() => setManage(v => !v)} />
+            {manage && <>
             <Action label="Edit meetup & departure" disabled={busy} onPress={() => edit(null)} />
             <Action label="Replace route" disabled={busy} onPress={() => setPicker('route')} />
             <Action label="Close group ride" disabled={busy} onPress={() => Alert.alert('Close ride for everyone?',
               'Live sharing ends and the plan is removed. Individual recordings and group chat continue.', [
                 { text: 'Cancel' }, { text: 'Close ride', style: 'destructive', onPress: () => updateRide('close') },
               ])} />
+            </>}
           </View>}
         </>
       ) : (
         <View style={styles.card}>
           {selectedProfile ? <Action label="‹ All members" onPress={() => setSelectedMember(null)} />
             : <Text style={styles.title}>Members</Text>}
+          {!selectedProfile && <Action primary label={inviting ? "Done" : "Invite friends"} onPress={() => setInviting(v => !v)} />}
+          {!selectedProfile && inviting && !availableFriends.length && <Text style={styles.note}>{friends.length ? 'All your friends are already members or invited.' : 'Add a friend first, then invite them here.'}</Text>}
+          {!selectedProfile && inviting && availableFriends
+            .map((friend) => <Action key={friend.user_id} label={`Invite @${friend.handle}`} disabled={busy}
+              onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setRefresh(n => n + 1))} />)}
           {memberError ? <Text style={styles.text}>{memberError}</Text> : null}
           {!memberProfiles && !memberError && <Text style={styles.text}>Loading members…</Text>}
           {selectedProfile ? <>
-            <Action label="Back to members" onPress={() => setSelectedMember(null)} />
-            <Text style={styles.title}>Rider profile</Text>
+
             {renderMember(selectedProfile, null, true)}
             {attendance.filter(({ handle }) => handle === selectedProfile.handle).map(row =>
               <Text key={row.handle} style={styles.text}>Ride status · {riderPhase(row)}</Text>)}
@@ -499,11 +528,6 @@ export function RidingGroups({ request, friends, routes, room: selection, render
               {renderMember(member, member.accepted ? () => setSelectedMember(member.handle) : null)}
             </View>
           ))}
-          {!selectedProfile && <Action label={inviting ? "Done" : "Invite friends"} onPress={() => setInviting(v => !v)} />}
-          {!selectedProfile && inviting && !availableFriends.length && <Text style={styles.note}>{friends.length ? 'All your friends are already members or invited.' : 'Add a friend first, then invite them here.'}</Text>}
-          {!selectedProfile && inviting && availableFriends
-            .map((friend) => <Action key={friend.user_id} label={`Invite @${friend.handle}`} disabled={busy}
-              onPress={() => act('invite', { room: roomId, rider: friend.user_id }, () => setInviting(false))} />)}
         </View>
       ))}
       {section === 'Members' && <Action label="Leave group" disabled={busy} onPress={() => Alert.alert('Leave this group?', 'The group stays open for its other members.', [
@@ -537,7 +561,7 @@ function MemberAvatar({ member }) {
   </View>;
 }
 
-function RoomChat({ roomId, request, active, unread, onRead }) {
+function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead }) {
   const [messages, setMessages] = useState([]);
   const [outbox, setOutbox] = useState([]);
   const [draft, setDraft] = useState('');
@@ -621,10 +645,12 @@ function RoomChat({ roomId, request, active, unread, onRead }) {
     ]);
   };
 
+  const faces = useMemo(() => new Map((profiles ?? []).filter(member => member.accepted)
+    .map(member => [member.handle, member])), [profiles]);
   const thread = [...messages, ...outbox].reverse();
   return <View style={styles.fill}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
-    <FlatList ref={list} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
+    <FlatList ref={list} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
       data={thread}
       maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 48 }}
       keyExtractor={(item) => item.client_id ? `local-${item.client_id}` : `message-${item.id}`}
@@ -633,26 +659,35 @@ function RoomChat({ roomId, request, active, unread, onRead }) {
         const previous = thread[index + 1];
         const grouped = previous && (item.own ? previous.own : item.sender && previous.sender === item.sender)
           && Math.abs(Date.parse(item.sent_at) - Date.parse(previous.sent_at)) < 120000;
+        const profile = faces.get(item.handle);
         return (
-          <Pressable style={[styles.bubble, !grouped && styles.newBubbleGroup, item.own && styles.ownBubble]}
+          <View style={[styles.chatRow, !grouped && styles.newBubbleGroup, item.own && styles.sentRow]}>
+          {!item.own && <View style={styles.faceSlot}>
+            {!grouped && <Pressable accessibilityRole="button" disabled={!profile}
+              accessibilityLabel={item.handle ? 'View @' + item.handle : 'Former rider'} onPress={() => onProfile(item.handle)}>
+              <MemberAvatar member={profile || { handle: item.handle || '?' }} />
+            </Pressable>}
+          </View>}
+          <Pressable style={[styles.bubble, item.own && styles.ownBubble]}
             accessibilityHint={item.failed ? 'Tap to retry' : !item.own && item.sender ? 'Long press for message options' : undefined}
             onPress={item.failed ? () => void send(item) : undefined}
             onLongPress={!item.own && item.sender ? () => moderate(item) : undefined}
             accessibilityActions={!item.own && item.sender ? [{ name: 'activate', label: 'Message options' }] : undefined}
             onAccessibilityAction={!item.own && item.sender ? () => moderate(item) : undefined}>
-            {!item.own && !grouped && <Text style={styles.author}>{item.handle ? `@${item.handle}` : 'Former rider'}</Text>}
+            {!item.own && !grouped && <Text style={styles.sender}>{item.handle ? `@${item.handle}` : 'Former rider'}</Text>}
             <Text style={styles.messageText}>{item.body}</Text>
             {!item.id ? <Text style={styles.delivery}>{item.failed ? 'Couldn’t send · Tap to retry' : 'Sending…'}</Text>
               : !grouped && <Text style={styles.delivery}>
                 {new Date(item.sent_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
               </Text>}
           </Pressable>
+          </View>
         );
       }} />
     <View style={styles.composer}>
       <TextInput accessibilityLabel="Group message" placeholder="Message" placeholderTextColor="#aabacb"
         value={draft} onChangeText={setDraft} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
-      <Action label="Send" disabled={!draft.trim()} onPress={submit} />
+      <Action primary label="Send" disabled={!draft.trim()} onPress={submit} />
     </View>
   </View>;
 }
@@ -663,49 +698,54 @@ function Action({ label, disabled, onPress, primary }) {
 }
 
 const styles = StyleSheet.create({
+  link: { color: '#73DCFF', fontWeight: '700', fontSize: 15 },
+  chatRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  sentRow: { justifyContent: 'flex-end' },
+  faceSlot: { width: 34, alignItems: 'center', paddingTop: 2 },
+  sender: { color: '#FFABD6', fontSize: 13, fontWeight: '700' },
   fill: { flex: 1 },
   hidden: { display: 'none' },
-  primary: { backgroundColor: '#27D4F2', alignItems: 'center', minHeight: 50 },
+  primary: { backgroundColor: '#70DCFF', alignItems: 'center', minHeight: 50 },
   primaryLabel: { color: '#091923', fontWeight: '800', fontSize: 16 },
   hero: { fontSize: 23, fontWeight: '800', color: '#fff' },
   eyebrow: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, color: '#62DDF4' },
-  note: { color: '#BAD0DF', fontSize: 14, lineHeight: 19 },
+  note: { color: '#BDBDC7', fontSize: 14, lineHeight: 19 },
   live: { color: '#67F4BF', fontWeight: '700', fontSize: 14 },
-  rider: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderTopColor: '#2E4051', borderTopWidth: 1 },
+  rider: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderTopColor: '#3B3B40', borderTopWidth: 1 },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#738392' },
   green: { backgroundColor: '#67F4BF' },
-  pinnedRide: { backgroundColor: '#182D3C', borderColor: '#365969', borderWidth: 1, borderRadius: 12, padding: 10, gap: 4 },
+  pinnedRide: { backgroundColor: '#202024', borderLeftColor: '#FF58AC', borderLeftWidth: 3, borderRadius: 12, padding: 14, gap: 7 },
   groupList: { gap: 14, paddingTop: 8 },
   groupTile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, minHeight: 70,
-    borderRadius: 16, borderWidth: 1, borderColor: '#364657', backgroundColor: '#172330' },
-  groupTilePressed: { backgroundColor: '#243747', borderColor: '#27D4F2' },
+    borderRadius: 16, borderWidth: 1, borderColor: '#35353C', backgroundColor: '#212125' },
+  groupTilePressed: { backgroundColor: '#313137', borderColor: '#70DCFF' },
   groupIdentity: { gap: 8 },
   groupChevron: { color: '#AFCBD8', fontSize: 26 },
-  unreadBadge: { backgroundColor: '#27D4F2', borderRadius: 11, minWidth: 22, height: 22,
+  unreadBadge: { backgroundColor: '#70DCFF', borderRadius: 11, minWidth: 22, height: 22,
     paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   unreadText: { color: '#0B1119', fontSize: 12, fontWeight: '800' },
   avatarRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
   avatar: { width: 28, height: 28, borderRadius: 14, overflow: 'hidden',
-    alignItems: 'center', justifyContent: 'center', backgroundColor: '#244052', borderWidth: 1, borderColor: '#416175' },
+    alignItems: 'center', justifyContent: 'center', backgroundColor: '#393940', borderWidth: 1, borderColor: '#505059' },
   avatarText: { color: '#E0F6FF', fontSize: 11, fontWeight: '700' },
   list: { gap: 10, paddingVertical: 12 },
   sectionTabs: { flexDirection: 'row', gap: 6, marginVertical: 8 },
-  sectionTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10, backgroundColor: '#192937' },
-  selectedTab: { backgroundColor: '#27D4F2' },
+  sectionTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10, backgroundColor: '#303036' },
+  selectedTab: { backgroundColor: '#F5F5F7' },
   selectedText: { color: '#0B1119', fontWeight: '800' },
   thread: { paddingVertical: 12, gap: 4 },
-  bubble: { alignSelf: 'flex-start', maxWidth: '85%', borderRadius: 16, backgroundColor: '#25303F', paddingHorizontal: 13, paddingVertical: 9, gap: 4 },
+  bubble: { alignSelf: 'flex-start', maxWidth: '85%', borderRadius: 16, backgroundColor: '#29292E', paddingHorizontal: 13, paddingVertical: 9, gap: 4 },
   newBubbleGroup: { marginBottom: 8 },
-  ownBubble: { alignSelf: 'flex-end', backgroundColor: '#07596E' },
+  ownBubble: { backgroundColor: '#4F2850', borderBottomRightRadius: 5 },
   messageText: { color: '#F5F8FC', fontSize: 16, lineHeight: 22 },
-  delivery: { color: '#bfd2e0', fontSize: 12 },
+  delivery: { color: '#C3C3CA', fontSize: 12 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', paddingVertical: 8, gap: 8 },
-  composerInput: { flex: 1, maxHeight: 110, backgroundColor: '#151D28' },
-  card: { backgroundColor: '#151D28', padding: 14, borderRadius: 16, gap: 10 },
+  composerInput: { flex: 1, maxHeight: 110, backgroundColor: '#1E1E22' },
+  card: { backgroundColor: '#1E1E22', padding: 14, borderRadius: 16, gap: 10 },
   title: { color: '#fff', fontWeight: '800', fontSize: 18 },
-  text: { color: '#e0eaf5', fontSize: 15 },
-  author: { color: '#27D4F2', fontWeight: '700', fontSize: 15 },
-  input: { color: '#fff', borderColor: '#465463', borderWidth: 1, borderRadius: 10, minHeight: 44, padding: 10 },
-  button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#192937' },
+  text: { color: '#F5F5F7', fontSize: 15 },
+  author: { color: '#F6F6F8', fontWeight: '700', fontSize: 15 },
+  input: { color: '#fff', borderColor: '#484851', borderWidth: 1, borderRadius: 10, minHeight: 44, padding: 10 },
+  button: { alignItems: 'center', minHeight: 46, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#303036' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });
