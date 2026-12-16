@@ -583,6 +583,21 @@ function offsetPoint([lon, lat], bearing, meters) {
   return [((targetLon * 180 / Math.PI + 540) % 360) - 180, targetLat * 180 / Math.PI];
 }
 
+// Device-only overlay. Keep each ring continuous across the date line.
+function zoneOverlay(zones, visible) {
+  return {
+    type: 'FeatureCollection',
+    features: (visible && zones ? zones : []).map(({ point, radius }) => {
+      const ring = Array.from({ length: 128 }, (_, index) => {
+        const [lon, lat] = offsetPoint(point, -index * 360 / 128, radius);
+        return [lon + 360 * Math.round((point[0] - lon) / 360), lat];
+      });
+      ring.push(ring[0]);
+      return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } };
+    }),
+  };
+}
+
 function trailCells(lines) {
   const cells = new Set();
   for (const line of lines) {
@@ -1092,7 +1107,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const navigationFix = useRef(null);
   const socialGps = useRef(null);
   const privacy = useZones(accountId, socialGps);
-  const { social, zones } = privacy;
+  const { social, zones, showZones } = privacy;
+  const zoneShape = useMemo(() => zoneOverlay(zones, showZones), [zones, showZones]);
   const nestedBack = useRef(null);
   const checkPlan = (route, meetup) => {
     if (protectedPlan(zones, route, meetup)) throw new Error(zones
@@ -3471,6 +3487,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <MapLibreGL.LineLayer id="region-outline" style={{ lineColor: '#a0c6e4', lineWidth: ['case', ['boolean', ['get', 'selected'], false], 4, 2] }} />
           </MapLibreGL.ShapeSource>
         )}
+        <MapLibreGL.ShapeSource {...routeTiles} id="local-privacy-zones" shape={zoneShape}>
+          <MapLibreGL.FillLayer id="privacy-zone-fill" style={{ fillColor: '#000000', fillOpacity: 0.24 }} />
+          <MapLibreGL.LineLayer id="privacy-zone-edge" style={{ lineColor: '#000000', lineOpacity: 0.5, lineWidth: 1.5 }} />
+        </MapLibreGL.ShapeSource>
         {riding && discoveryChoice === true && showDiscoveredRoads !== false && !selectedRide && (
           <MapLibreGL.ShapeSource id="live-discovery-trail" shape={fc(liveDiscoveryLines)}>
             <MapLibreGL.LineLayer id="live-discovery-core" style={{
