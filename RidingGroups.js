@@ -1,3 +1,4 @@
+import {useSummaries} from './Inbox';
 import {GroupSettings,Photo,SwipeReply,Results,toolsFor,pickImage} from './GroupTools';
 import { ui, ink, StateCard, feedback, useNestedBack } from './Design';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -104,7 +105,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
 
 export function riderPhase(row) {
   if (!row) return 'No response';
-  if(row.status==='riding' && !row.active)return 'Disconnected';
+  if(row.status==='riding' && !row.active)return 'Offline · last riding';
   if(row.active && row.gps==='lost')return 'GPS lost';
   if(row.active && row.gps==='hidden' && row.status==='riding')return 'Riding · Pin hidden';
   if (row.status === 'arrived') return row.active ? 'Ready' : 'Last seen at meetup';
@@ -147,6 +148,14 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const [preview, setPreview] = useState(null);
   const [showMap, setShowMap] = useState(false);
   const roomId = room?.id;
+  const summaries=useSummaries(request,!roomId);
+  const [past,setPast]=useState([]),[trip,chooseTrip]=useState(null);
+  useEffect(()=>{
+    setPast([]);chooseTrip(null);if(!roomId)return;
+    let alive=true;
+    request('extras:past',{room:roomId}).then(rows=>{if(alive)setPast(rows)}).catch(()=>{});
+    return()=>{alive=false}
+  },[roomId,request,details?.revision,results]);
   const [memberProfiles, setMemberProfiles] = useState(null);
   const [memberError, setMemberError] = useState('');
   const [selectedMember, setSelectedMember] = useState(null);
@@ -354,15 +363,19 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
       { text: 'Cancel', style: 'cancel' }, { text: 'Update ride', onPress: post },
     ]);
   };
-  const rideSummary = details && (route ? (
-    <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]} onPress={() => chooseSection('Ride')}>
+  const finished=past.some(t=>t.revision===revision&&t.finished)&&!active.length&&underway;
+  const expired=route&&!active.length&&!readyCount&&Date.parse(details.departure_at)<Date.now()-86400000;
+  const stage=finished?'View recap':underway?'Catch up':!details?.my_status?'Join ride':details.my_status==='arrived'?(details.host?'Start ride':'Ready'):'Navigate to meetup';
+  const rideSummary = details && (route&&!expired ? (
+    <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]} onPress={() => {chooseSection('Ride');if(finished)setResults(true)}}>
       <View style={styles.fill}>
         <Text numberOfLines={1} style={styles.author}>{route.name}</Text>
         <Text numberOfLines={1} style={active.length ? styles.live : styles.note}>
           {active.length ? headline + ' · ' + active.length + ' active' : when(details.departure_at)}
         </Text>
+        <Text numberOfLines={1} style={styles.note}>{meetupName} · {attendance.length} going</Text>
       </View>
-      <Text style={styles.link}>View ride ›</Text>
+      <Text style={[styles.link,{maxWidth:115}]}>{stage} ›</Text>
     </Pressable>
   ) : <View style={styles.row}>
     <View style={styles.fill}><Action label="+ Invite friends" onPress={() => { setInviting(true); chooseSection('Members'); }} /></View>
@@ -373,7 +386,11 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
 
   const availableFriends = friends.filter(friend => !details?.members?.some(member => member.handle === friend.handle));
-  const moving = viewerPins.filter(pin => pin.moving === true).length;
+  const moving = viewerPins.filter(pin => !pin.stale && pin.moving === true).length;
+  const targets=viewerPins.filter(pin=>!pin.stale && attendance.some(r=>!r.self && r.handle===pin.handle && r.status==='riding' && r.active));
+  const confirmTarget=pin=>Alert.alert('Catch up to @'+pin.handle+'?',
+    'Directions go to a fixed spot. Their pin keeps updating. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
+    {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>act(null,null,()=>rideTools.catchUp(roomId,details,share,pin))}]);
   const start = async () => {
     if (writing.current) return;
     setStarting(true);
@@ -439,7 +456,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             {group.picture&&<Image source={{uri:'data:image/jpeg;base64,'+group.picture}} style={{width:50,height:50,borderRadius:25}}/>}
             <View style={[styles.fill, styles.groupIdentity]}>
               <Text style={styles.title}>{group.name}{group.muted?' · Muted':''}</Text>
-              {group.ride_name && <Text numberOfLines={2} style={styles.note}>{group.ride_name} · {when(group.departure_at)}</Text>}
+              {summaries[group.id]?.sent&&<Text style={styles.note} numberOfLines={1}>{new Date(summaries[group.id].sent).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})} · {summaries[group.id].body}</Text>}
+              {summaries[group.id]?.live&&<Text style={styles.live}>● Riding now</Text>}
+              {group.ride_name && !(Date.parse(group.departure_at)<Date.now()-86400000) && <Text numberOfLines={2} style={styles.note}>{group.ride_name} · {when(group.departure_at)}</Text>}
               {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
             </View>
             {unread[group.id] > 0 && <View style={styles.unreadBadge}>
@@ -484,8 +503,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      {section==='Ride' && details && <><Action label={results?'Hide recap':'Latest group recap'} onPress={()=>setResults(!results)}/>
-      {results&&<Results request={request} session={{room:roomId}}/>}</>}
+      {section==='Ride' && details && <><Action label={results?'Hide recaps':'Ride recaps'} onPress={()=>setResults(!results)}/>
+       {results&&<>
+        {past.length>1&&<ScrollView horizontal contentContainerStyle={{gap:6}}>{past.map(t=><Action key={t.revision} primary={(trip||past[0]?.revision)===t.revision} label={when(t.started)} onPress={()=>chooseTrip(t.revision)}/>)}</ScrollView>}
+        <Results key={trip||roomId} request={request} session={{room:roomId,revision:trip||undefined}}/></>}</>}
       {!details && !error && <StateCard loading title="Loading group…" />}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
@@ -535,9 +556,11 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             </View>
             <Text style={styles.note}>{share ? 'Your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode.'
               : 'Only your status and approximate ETA are shared.'}</Text>
-            <Action primary label={starting ? 'Joining…' : 'Join ride & navigate to meetup'}
+            {underway&&targets.length>0&&<Action primary label={'Catch up to @'+targets[0].handle}
+              disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
+            <Action primary={!underway} label={starting?'Joining…':underway?'Navigate to original meetup':'Navigate to meetup'}
               disabled={busy || live.state === 'closed'} onPress={start} />
-            <Text style={styles.note}>{underway ? 'Already underway. Tap a live rider below to catch up.'
+            <Text style={styles.note}>{underway ? (targets.length>1?'Choose a different live rider below.':targets.length?'Directions use the latest shared position.':'Waiting for a live rider to share a position.')
               : 'The group sees your ETA. Once ready, you’ll follow the organiser’s start automatically.'}</Text>
           </View>}
           <View style={styles.card}>
@@ -550,18 +573,15 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               const pin = viewerPins.find(item => item.handle === handle);
               const row = attendance.find(item => item.handle === handle);
               const label = pin ? pin.stale ? 'Last seen' : pin.moving === true ? 'Moving' : pin.moving === false ? 'Stopped or slow' : 'Live' : '';
-              return <Pressable key={handle} style={styles.rider} accessibilityRole={pin ? 'button' : 'text'}
-                disabled={!pin || busy || rideTools.inRide} onPress={() => Alert.alert('Catch up to @' + handle + '?',
-                  'Directions go to a fixed spot. Their pin keeps updating. ' + (share ? 'Your live pin will be shared.' : 'Your pin stays hidden.'), [
-                    { text: 'Cancel' }, { text: 'Get directions', onPress: () => act(null, null,
-                      () => rideTools.catchUp(roomId, details, share, pin)) },
-                  ])}>
-                <View style={[styles.dot, pin && styles.green]} />
+              const canFollow=targets.includes(pin)&&!rideTools.inRide;
+              return <Pressable key={handle} style={styles.rider} accessibilityRole={canFollow?'button':'text'}
+                disabled={!canFollow || busy} onPress={()=>confirmTarget(pin)}>
+                <View style={[styles.dot, pin && !pin.stale && styles.green]} />
                 <View style={styles.fill}>
                   <Text style={styles.text}>{row?.self ? 'You' : '@' + handle}</Text>
                   <Text style={styles.note}>{row ? riderPhase(row) : 'Active'}{pin ? ' · ' + label : ''}</Text>
                 </View>
-                <Text style={pin ? styles.live : styles.delivery}>{pin ? (rideTools.inRide ? 'On map' : 'Catch up ›')
+                <Text style={pin && !pin.stale ? styles.live : styles.delivery}>{pin ? (pin.stale?'Last seen':canFollow?'Catch up ›':'On map')
                   : row?.self && rideTools.onMap === roomId ? 'On map' : live.state === 'ready' ? 'Off map' : 'Checking…'}</Text>
               </Pressable>;
             })}
@@ -687,13 +707,16 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
       } finally { reading = false; }
     };
     void refresh();
-    const timer = setInterval(refresh, 1000);
+    let online=false,stop;
+    request('watchInbox',{refresh,connected:value=>{online=value}}).then(unsubscribe=>{if(mounted)stop=unsubscribe;else unsubscribe?.()}).catch(()=>{});
+    let ticks=0;
+    const timer=setInterval(()=>{if(!online||++ticks%4===0)void refresh()},1000);
     const appState = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
     const notifications = Notifications.addNotificationReceivedListener(({ request: notice }) => {
       if (notice.content.data?.roomId === roomId) void refresh();
     });
     return () => {
-      mounted = false;
+      mounted = false;stop?.();
       clearInterval(timer);
       appState.remove();
       notifications.remove();
