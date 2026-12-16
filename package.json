@@ -4,6 +4,8 @@
   "main": "expo/AppEntry.js",
   "scripts": { "start": "expo start --dev-client" },
   "dependencies": {
+    "gifenc": "1.0.3",
+    "base64-js": "1.5.1",
     "@maplibre/maplibre-react-native": "^10.0.0",
     "@react-native-async-storage/async-storage": "1.23.1",
     "@react-native-community/datetimepicker": "8.2.0",
