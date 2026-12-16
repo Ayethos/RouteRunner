@@ -5,6 +5,7 @@
     "scheme": "joyryde",
     "version": "0.1.0",
     "icon": "./icon.png",
+    "splash": { "backgroundColor": "#111017" },
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "ios": {
