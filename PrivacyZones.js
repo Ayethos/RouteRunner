@@ -65,6 +65,12 @@ export function useZones(accountId, gps) {
     } finally { saving.current = false; }
   };
   const social = useMemo(() => ({
+    get reason() {
+      if (!current.current) return 'loading';
+      const fix = gps.current;
+      if (!fix || Date.now() - fix.timestamp > 8000 || !(fix.accuracy > 0 && fix.accuracy <= 35)) return 'gps';
+      return hidden(current.current, fix.point, fix.point, fix.accuracy) ? 'zone' : null;
+    },
     get blocked() {
       const fix = gps.current;
       return !current.current || Boolean(current.current.length && (!fix || !Number.isFinite(fix.accuracy) ||
