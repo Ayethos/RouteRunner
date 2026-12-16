@@ -56,8 +56,7 @@ export function StaticLaunch() {
 
 export function SignatureLaunch({ ready, onDone }) {
   const [frame, setFrame] = useState(null);
-  const [finished, finish] = useState(false);
-  const [reduced, reduce] = useState(false);
+  const [exit, setExit] = useState(null);
   const fade = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     let alive = true,
@@ -70,8 +69,7 @@ export function SignatureLaunch({ ready, onDone }) {
       settled = true;
       if (id != null) cancelAnimationFrame(id);
       setFrame(complete);
-      finish(true);
-      reduce(true);
+      setExit('immediate');
     };
     const tick = (now) => {
       if (!alive || settled) return;
@@ -85,7 +83,7 @@ export function SignatureLaunch({ ready, onDone }) {
       if (elapsed < writeTime + 180) id = requestAnimationFrame(tick);
       else {
         settled = true;
-        finish(true);
+        setExit('fade');
       }
     };
     const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', (v) => {
@@ -94,7 +92,9 @@ export function SignatureLaunch({ ready, onDone }) {
     const state = AppState.addEventListener('change', (v) => {
       if (v === 'background') skip();
     });
-    const fallback = setTimeout(skip, 2200);
+    const fallback = setTimeout(() => {
+      if (!settled) skip();
+    }, 2200);
     AccessibilityInfo.isReduceMotionEnabled()
       .then((v) => {
         if (alive && !settled) {
@@ -112,8 +112,8 @@ export function SignatureLaunch({ ready, onDone }) {
     };
   }, []);
   useEffect(() => {
-    if (!ready || !finished) return;
-    if (reduced) {
+    if (!ready || !exit) return;
+    if (exit === 'immediate') {
       onDone();
       return;
     }
@@ -122,7 +122,7 @@ export function SignatureLaunch({ ready, onDone }) {
       if (done) onDone();
     });
     return () => transition.stop();
-  }, [finished, ready, reduced, fade, onDone]);
+  }, [exit, ready, fade, onDone]);
   return (
     <Animated.View accessibilityViewIsModal style={[StyleSheet.absoluteFill, styles.base, { opacity: fade }]}>
       <Pressable
