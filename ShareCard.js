@@ -30,7 +30,7 @@ export function Choices({ items, current, choose, disabled }) {
   );
 }
 
-export function ShareCard({ theme, stats, title, photo, size, onLoad, onError, children, story }) {
+export function ShareCard({ background=0,theme, stats, title, photo, size, onLoad, onError, children, story }) {
   const paper = theme === 'Paper',
     image = theme === 'Photo',
     clear = theme === 'Transparent';
@@ -54,7 +54,7 @@ export function ShareCard({ theme, stats, title, photo, size, onLoad, onError, c
       {image && (
         <>
           <Image
-            style={StyleSheet.absoluteFill}
+            style={[StyleSheet.absoluteFill,{transform:[{translateY:size*background},{scale:background?1.24:1}]}]}
             source={{ uri: photo }}
             resizeMode="cover"
             onLoad={onLoad}
