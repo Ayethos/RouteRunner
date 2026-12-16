@@ -1,3 +1,4 @@
+import {watchInbox} from './Inbox';
 import { ink, ui, BackSurface, BackButton } from './Design';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -194,6 +195,12 @@ export default function AccountGate({ children, backupActions }) {
     if (action.startsWith('routeNotice:')) {
       const result = await accountData('rpc/rider_route_notices', 'POST', { action: action.slice('routeNotice:'.length), args });
       if (!result.ok) throw new Error('Route notifications are temporarily unavailable.');
+      return result.data;
+    }
+    if(action==='watchInbox')return watchInbox(AUTH_URL,AUTH_KEY,session,args);
+    if(action.startsWith('extras:')){
+      const result=await accountData('rpc/rider_extras','POST',{op:action.slice(7),a:args});
+      if(!result.ok)throw Error(result.data?.message||'Unable to refresh');
       return result.data;
     }
     if (action === 'room:unread' || action === 'room:chat') {
