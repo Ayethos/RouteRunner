@@ -2074,6 +2074,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Route planning unavailable', 'This build needs a Geoapify key.');
       return;
     }
+    if (roomRouteTarget && (fromCurrent || !origin?.point)) {
+      Alert.alert('Choose a public meetup', 'Search for the place where everyone will start.');
+      return;
+    }
     const start = (fromCurrent ? null : origin?.point) ?? currentPoint.current;
     if (!start) {
       Alert.alert('Current location unavailable', 'Wait for a GPS fix or search for a starting point.');
@@ -2408,7 +2412,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     const activeRoom = { id, revision: details.revision, share };
-    if (toMeetup) {
+    const fix = navigationFix.current;
+    const atMeetup = fix && Date.now() - fix.timestamp < 10000 && distM(fix.point, route.waypoints[0]) < 50;
+    if (toMeetup || !atMeetup) {
       return navigateToMeetup({ route, meetup: details.meetup, meetup_index: 0 }, { ...activeRoom, route });
     } else {
       if (navigation || ridingRef.current) return Alert.alert('Finish your current ride first');
@@ -2596,7 +2602,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Meetup directions unavailable', 'Wait for a GPS fix and try again.');
       return;
     }
-    if (distM(here, meetup) < 35) {
+    if (distM(here, meetup) < (activeRoom ? 50 : 35)) {
       if (activeRoom?.catchUp) {
         Alert.alert('You’re near this rider', 'Keep the group map open to see where they go next.');
         return;
@@ -2637,7 +2643,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         }
         setRoomMeetup(activeRoom);
         if (ridingRef.current) {
-          setRoomRide({ ...activeRoom, phase: activeRoom.catchUp ? 'riding' : 'en_route' });
+          setRoomRide({ ...activeRoom, share: activeRoom.catchUp && activeRoom.share, phase: activeRoom.catchUp ? 'riding' : 'en_route' });
         }
       }
     } catch {
@@ -2688,6 +2694,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!here || !GEOAPIFY_TEST_KEY) {
       Alert.alert('Directions unavailable', here ? 'This build needs a Geoapify key.' : 'Wait for a GPS fix and try again.');
       return;
+    }
+    if (route.activeRoom) {
+      const fix = navigationFix.current;
+      if (!fix || Date.now() - fix.timestamp > 10000 || distM(fix.point, route.waypoints[0]) > 75) {
+        Alert.alert('Check your location', 'Start the group route at the meetup once GPS is ready.');
+        return;
+      }
     }
     const lastPoint = (route.lines ?? [route.line]).at(-1)?.at(-1);
     const remaining = route.waypoints?.slice(1) ?? (lastPoint ? [lastPoint] : []);
@@ -3297,7 +3310,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               'Pin off · ' + roomSync.pins.length + ' on map'}{roomMeetup.share ? ' · Shares when navigation starts' : ''}</Text>
           </View>
         )}
-        {roomRide && roomRideActive && !libraryView && (
+        {roomRide?.phase === 'en_route' && roomRideActive && !libraryView && (
+          <View style={styles.groupMapControl}><Text style={styles.waitingNote}>To meetup · Group pin off</Text></View>
+        )}
+        {roomRide?.phase === 'riding' && roomRideActive && !libraryView && (
           <View style={styles.groupMapControl}>
             <RoundBtn label={roomRide.share
               ? (roomSync.visible ? 'Pin live · Stop sharing' : roomSync.state === 'offline' ? 'Offline · Stop sharing' : 'Waiting for GPS · Stop sharing')
@@ -3710,7 +3726,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   </>
                 ) : (
                   <>
-                    <View style={styles.quickPlaces}>
+                    {!roomRouteTarget && <View style={styles.quickPlaces}>
                       {['Home', 'Work'].map((label) => {
                         const place = quickPlaces[label];
                         return (
@@ -3727,15 +3743,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                           </View>
                         );
                       })}
-                    </View>
-                <PlaceSearch cache={placeSearchCache} key={originReset} near={searchNear} title="From" placeholder="Current location" selected={origin}
+                    </View>}
+                <PlaceSearch cache={placeSearchCache} key={originReset} near={searchNear} title={roomRouteTarget ? 'Group meetup' : 'From'} placeholder={roomRouteTarget ? 'Search for a public meeting spot' : 'Current location'} selected={origin}
                   onSelect={(place) => { setOrigin(place); setOriginNeedsSelection(false); }}
                   onEdit={(value) => setOriginNeedsSelection(Boolean(value.trim()))} disabled={savingRoute} />
-                {(origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
+                {!roomRouteTarget && (origin || originNeedsSelection) && <Pill label="Use current location" disabled={savingRoute} onPress={() => { setOrigin(null); setOriginNeedsSelection(false); setOriginReset((value) => value + 1); }} />}
                 <PlaceSearch cache={placeSearchCache} near={origin?.point ?? searchNear} title="To" placeholder="Search address or place" selected={destination}
                   recentPlaces={recentPlaces} onSelect={(place) => { setDestination(place); rememberPlace(place); }} disabled={savingRoute} />
                 <Pill label={savingRoute ? "Finding roads…" : "Show route"} primary
-                  disabled={!destination || originNeedsSelection || savingRoute} onPress={() => previewAddressRoute()} />
+                  disabled={!destination || originNeedsSelection || savingRoute || Boolean(roomRouteTarget && !origin?.point)} onPress={() => previewAddressRoute()} />
                 <Pill label="Pick points on map" disabled={savingRoute} onPress={() => {
                   setAddressPlanner(false);
                   setRoutePreview(null);
@@ -3839,10 +3855,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 openHosted: openHostedRide,
                 inRide: Boolean(riding || navigation),
                 onMap: roomSync.visible && roomRide?.id,
+                prepareRoute: prepareGroupRoute,
                 defaultDeparture: defaultGroupDeparture,
                 renderPlanFields: ({ departure, setDeparture, meetup, setMeetup, busy }) => <>
                   <DeparturePicker value={departure} onChange={setDeparture} disabled={busy} />
-                  <Pill label="Use route start" disabled={busy} onPress={() => setMeetup(null)} />
+
                   <MeetupPicker value={meetup} onChange={setMeetup} onCurrentMeetup={chooseCurrentMeetup}
                     near={searchNear} cache={placeSearchCache} busy={busy} />
                 </>,
@@ -3914,7 +3931,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>In Groups, members can see your ride status. Turn on Share my live pin to show your location and movement to group members during navigation, even in Ghost Mode. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
+                <Text style={styles.rowDetail}>In Groups, members can see your ride status. Directions to the meetup keep your group pin off. Live location defaults on for the group route and catch-up, even in Ghost Mode. You can turn it off before starting. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
@@ -5247,6 +5264,28 @@ function sharedRoutePayload(route) {
     mode: route.mode === 'explore' ? 'explore' : 'direct',
   };
   return JSON.stringify(shared).length <= 200000 ? shared : null;
+}
+
+// Rebuild from public stops. Never forward a saved approach, origin labels or personal routing history.
+async function prepareGroupRoute(source, meetup) {
+  const route = sharedRoutePayload(source);
+  if (!route || !meetup?.point) throw new Error('Choose a public meetup first.');
+  const first = route.waypoints[0];
+  const meetupIndex = route.waypoints.slice(0, -1).findIndex(point => distM(point, meetup.point) < 50);
+  const stops = route.waypoints.slice(Math.max(0, meetupIndex) + 1);
+  if (route.loop || distM(first, stops.at(-1)) < 50) stops[stops.length - 1] = meetup.point;
+  const points = [meetup.point, ...stops];
+  const { lines, seconds } = await planRoadRoute(points, false, stops.length > 1, route.avoidTolls);
+  if (!lines?.length || distM(lines[0][0], meetup.point) > 150) {
+    throw new Error('Choose a meetup closer to an accessible road.');
+  }
+  const result = sharedRoutePayload({
+    name: route.loop ? 'Group loop' : 'Group ride', originLabel: meetup.label,
+    originType: 'fixed', waypoints: points, lines, seconds, loop: route.loop,
+    avoidTolls: route.avoidTolls, mode: 'direct',
+  });
+  if (!result) throw new Error('Could not prepare this group route. Try a shorter route.');
+  return result;
 }
 
 function defaultGroupDeparture() {
