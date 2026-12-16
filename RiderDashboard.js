@@ -489,7 +489,7 @@ function Button({ primary, danger, label, disabled, onPress }) {
   );
 }
 
-export default function RiderDashboard({request,
+export default function RiderDashboard({request, initialTab = 'Stats', onTab,
   shelf,
   owner,
   profile,
@@ -507,7 +507,7 @@ export default function RiderDashboard({request,
   zones,
   backRef,
 }) {
-  const [tab, select] = useState('Stats');
+  const [tab, select] = useState(initialTab);
   const [manage, manageStars] = useState(false);
   const scroll = useRef(null);
   const { data, busy, save } = shelf;
@@ -559,6 +559,7 @@ export default function RiderDashboard({request,
               feedback();
               manageStars(false);
               select(item);
+              onTab?.(item);
               scroll.current?.scrollTo?.({ y: 0, animated: false });
             }}
           >
