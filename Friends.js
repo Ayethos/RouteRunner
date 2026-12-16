@@ -404,9 +404,10 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   };
   useNestedBack(backRef, back);
   const viewed=rows.find(row=>row.user_id===viewId&&row.status==='friend');
-  if(viewed){
+  const profileOverlay=()=>{
+    if(!viewed)return null;
     const card=cards.get(viewId),rank=card&&getRiderRank(card);
-    return <View style={{flex:1}}><View style={blue.header}><BackButton onPress={back}/><Text style={blue.title}>Rider profile</Text></View>
+    return <View accessibilityViewIsModal style={[StyleSheet.absoluteFill,{backgroundColor:ink.canvas}]}><View style={blue.header}><BackButton onPress={back}/><Text style={blue.title}>Rider profile</Text></View>
       <ScrollView><FriendDashboard row={viewed} rank={rank} request={requestSocial}>
         <View style={blue.rider}><RiderIdentity handle={viewed.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}/></View>
       </FriendDashboard></ScrollView></View>
@@ -541,6 +542,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
           </>
         )}
       </ScrollView>}
+      {profileOverlay()}
     </KeyboardAvoidingView>
   );
 }
