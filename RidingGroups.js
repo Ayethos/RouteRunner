@@ -5,6 +5,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+function routeSummary(route) {
+  return [
+    route.meters > 0 && (route.meters / 1000).toFixed(1) + ' km',
+    route.seconds > 0 && '~' + Math.ceil(route.seconds / 60) + ' min',
+    route.avoidTolls ? 'Avoid tolls' : 'Tolls allowed',
+  ].filter(Boolean).join(' · ');
+}
+
 function groupUpdate(ride, fix, now, etaSeconds) {
   const payload = { lobby:true, phase: ride.phase, private: !ride.share };
   if (!fix || now-fix.timestamp>=5000) payload.gps='lost';
@@ -511,13 +519,15 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
 
+          {preview && <Text style={styles.eyebrow}>GROUP ROUTE PREVIEW</Text>}
           <Text style={styles.hero}>{planRoute?.name}</Text>
           {editingRevision !== revision ? <Text style={styles.note}>This plan changed. Return to the ride to see the latest details.</Text> : <>
             {preview ? <>
-              <Text style={styles.title}>Everyone will see this route</Text>
+              <Text style={styles.text}>{routeSummary(preview.route)}</Text>
               {rideTools.renderMap(meetup.point, [], preview.route)}
-              <Text style={styles.text}>{meetup.label} · {when(departure)}</Text>
-              <Text style={styles.note}>Check every stop and the finish for private addresses.</Text>
+              <Text style={styles.title}>{when(departure)}</Text>
+              <Text style={styles.text}>Meet at {meetup.label}</Text>
+              <Text style={styles.note}>Everyone in the group can see this route. Check stops and the finish for private addresses.</Text>
               <Action primary label={busy ? 'Posting…' : 'Share this route'} disabled={busy} onPress={save} />
               <Action label="Edit details" disabled={busy} onPress={() => setPreview(null)} />
             </> : <>
@@ -533,9 +543,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             <Text style={styles.hero}>{route.name}</Text>
             <Text style={styles.text}>{when(details.departure_at)}</Text>
             <Text style={styles.text}>Meet at {meetupName}</Text>
-            <Text style={styles.note}>{[route.meters > 0 && (route.meters / 1000).toFixed(1) + ' km',
-              route.seconds > 0 && 'Approx. ' + Math.ceil(route.seconds / 60) + ' min',
-              route.avoidTolls ? 'Avoid tolls' : 'Tolls allowed'].filter(Boolean).join(' · ')}</Text>
+            <Text style={styles.note}>{routeSummary(route)}</Text>
             <View style={styles.row}>
               <Text style={[styles.text, styles.fill]}>{attendance.length} joined · {active.length} active{moving ? ` · ${moving} moving` : ''}</Text>
               <Action label={details.my_status ? 'Going ✓' : 'I’m going'} disabled={busy || rideTools.inRide}
@@ -543,11 +551,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
                   { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
                 ]) : updateRide('status', { status: 'going' })} />
             </View>
-            <Action label={showMap ? 'Hide map' : 'View map'} onPress={() => setShowMap(v => !v)} />
-            {showMap && <>
-              {rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route)}
-              <Text style={styles.note}>Pink · Meetup     Blue · Live riders</Text>
-            </>}
+            {showMap
+              ? rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route, () => setShowMap(false))
+              : <Action label="View route" onPress={() => setShowMap(true)} />}
           </View>
           {rideTools.inRide ? <Text style={styles.text}>Return to the map to manage your current ride.</Text> : <View style={styles.card}>
             <View style={styles.row}>
