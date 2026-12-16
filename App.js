@@ -1,3 +1,9 @@
+import {Results} from './GroupTools';
+import {useInvite,useGroupMap,GroupMarker} from './GroupMap';
+import {Insights,Playback} from './Recap';
+import {newTelemetry,sample,withinLeg,groupsAtFinish,exportZones,statsFor} from './rideInsights';
+import {ShareCard,Choices} from './ShareCard';
+import {shareReplay} from './replayGif';
 import RiderDashboard, { Star, useRiderShelf } from './RiderDashboard';
 import { pausedDuration, readBatches } from './rideRecovery';
 import { ink, ui, BackButton, BackSurface, feedback, StateCard, Reveal, useNestedBack } from './Design';
@@ -1072,6 +1078,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       ? 'This plan crosses a privacy zone. Choose a different meetup, stop or route.'
       : 'Sharing is paused until privacy zones load. Check Settings → Privacy.');
   };
+  const sessions=useRef([]), telemetry=useRef(newTelemetry()), initialXP=useRef(null);
   const joinedGroups = useRef(new Set());
   const joiningGroup = useRef(false);
   const liveGroup = useLiveGroup(requestSocial, social, () => setRecordingNotice('Group ride ended · recording solo'));
@@ -1112,7 +1119,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, [roomSync.state, riding]);
   const groupPins = useMemo(() => [...new Map([...liveGroup.pins, ...roomSync.pins].map(pin => [pin.user_id, pin])).values()],
     [liveGroup.pins, roomSync.pins]);
-  const groupLocations = useMemo(() => riderFeatures(groupPins), [groupPins]);
+  const team=useGroupMap({room:roomRide??roomMeetup,pins:groupPins,request:requestSocial,camera:cameraRef,follow,setFollow,here:navigationFix.current?.point});
+  const unavailable=roster.filter(r=>!r.self&&r.status==='riding'&&(!r.active||r.gps==='lost'));
+  const activeLeg=roomRideActive&&roomRide?.phase==='riding'?roomRide:null;
+  useEffect(()=>{
+    if(!activeLeg)return;
+    flushSamples();
+    const leg={room:activeLeg.id,revision:activeLeg.revision,start:statsRef.current.meters,from:Date.now(),roads:0};
+    sessions.current.push(leg);
+    return ()=>{leg.end=statsRef.current.meters;leg.until=Date.now();flushSamples()};
+  },[activeLeg?.id,activeLeg?.revision]);
   const [encountersChoice, setEncountersChoice] = useState(undefined);
   const encountersPrompted = useRef(false);
   const encounterRide = useRef(null);
@@ -1148,9 +1164,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       { text: 'Allow', onPress: () => { void saveEncounterPreference(true); } },
     ]);
   }, [accountId, riding, friends.sharing, friends.paused, encountersChoice]);
+  const combinedPins=useMemo(()=>[...groupPins,...friends.pins.filter(f=>!groupPins.some(p=>p.user_id===f.user_id))],[groupPins.length?groupPins:null,friends.pins]);
   const [friendEdges, setFriendEdges] = useState([]);
   useEffect(() => {
-    if ((!riding && !navigating) || !mapViewport || !friends.pins.length) {
+    if ((!riding && !navigating) || !mapViewport || !combinedPins.length) {
       setFriendEdges((previous) => previous.length ? [] : previous);
       return;
     }
@@ -1162,7 +1179,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!map || !here || projecting) return;
       projecting = true;
       try {
-        const candidates = await Promise.allSettled(friends.pins.map(async (pin) => {
+        const candidates = await Promise.allSettled(combinedPins.map(async (pin) => {
           const coordinate = [pin.lon, pin.lat];
           const point = await map.getPointInView(coordinate);
           const position = friendEdgePosition(point, mapViewport, hasNavigation ? 158 : 104, riding ? 180 : 110);
@@ -1188,7 +1205,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     void updateEdges();
     const timer = setInterval(updateEdges, 500);
     return () => { active = false; clearInterval(timer); };
-  }, [mapViewport, mapAttempt, friends.pins, riding, navigating, hasNavigation]);
+  }, [mapViewport, mapAttempt, combinedPins, riding, navigating, hasNavigation]);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
@@ -1196,6 +1213,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
   const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
   const [pendingRoomNotice, setPendingRoomNotice] = useState(null);
+  useInvite(accountId,requestSocial,setPendingRoomNotice);
   const [pendingFriendNotice, setPendingFriendNotice] = useState(false);
   const pushProjectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
   const sharedCount = routeNotices.filter(entry => !entry.group_id).length;
@@ -1661,6 +1679,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         const pending = offlineBatches.current.slice(1);
         if (rideId != null) {
           if (rideId === rideStartedAt.current) {
+            const leg=sessions.current.find(l=>withinLeg(batch.samples,l.from,l.until??Infinity));
+            if(leg&&!appliedRideBatches.current.has(batch.id))leg.roads+=fresh.size;
             for (const [id, segments] of fresh) rideUnlocks.current.set(id, segments);
             appliedRideBatches.current.add(batch.id);
             if (rejected) rideMatchingFailed.current = true;
@@ -1671,6 +1691,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             const alreadyApplied = applied.includes(batch.id);
             return {
               ...ride,
+              sessions:alreadyApplied?ride.sessions:ride.sessions?.map(row=>row.intervals?.some(([a,b])=>withinLeg(batch.samples,a,b))?{...row,roads:row.roads+fresh.size}:row),
               unlockCount: (ride.unlockCount ?? 0) + (alreadyApplied ? 0 : fresh.size),
               unlockLines: alreadyApplied ? ride.unlockLines : [...(ride.unlockLines ?? []), ...[...fresh.values()].flat()],
               appliedMatchBatches: alreadyApplied ? applied : [...applied, batch.id],
@@ -1756,6 +1777,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!recording || loc.timestamp <= lastRecordedTime.current) return;
       const gap = loc.timestamp - lastRecordedTime.current;
       lastRecordedTime.current = loc.timestamp;
+      if(ridingRef.current)sample(telemetry.current,loc);
       if (gap > 30_000) lastPtRef.current = null;
       const prev = lastPtRef.current;
 
@@ -1846,7 +1868,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }
             const { accuracy } = location.coords;
             socialGps.current = accuracy > 0 && accuracy <= 35
-              ? { point: currentPoint.current, speed: location.coords.speed, accuracy, timestamp: location.timestamp } : null;
+              ? { point: currentPoint.current, heading: location.coords.heading, speed: location.coords.speed, accuracy, timestamp: location.timestamp } : null;
             if (accuracy > 0 && accuracy <= 35) {
               navigationFix.current = { point: currentPoint.current, speed: location.coords.speed, accuracy, timestamp: location.timestamp };
               setSearchNear((near) => near ?? currentPoint.current);
@@ -2054,6 +2076,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     rideMatchingFailed.current = false;
     rideStartedAt.current = startedAt;
     joinedGroups.current = new Set();
+    telemetry.current=newTelemetry();
+    sessions.current=[];
+    initialXP.current=rank.xp;
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
     liveDiscoveryRef.current = { lines: [] };
@@ -2075,6 +2100,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         if (summary.startedAt === rideStartedAt.current && appliedRideBatches.current.size > (summary.appliedMatchBatches?.length ?? 0)) {
           summary = {
             ...summary,
+            sessions:groupsAtFinish(sessions.current,summary.meters,summary.date),
             unlockCount: rideUnlocks.current.size,
             unlockLines: [...rideUnlocks.current.values()].flat(),
             appliedMatchBatches: [...appliedRideBatches.current],
@@ -2149,6 +2175,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       date,
       seconds: Math.max(0, Math.floor((date - rideStartedAt.current - pausedMs.current) / 1000)),
       line: rideLineRef.current,
+      telemetry:telemetry.current, sessions:groupsAtFinish(sessions.current,statsRef.current.meters,date),
+      xpStart:initialXP.current,xpEnd:junctionTilesEnabled?rank.xp:knownRoads.current.size-junctionCount,
       groupRides: [...joinedGroups.current],
       encounters: encounterRide.current === rideStartedAt.current,
       defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
@@ -3313,6 +3341,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {(riding || navigating) && <KeepRideAwake />}
       <MapLibreGL.MapView
         ref={mapViewRef}
+        onRegionDidChange={e=>{if(groupPins.length)team.setHeading(e?.properties?.heading??0)}}
         key={mapAttempt}
         contentInset={navigationInset}
         onDidFailLoadingMap={() => setMapFailed(true)}
@@ -3329,6 +3358,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           if (f?.properties?.isUserInteraction) {
             startupCameraPending.current = false;
             setLocatingStartup(false);
+            team.setFit(false);
             setFollow(false);
           }
         }}
@@ -3447,16 +3477,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }} />
           </MapLibreGL.ShapeSource>
         )}
-        {groupPins.length > 0 && (
-          <MapLibreGL.ShapeSource id="live-group-locations" shape={groupLocations}>
-            <MapLibreGL.CircleLayer id="live-group-pin" style={{ circleRadius: 8,
-              circleColor: ['get', 'tint'],
-              circleStrokeColor: '#152a36', circleStrokeWidth: 2 }} />
-            <MapLibreGL.SymbolLayer id="live-group-name" style={{ textField: ['get', 'label'],
-              textFont: ['Noto Sans Regular'], textAnchor: 'top', textOffset: [0, 0.9], textSize: 13,
-              textColor: '#fff', textHaloColor: '#152a36', textHaloWidth: 2 }} />
-          </MapLibreGL.ShapeSource>
-        )}
+        {groupPins.map(pin=><GroupMarker key={pin.user_id} pin={pin} map={team} here={navigationFix.current?.point} distM={distM} format={formatDistance}/>)}
         {friends.pins.length > 0 && (
           <MapLibreGL.ShapeSource id="friend-locations" shape={friendLocations}
             hitbox={{ width: 44, height: 44 }} onPress={({ features }) => {
@@ -3476,8 +3497,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       </MapLibreGL.MapView>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {(riding || navigating) && friendEdges.map((edge) => {
-          const pin = friends.pins.find(({ user_id }) => user_id === edge.id);
-          if (!pin || pin.expires <= Date.now() || groupPins.some((member) => member.user_id === pin.user_id)) return null;
+          const pin = combinedPins.find(({ user_id }) => user_id === edge.id);
+          if (!pin || pin.expires <= Date.now()) return null;
           return (
             <View key={edge.edge} accessible accessibilityLabel={`@${pin.handle}, ${edge.distance} straight-line distance, off-screen`}
               style={[styles.friendEdge, { left: edge.x - 50, top: edge.y - 22 }]}>
@@ -3559,6 +3580,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         )}
         {roomRide?.phase === 'riding' && roomRideActive && !libraryView && (
           <View style={styles.groupMapControl}>
+            {unavailable.length>0&&<Text style={styles.lobbyTitle} numberOfLines={1}>@{unavailable[0].handle} · {unavailable[0].active?'GPS lost':'Offline or left'}{unavailable.length>1?' +'+(unavailable.length-1):''}</Text>}
+            <View style={{flexDirection:'row',gap:6,justifyContent:'flex-end'}}>
+              {(groupPins.length>0||team.fit)&&<RoundBtn label={team.fit?'Follow me':'Fit group'} onPress={team.toggle}/>}
+              <RoundBtn label="Regroup" onPress={()=>Alert.alert('Regroup at the meetup?', 'Suggest returning to the agreed start in group chat. Your current location stays out of the message.',[
+                {text:'Cancel'},{text:'Suggest',onPress:()=>requestSocial('room:plus:send',{room:roomRide.id,key:String(Date.now()),body:'Let’s regroup at the original meetup for this ride.'})
+                .then(()=>setRecordingNotice('Regroup sent to chat')).catch(()=>Alert.alert('Could not send regroup request'))}])}/>
+            </View>
             <RoundBtn label={roomRide.share
               ? (social.blocked ? 'Hidden · Stop sharing' : roomSync.visible ? 'Pin live · Stop sharing' : roomSync.state === 'offline' ? 'Offline · Stop sharing' : 'Waiting for GPS · Stop sharing')
               : 'Pin off · Share with group'} onPress={() => {
@@ -4156,7 +4184,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
-            <RideRecap backRef={nestedBack} requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+            <RideRecap zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : libraryView === 'rides' && historyStatus !== 'ready' ? (
             <StateCard title={historyStatus === 'error' ? 'Couldn’t read history' : 'Loading rides…'}
               loading={historyStatus === 'loading'} retry={historyStatus === 'error' ? () => { setHistoryStatus('loading'); retryHistory(n => n+1); } : null} />
@@ -5199,7 +5227,7 @@ function GroupRideRecap({ groups, requestSocial }) {
   );
 }
 
-function RideRecap({ backRef, ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
+function RideRecap({ zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
   const [editing, setEditing] = useState(false);
   useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); } : null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -5254,12 +5282,7 @@ function RideRecap({ backRef, ride, onReplay, onShare, onDelete, onRename, mapSt
           </Text>
         </View>
         {paths.length > 0 ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="View this ride on the map" onPress={onReplay}>
-            <View pointerEvents="none">
-              <RecapMap key={rideKey(ride)} lines={lines} paths={paths} mapStyle={mapStyle} />
-              <Text style={{ color: ink.navigation, textAlign: 'center', marginTop: 8, fontWeight: '700' }}>View on map  ›</Text>
-            </View>
-          </Pressable>
+          <Playback lines={lines} ride={ride} mapStyle={mapStyle} onReplay={onReplay}/>
         ) : <Text style={styles.rowDetail}>No connected GPS path was saved for this ride.</Text>}
         {Number.isFinite(ride.unlockCount) && (
           <View style={styles.rankProgress}>
@@ -5270,7 +5293,8 @@ function RideRecap({ backRef, ride, onReplay, onShare, onDelete, onRename, mapSt
             {ride.discoveryPending ? <Text style={styles.rowDetail}>Matching new roads…</Text>
               : ride.unlocksIncomplete && <Text style={styles.rowDetail}>Some roads could not be matched.</Text>}
 
-            <RankProgress rank={rank} />
+            {junctionTilesEnabled&&ride.xpStart!=null&&ride.xpEnd>ride.xpStart&&<Text style={ui.label}>+{ride.xpEnd-ride.xpStart} XP</Text>}
+            <RankProgress rank={Number.isFinite(ride.xpEnd)&&junctionTilesEnabled?rideRank(ride.xpEnd):rank} />
           </View>
         )}
       </View></Reveal>
@@ -5283,6 +5307,8 @@ function RideRecap({ backRef, ride, onReplay, onShare, onDelete, onRename, mapSt
         ))}
       </View>
       <Pill primary label="Share ride" onPress={onShare} />
+      <Insights key={ride.startedAt} ride={ride} formatSpeed={formatSpeed} clock={fmtTime} zones={zones} rides={rides} owner={owner}/>
+      {requestSocial&&ride.owner===owner&&ride.sessions?.map(session=><Results key={session.revision} request={requestSocial} session={session} summary pending={ride.discoveryPending}/>)}
       {requestSocial && ride.groupRides?.length > 0 && (
         <GroupRideRecap key={ride.startedAt} groups={ride.groupRides} requestSocial={requestSocial} />
       )}
@@ -5405,7 +5431,19 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
   const canvas = useRef(null);
   const working = useRef(false);
   useNestedBack(backRef, busy ? () => {} : editingBackground ? () => setEditingBackground(false) : null);
-  const paths = React.useMemo(() => rideArtwork(ride, zones ?? null), [ride, zones]);
+  const paths=useMemo(()=>rideArtwork(ride,exportZones(zones,ride.line)),[ride,zones]);
+  const [theme,setTheme]=useState(photo?'Photo':'Midnight');
+  const [format,setFormat]=useState('Square');
+  const story=format==='Story';
+  const stats=statsFor(ride,formatDistance,formatSpeed);
+  const [visible,setVisible]=useState(['Distance','Duration','New roads']);
+  const animate=async()=>{
+    if(working.current||!zones||!paths.length)return;
+    working.current=true;
+    setBusy(true);
+    try{await shareReplay(paths,story)}catch{Alert.alert('Could not share replay','Try again or share a still image.')}
+    finally{working.current=false;setBusy(false)}
+  };
   const size = Math.min(width - 32, RIDE_SHARE_SIZE);
 
   const chooseBackgroundPhoto = async (fromCamera) => {
@@ -5427,6 +5465,7 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
       if (!result.canceled && result.assets[0]?.uri) {
         setEditingBackground(false);
         setPhotoReady(false);
+        setTheme('Photo');
         const snapshot = result.assets[0].uri;
         try {
           setPhoto(await onPhoto(snapshot));
@@ -5447,7 +5486,7 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
     if (!zones || working.current || !photoReady) return;
     working.current = true;
     setBusy(true);
-    let uri;
+    let uri,raw;
     try {
       if (download && Platform.OS === 'ios') {
         const { granted } = await MediaLibrary.requestPermissionsAsync(true);
@@ -5460,7 +5499,8 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
         Alert.alert('Sharing unavailable', 'This device does not support the share sheet.');
         return;
       }
-      uri = await captureRef(canvas.current, { format: 'png', useRenderInContext: true });
+      raw = await captureRef(canvas.current, { format: 'png', useRenderInContext: true });
+      uri=(await manipulateAsync(raw,[{resize:{width:1080,height:story?1920:1080}}],{format:SaveFormat.PNG})).uri;
       if (download) {
         if (Platform.OS === 'android') {
           const storage = FileSystem.StorageAccessFramework;
@@ -5484,7 +5524,8 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
     } catch {
       Alert.alert(download ? 'Could not save ride card' : 'Could not share ride', 'Try again.');
     } finally {
-      if (uri) releaseCapture(uri);
+      if(raw)releaseCapture(raw);
+      if(uri)await FileSystem.deleteAsync(uri,{idempotent:true}).catch(()=>{});
       working.current = false;
       setBusy(false);
     }
@@ -5492,30 +5533,31 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
 
   return (
     <ScrollView contentContainerStyle={styles.libraryList}>
-      <Text style={styles.rowDetail}>{photo ? 'Photo background' : 'Transparent background'}{!photoReady && ' · Loading photo…'}</Text>
-      {!zones ? <StateCard title="Sharing paused" detail="Check Settings → Privacy." /> : zones.length > 0 ?
-        <Text style={ui.detail}>{paths.length ? 'Privacy zones applied.' : 'Route hidden.'} Check your photo and title before sharing.</Text> : null}
+      <Choices items={['Square','Story']} current={format} choose={setFormat} disabled={busy}/>
+      <Choices items={['Midnight','Paper',...(photo?['Photo']:[]),'Transparent']} current={theme} disabled={busy}
+        choose={value=>{if(value!==theme){setPhotoReady(value!=='Photo');setTheme(value)}}}/>
+      {!zones ? <StateCard title="Sharing paused" detail="Check Settings → Privacy." /> :
+        <Text style={ui.detail}>{paths.length ? 'Start and finish hidden within 250 m. Privacy zones applied.' : 'Route hidden.'} Check your photo and title before sharing.</Text>}
       <View style={styles.sharePreview}>
-        <View ref={canvas} collapsable={false} style={{ width: size, height: size }}>
-          <RideShareArtwork ride={zones?.length ? { ...ride, defaultTitle: null } : ride} paths={paths} photo={photo} size={size}
-            onPhotoLoad={() => setPhotoReady(true)} onPhotoError={() => {
-              setPhoto(null);
-              setPhotoReady(true);
-              Alert.alert('Photo could not load', 'Choose another photo or share the transparent image.');
-            }} />
+        <View ref={canvas} collapsable={false} style={{ width: size, height:story?size*16/9:size }}>
+          <ShareCard theme={theme} story={story} title={rideTitle({...ride,defaultTitle:null})} stats={stats.filter(([name])=>visible.includes(name))}
+            photo={photo} size={size} onLoad={()=>setPhotoReady(true)} onError={()=>{setPhoto(null);setPhotoReady(true);setTheme('Midnight');Alert.alert('Photo unavailable')}}>
+            {paths.length>0&&<RideLine paths={paths} withPhoto={theme==='Photo'||theme==='Transparent'} height="100%"/>}
+          </ShareCard>
         </View>
       </View>
       <View style={{ alignItems: 'stretch', gap: 8 }}>
-        <Pill label="Edit" disabled={busy} onPress={() => setEditingBackground((open) => !open)} />
+        <Pill label={editingBackground?'Done':'Edit'} disabled={busy} onPress={() => setEditingBackground((open) => !open)} />
+        {editingBackground&&<>
+          <Text style={ui.detail}>Visible stats</Text>
+          <Choices items={stats.map(([label])=>label)} disabled={busy} current={visible} choose={label=>setVisible(old=>old.includes(label)?old.filter(x=>x!==label):[...old,label])}/>
+          <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
+          <Pill label="Choose from photo library" disabled={busy} onPress={() => chooseBackgroundPhoto(false)} />
+        </>}
         <Pill label="Download" disabled={!zones || busy || !photoReady} onPress={() => exportPng(true)} />
         <Pill label="Share" primary disabled={!zones || busy || !photoReady} onPress={() => exportPng(false)} />
       </View>
-      {editingBackground && <View style={styles.libraryRow}>
-        <Pill label="Take background photo" disabled={busy} onPress={() => chooseBackgroundPhoto(true)} />
-        <Pill label="Choose from photo library" disabled={busy} onPress={() => chooseBackgroundPhoto(false)} />
-        <Pill label="Use transparent background" disabled={busy || !photo}
-          onPress={() => { setPhoto(null); setPhotoReady(true); setEditingBackground(false); }} />
-      </View>}
+      {paths.length>0&&<Pill label="Share route replay · GIF" disabled={busy||!zones} onPress={animate}/>}
     </ScrollView>
   );
 }
