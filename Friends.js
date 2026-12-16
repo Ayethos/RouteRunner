@@ -1,3 +1,4 @@
+import { ui, ink, BackButton, useNestedBack } from './Design';
 import { RidingGroups } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -37,6 +38,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
     if (!enabled || !riding || pending.current || share.current || AppState.currentState !== 'active') return;
     const position = currentPosition();
     if (!position) {
+      if (!resuming && location.blocked) return Alert.alert('Location hidden', 'Check privacy zones and GPS before sharing.');
       if (!resuming) Alert.alert('Waiting for GPS', 'Try sharing again once JOYRYDE has your location.');
       return;
     }
@@ -80,7 +82,11 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
       if (AppState.currentState !== 'active') return;
       const id = share.current;
       const position = id && !posting ? currentPosition() : null;
-      if (!id) {
+      if (id && location.blocked) {
+        share.current = null;
+        setPaused(true);
+        void request.current('stop', { share_id: id }).catch(() => {});
+      } else if (!id) {
         resume.current?.();
       } else if (position) {
         posting = true;
@@ -161,7 +167,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
           if (!ok || share.current !== id) return;
           activeShare = id;
         }
-        if (AppState.currentState !== 'active' || share.current !== id) return;
+        if (AppState.currentState !== 'active' || share.current !== id || location.blocked || Date.now() - fix.timestamp > 2500) return;
         const [lon, lat] = fix.point;
         lastTimestamp = fix.timestamp;
         await request.current('encounter:sample', {
@@ -254,7 +260,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
+export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -381,19 +387,23 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
   );
   const showGroups = !page && !showReportInbox && !showPhotoQueue && tab === 'Groups';
   const insideRoom = showGroups && Boolean(openingRoom && !openingRoom.invited);
+  const roomBack = useRef(null);
+  const back = () => {
+    Keyboard.dismiss();
+    if (showGroups && roomBack.current) roomBack.current();
+    else if (showGroups && openingRoom) setOpeningRoom(null);
+    else if (showReportInbox) setShowReportInbox(false);
+    else if (showPhotoQueue) { setShowPhotoQueue(false); void change(); }
+    else if (reporting) { setReporting(null); setCustomReport(null); }
+    else if (menu) setMenu(null);
+    else if (page) returnToList();
+    else onBack();
+  };
+  useNestedBack(backRef, back);
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={blue.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel={insideRoom ? 'Back to Groups' : page || showReportInbox || showPhotoQueue ? 'Back to Friends' : 'Back'}
-          onPress={() => {
-            if (insideRoom) { Keyboard.dismiss(); setOpeningRoom(null); }
-            else if (showReportInbox) setShowReportInbox(false);
-            else if (showPhotoQueue) { setShowPhotoQueue(false); void change(); }
-            else if (page) returnToList();
-            else onBack();
-          }} style={blue.iconButton}>
-          <FriendsIcon name="back" color="#F5F8FC" />
-        </Pressable>
+        <BackButton onPress={back} />
         <Text accessibilityRole="header" numberOfLines={1} style={blue.title}>{insideRoom ? openingRoom.name : showGroups ? 'Groups' : page || 'Friends'}</Text>
         {!showGroups && !page && !showReportInbox && !showPhotoQueue && (
           <Pressable accessibilityRole="button" style={blue.add} onPress={() => {
@@ -411,7 +421,7 @@ export function FriendsPanel({ requestSocial, onIncomingCount, getRiderRank, ren
       ) : showGroups ? (
         <View style={{ flex: 1, paddingHorizontal: 16 }}>
           {!insideRoom && tabs}
-          <RidingGroups request={requestSocial}
+          <RidingGroups backRef={roomBack} request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
             room={openingRoom} renderMember={renderGroupMember} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>
@@ -542,7 +552,7 @@ function RiderIdentity({ handle, card, rank, renderRankBadge, status }) {
   </>;
 }
 
-const BLUE = '#27D4F2';
+const BLUE = ink.navigation;
 
 function FriendsIcon({ name, color = BLUE }) {
   const paths = {
@@ -571,21 +581,21 @@ function FriendsLink({ icon, label, onPress }) {
 }
 
 const blue = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, gap: 4 },
-  title: { color: '#F5F8FC', fontSize: 28, fontWeight: '800', flex: 1 },
+  header: ui.header,
+  title: { ...ui.heading, flex: 1 },
   iconButton: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  add: { backgroundColor: BLUE, borderRadius: 16, minHeight: 44, paddingHorizontal: 18, paddingVertical: 10,
+  add: { backgroundColor: ink.primary, borderRadius: 16, minHeight: 44, paddingHorizontal: 18, paddingVertical: 10,
     justifyContent: 'center', alignItems: 'center' },
   addText: { color: '#031018', fontSize: 16, fontWeight: '800', textAlign: 'center' },
   content: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 24, gap: 12 },
-  tabs: { flexDirection: 'row', backgroundColor: '#18212C', padding: 2, marginBottom: 14,
+  tabs: { flexDirection: 'row', backgroundColor: ink.card, padding: 2, marginBottom: 14,
     borderColor: '#384553', borderWidth: 1, borderRadius: 13 },
   tab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', padding: 6, borderRadius: 10 },
   selectedTab: { backgroundColor: BLUE },
   tabText: { color: '#EDF5FF', fontSize: 16, fontWeight: '700', textAlign: 'center' },
   riderGroup: { gap: 8 },
   rider: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12, paddingLeft: 12,
-    paddingRight: 2, backgroundColor: '#151D28', borderRadius: 16, minHeight: 86 },
+    paddingRight: 2, backgroundColor: ink.card, borderRadius: 16, minHeight: 86 },
   avatar: { width: 58, height: 58, borderRadius: 29, borderWidth: 1, borderColor: '#54616E',
     overflow: 'hidden', backgroundColor: '#24303E', justifyContent: 'center', alignItems: 'center' },
   identity: { flex: 1, gap: 2 },
@@ -596,7 +606,7 @@ const blue = StyleSheet.create({
     borderTopColor: '#465463', minHeight: 54, paddingHorizontal: 8, gap: 14 },
   linkText: { color: '#F5F8FC', fontSize: 16, fontWeight: '600', flex: 1 },
   form: { gap: 12 },
-  input: { backgroundColor: '#151D28', borderColor: '#465463', borderWidth: 1, borderRadius: 12,
+  input: { backgroundColor: ink.card, borderColor: '#465463', borderWidth: 1, borderRadius: 12,
     minHeight: 48, color: '#F5F8FC', padding: 12, fontSize: 16 },
 });
 
@@ -633,7 +643,6 @@ function ReportInbox({ requestSocial, onBack }) {
   return (
     <ScrollView contentContainerStyle={styles.list}>
       <Text accessibilityRole="header" style={styles.profileName}>Report inbox</Text>
-      <FriendAction label="Back to Friends" onPress={onBack} />
       {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
       {!busy && !reports.length && !message && <Text style={styles.detail}>No reports waiting for review.</Text>}
       {reports.map((report) => (
@@ -678,7 +687,6 @@ function PhotoModerationPanel({ requestSocial, onBack }) {
   return (
     <ScrollView contentContainerStyle={styles.list}>
       <Text accessibilityRole="header" style={styles.profileName}>Profile photo review</Text>
-      <FriendAction label="Back to Friends" onPress={onBack} />
       {message ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{message}</Text> : null}
       {!busy && !rows.length && !message && <Text style={styles.detail}>No photos waiting for review.</Text>}
       {rows.map((row) => (
@@ -706,7 +714,7 @@ function FriendAction({ label, disabled, onPress, destructive, primary }) {
 }
 
 const styles = StyleSheet.create({
-  reviewPhoto: { width: 160, height: 160, alignSelf: 'center', borderRadius: 12, backgroundColor: '#201923' },
+  reviewPhoto: { width: 160, height: 160, alignSelf: 'center', borderRadius: 12, backgroundColor: ink.card },
   list: { padding: 16, gap: 12 },
   card: { backgroundColor: 'rgba(45,35,56,0.64)', padding: 14, borderRadius: 20, gap: 10,
     borderWidth: 1, borderColor: 'rgba(235,215,255,0.22)' },
@@ -715,7 +723,7 @@ const styles = StyleSheet.create({
   profileName: { color: '#fff', fontSize: 18, fontWeight: '800' },
   detail: { color: '#ddd4e0', fontSize: 14 },
   name: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  input: { backgroundColor: '#201923', color: '#fff', borderRadius: 12, padding: 12, fontSize: 16,
+  input: { backgroundColor: ink.card, color: '#fff', borderRadius: 12, padding: 12, fontSize: 16,
     minHeight: 48, borderWidth: 1, borderColor: '#b49ab8' },
   reportInput: { minHeight: 96, textAlignVertical: 'top' },
   primary: { backgroundColor: '#ff8bd0' },
