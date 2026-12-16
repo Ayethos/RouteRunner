@@ -4221,7 +4221,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <MeetupPicker value={meetup} onChange={setMeetup} onCurrentMeetup={chooseCurrentMeetup}
                     near={searchNear} cache={placeSearchCache} busy={busy} />
                 </>,
-                renderMap: (point, pins, route) => <RoomViewingMap point={point} pins={pins} route={route} mapStyle={basemapStyle} />,
+                renderMap: (point, pins, route, onHide) => <RoomViewingMap onHide={onHide} point={point} pins={pins} route={route} mapStyle={basemapStyle} />,
                 catchUp: catchUpToRoomRider,
               }} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
               onSupport={supportEmail ? openSupport : undefined}
@@ -4941,45 +4941,95 @@ function riderFeatures(pins) {
   }) };
 }
 
-function RoomViewingMap({ point, pins, route, mapStyle }) {
-  const camera = useRef(null);
-  const fitRiders = () => {
-    if (!point) return;
-    const points = [point, ...pins.map(({ lon, lat }) => [lon, lat])];
-    if (!pins.length) for (const line of route?.lines ?? []) {
-      for (const coordinate of line) points.push(coordinate);
-    }
-    const east = Math.max(...points.map(([lon]) => lon));
-    const west = Math.min(...points.map(([lon]) => lon));
-    const north = Math.max(...points.map(([, lat]) => lat));
-    const south = Math.min(...points.map(([, lat]) => lat));
-    camera.current?.fitBounds([east + 0.0005, north + 0.0005], [west - 0.0005, south - 0.0005], 35, 350);
+function roomOverview(point, route) {
+  const lines = route?.lines ?? [];
+  const start = point ?? route?.waypoints?.[0] ?? lines[0]?.[0];
+  const finish = lines.at(-1)?.at(-1) ?? route?.waypoints?.at(-1);
+  if (!start) return null;
+  // A loop may snap to a different lane on the return leg.
+  const target = route?.waypoints?.at(-1) ?? finish;
+  const loop = Boolean(finish && (distM(start, finish) < 8 ||
+    (target && distM(start, target) < 8 && distM(start, finish) <= 150)));
+  return { start, finish, loop, lines };
+}
+
+function roomBounds({ start, lines, finish }, riders) {
+  let [west, south] = start;
+  let east = west, north = south;
+  const include = ([x,y]) => {
+    east = Math.max(east,x); west = Math.min(west,x);
+    north = Math.max(north,y); south = Math.min(south,y);
   };
-  if (!point) return null;
-  const shape = riderFeatures(pins);
-  return <>
-    <View style={{ height: 250, borderRadius: 14, overflow: 'hidden' }}>
-    <MapLibreGL.MapView style={{ flex: 1 }} mapStyle={mapStyle} logoEnabled={false} onDidFinishLoadingMap={fitRiders}>
-      <MapLibreGL.Camera ref={camera} defaultSettings={{ centerCoordinate: point, zoomLevel: 12 }} />
-      <MapLibreGL.PointAnnotation id="group-meetup" coordinate={point}>
-        <View style={{ height: 14, width: 14, borderRadius: 7, backgroundColor: '#ff87c1' }} />
-      </MapLibreGL.PointAnnotation>
-      {route?.lines?.length > 0 && (
-        <MapLibreGL.ShapeSource id="viewing-room-route" shape={{
-          type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: route.lines },
-        }}>
-          <MapLibreGL.LineLayer id="viewing-room-route-line" style={{ lineColor: '#7BADCF', lineWidth: 4 }} />
+  if (riders?.length) {
+    for (const pin of riders) include([pin.lon, pin.lat]);
+  } else {
+    for (const line of lines) for (const p of line) include(p);
+    if (finish) include(finish);
+  }
+  return [[east + 0.0005, north + 0.0005], [west - 0.0005, south - 0.0005]];
+}
+
+function RoomEndpoint({ point, label, below = false }) {
+  const color = below ? '#50E4FA' : '#FF439F';
+  return (
+    <MapLibreGL.MarkerView coordinate={point} anchor={{ x: 0.5, y: below ? 0 : 1 }} allowOverlap>
+      <View collapsable={false} pointerEvents="none" accessible accessibilityLabel={label}
+        style={{ alignItems: 'center', flexDirection: below ? 'column-reverse' : 'column' }}>
+        <View style={{ backgroundColor: color, borderWidth: 2, borderColor: '#11131C',
+          borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3 }}>
+          <Text maxFontSizeMultiplier={1.25} style={{ fontSize: 12, fontWeight: '900', color: '#10121A' }}>{label}</Text>
+        </View>
+        <View style={{ backgroundColor: '#11131C', width: 3, height: 5 }} />
+        <View style={{ backgroundColor: color, borderWidth: 2, borderColor: '#11131C', width: 10, height: 10, borderRadius: 5 }} />
+      </View>
+    </MapLibreGL.MarkerView>
+  );
+}
+
+function RoomViewingMap({ point, pins, route, mapStyle, onHide }) {
+  const camera = useRef(null);
+  const overview = roomOverview(point, route);
+  if (!overview) return null;
+  const { start, finish, lines, loop } = overview;
+  const fit = (riders) => {
+    const [ne, sw] = roomBounds(overview, riders);
+    camera.current?.fitBounds(ne, sw, 58, 320);
+  };
+  const control = (label, action) => (
+    <Pressable accessibilityRole="button" onPress={action}
+      style={({pressed}) => ({ minHeight: 44, justifyContent: 'center', paddingHorizontal: 8, opacity: pressed ? 0.6 : 1 })}>
+      <Text style={{color: ink.navigation, fontWeight: '700', fontSize: 14}}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={{ borderRadius: 16, overflow: 'hidden', backgroundColor: ink.canvas }}>
+      <MapLibreGL.MapView style={{ height: 308 }} mapStyle={mapStyle} logoEnabled={false}
+        rotateEnabled={false} pitchEnabled={false} onDidFinishLoadingMap={() => fit()}>
+        <MapLibreGL.Camera ref={camera} defaultSettings={{ centerCoordinate: start, zoomLevel: 12 }} />
+        {lines.length > 0 && (
+          <MapLibreGL.ShapeSource id="viewing-room-route" shape={{
+            type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: lines },
+          }}>
+            <MapLibreGL.LineLayer id="room-route-outline" style={{ lineColor: '#0C1B33', lineWidth: 10, lineJoin: 'round', lineCap: 'round' }} />
+            <MapLibreGL.LineLayer id="viewing-room-route-line" aboveLayerID="room-route-outline"
+              style={{ lineColor: '#38E0FF', lineWidth: 6, lineJoin: 'round', lineCap: 'round' }} />
+          </MapLibreGL.ShapeSource>
+        )}
+        <MapLibreGL.ShapeSource id="viewing-room-pins" shape={riderFeatures(pins)}>
+          <MapLibreGL.CircleLayer id="viewing-room-dots" style={{ circleRadius: 8, circleColor: ['get', 'tint'], circleStrokeWidth: 2, circleStrokeColor: ink.canvas }} />
+          <MapLibreGL.SymbolLayer id="viewing-room-names" style={{ textField: ['get', 'label'], textAnchor: 'top',
+            textOffset: [0, 0.8], textSize: 13, textColor: '#fff', textHaloColor: '#142333', textHaloWidth: 2 }} />
         </MapLibreGL.ShapeSource>
-      )}
-      <MapLibreGL.ShapeSource id="viewing-room-pins" shape={shape}>
-        <MapLibreGL.CircleLayer id="viewing-room-dots" style={{ circleRadius: 8, circleColor: ['get', 'tint'], circleStrokeWidth: 2, circleStrokeColor: ink.canvas }} />
-        <MapLibreGL.SymbolLayer id="viewing-room-names" style={{ textField: ['get', 'label'], textAnchor: 'top',
-          textOffset: [0, 0.8], textSize: 13, textColor: '#fff', textHaloColor: '#142333', textHaloWidth: 2 }} />
-      </MapLibreGL.ShapeSource>
-    </MapLibreGL.MapView>
+        <RoomEndpoint point={start} label={loop ? 'Meetup + finish' : 'Meetup'} below />
+        {finish && !loop && <RoomEndpoint point={finish} label="Finish" />}
+      </MapLibreGL.MapView>
+      <View style={{flexDirection:'row', flexWrap:'wrap', justifyContent:'space-evenly'}}>
+        {control('Fit route', () => fit())}
+        {pins.length > 0 && control('Show riders', () => fit(pins))}
+        {onHide && control('Hide map', onHide)}
+      </View>
     </View>
-    <Pill label={pins.length ? 'Show all riders' : 'Fit route'} onPress={fitRiders} />
-  </>;
+  );
 }
 
 function RecapMap({ lines, paths, mapStyle, thumbnail = false }) {
@@ -5718,7 +5768,7 @@ async function prepareGroupRoute(source, meetup) {
   }
   const result = sharedRoutePayload({
     name: route.loop ? 'Group loop' : 'Group ride', originLabel: meetup.label,
-    originType: 'fixed', waypoints: points, lines, seconds, loop: route.loop,
+    originType: 'fixed', waypoints: points, lines, seconds, meters: routeOffsets(lines).at(-1).at(-1), loop: route.loop,
     avoidTolls: route.avoidTolls, mode: 'direct',
   });
   if (!result) throw new Error('Could not prepare this group route. Try a shorter route.');
