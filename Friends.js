@@ -1,3 +1,4 @@
+import { friendPin } from './friendPin';
 import {FriendDashboard} from './ProfileHighlights';
 import { ui, ink, BackButton, useNestedBack } from './Design';
 import { RidingGroups } from './RidingGroups';
@@ -6,106 +7,28 @@ import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Press
 import Svg, { Circle, Path } from 'react-native-svg';
 
 export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
-  const [sharing, setSharing] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const [state, setState] = useState('off');
   const [pins, setPins] = useState([]);
-  const share = useRef(null);
-  const optedIn = useRef(false);
-  const resume = useRef(null);
-  const pending = useRef(false);
-  const generation = useRef(0);
   const request = useRef(requestSocial);
   request.current = requestSocial;
-
-  const stop = useCallback(() => {
-    generation.current += 1;
-    optedIn.current = false;
-    const id = share.current;
-    share.current = null;
-    setSharing(false);
-    setPaused(false);
-    if (id) void request.current('stop', { share_id: id }).catch(() => {});
-  }, []);
-
-  const currentPosition = () => {
-    const fix = location.current;
-    if (!fix || AppState.currentState !== 'active' || Date.now() - fix.timestamp > 8000) return null;
-    const [lon, lat] = fix.point;
-    return { lon: Number(lon.toFixed(4)), lat: Number(lat.toFixed(4)) };
-  };
-
-  const start = async (resuming = false) => {
-    if (!enabled || !riding || pending.current || share.current || AppState.currentState !== 'active') return;
-    const position = currentPosition();
-    if (!position) {
-      if (!resuming && location.blocked) return Alert.alert('Location hidden', 'Check privacy zones and GPS before sharing.');
-      if (!resuming) Alert.alert('Waiting for GPS', 'Try sharing again once JOYRYDE has your location.');
-      return;
-    }
-    const version = ++generation.current;
-    pending.current = true;
-    if (!resuming) setStarting(true);
-    try {
-      const id = await request.current('start', position);
-      if (!id) throw new Error('No sharing session');
-      if (version !== generation.current || AppState.currentState === 'background') {
-        void request.current('stop', { share_id: id }).catch(() => {});
-        return;
-      }
-      share.current = id;
-      optedIn.current = true;
-      setSharing(true);
-      setPaused(AppState.currentState !== 'active');
-    } catch {
-      if (!resuming && version === generation.current && AppState.currentState === 'active') {
-        Alert.alert('Could not share your location', 'Ghost Mode is still on. Try again when you have a connection.');
-      }
-    } finally {
-      pending.current = false;
-      setStarting(false);
-    }
-  };
-
-  resume.current = () => { if (optedIn.current) void start(true); };
-
+  const [pin] = useState(() => friendPin({
+    location, active: () => AppState.currentState === 'active',
+    request: (...args) => request.current(...args), status: setState,
+  }));
+  const sharing = state !== 'off' && state !== 'queued';
+  const currentRide = useRef(null);
+  currentRide.current = riding ? rideStartedAt.current : null;
   useEffect(() => {
-    if (!riding) stop();
-  }, [riding, stop]);
+    if (!riding && sharing) pin.stop();
+  }, [riding, sharing, pin]);
 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     let reading = false;
-    let posting = false;
     let foregroundVersion = 0;
     const tick = async () => {
       if (AppState.currentState !== 'active') return;
-      const id = share.current;
-      const position = id && !posting ? currentPosition() : null;
-      if (id && location.blocked) {
-        share.current = null;
-        setPaused(true);
-        void request.current('stop', { share_id: id }).catch(() => {});
-      } else if (!id) {
-        resume.current?.();
-      } else if (position) {
-        posting = true;
-        void request.current('update', { ...position, share_id: id }).then((ok) => {
-          if (share.current !== id) return;
-          if (ok) {
-            setPaused(AppState.currentState !== 'active');
-          } else {
-            setPaused(true);
-            share.current = null;
-            resume.current?.();
-          }
-        }).catch(() => {
-          if (share.current === id) setPaused(true);
-        }).finally(() => { posting = false; });
-      } else if (!posting) {
-        setPaused(true);
-      }
       if (reading) return;
       reading = true;
       const started = Date.now();
@@ -125,16 +48,18 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
     const subscription = AppState.addEventListener('change', (state) => {
       foregroundVersion += 1;
       if (state !== 'active') {
-        if (state !== 'inactive') stop();
-        else if (optedIn.current) setPaused(true);
+        if (state !== 'inactive') pin.stop();
+        else void pin.tick();
         setPins([]);
       } else {
+        void pin.tick();
         void tick();
       }
     });
     void tick();
     const poll = setInterval(tick, 5000);
     const expiry = setInterval(() => {
+      void pin.tick();
       setPins((previous) => previous.some((pin) => pin.expires <= Date.now())
         ? previous.filter((pin) => pin.expires > Date.now()) : previous);
     }, 1000);
@@ -143,9 +68,9 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
       subscription.remove();
       clearInterval(poll);
       clearInterval(expiry);
-      stop();
+      pin.stop();
     };
-  }, [enabled, location, stop]);
+  }, [enabled, pin]);
 
   useEffect(() => {
     const ride = rideStartedAt.current;
@@ -156,7 +81,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
     let lastTimestamp;
     const disable = (id) => request.current('encounter:disable', { ride, share_id: id }).catch(() => {});
     const sample = async () => {
-      const id = share.current;
+      const id = pin.id;
       const fix = location.current;
       if (!active || busy || !id || !fix || AppState.currentState !== 'active' ||
         fix.timestamp <= lastTimestamp || Date.now() - fix.timestamp > 2500 || fix.accuracy > 20) return;
@@ -165,10 +90,10 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
         if (activeShare !== id) {
           const ok = await request.current('encounter:enable', { ride, share_id: id });
           if (!active) { if (ok) await disable(id); return; }
-          if (!ok || share.current !== id) return;
+          if (!ok || pin.id !== id) return;
           activeShare = id;
         }
-        if (AppState.currentState !== 'active' || share.current !== id || location.blocked || Date.now() - fix.timestamp > 2500) return;
+        if (AppState.currentState !== 'active' || pin.id !== id || location.blocked || Date.now() - fix.timestamp > 2500) return;
         const [lon, lat] = fix.point;
         lastTimestamp = fix.timestamp;
         await request.current('encounter:sample', {
@@ -187,21 +112,24 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
       clearInterval(timer);
       if (activeShare) void disable(activeShare);
     };
-  }, [enabled, riding, sharing, encountersEnabled, rideStartedAt, location]);
+  }, [enabled, riding, sharing, encountersEnabled, rideStartedAt, location, pin]);
 
   const toggle = () => {
-    if (sharing) {
-      stop();
-      return;
-    }
+    if (state !== 'off') return pin.stop();
+    const ride = currentRide.current;
+    const version = pin.revision;
     const encounterNote = encountersEnabled ? ' Nearby opted-in riders may see your username in their recap.' : '';
-    Alert.alert('Share this ride with friends?', 'Accepted friends can see your current location on the map. Sharing pauses during brief system interruptions and stops when you turn on Ghost Mode, end the ride, switch apps, or lock your phone.' + encounterNote, [
+    Alert.alert(ride ? 'Share this ride with friends?' : 'Share your next ride with friends?',
+      (ride ? '' : 'Start a ride within 15 minutes. Nothing is shared before then. ') +
+      'Accepted friends see your pin only outside privacy zones with a reliable GPS fix. Sharing pauses inside zones and resumes automatically outside. Ghost Mode, ending the ride, switching apps or locking your phone cancels sharing.' + encounterNote, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Share this ride', onPress: () => start() },
+      { text: ride ? 'Enable sharing' : 'Enable for next ride', onPress: () => {
+        if (version === pin.revision && currentRide.current === ride) pin.enable(ride);
+      }},
     ]);
   };
-
-  return { pins, sharing, paused, starting, toggle, stop };
+  return { pins, sharing, state, queued: state === 'queued', paused: sharing && state !== 'live',
+    starting: state === 'connecting', toggle, stop: pin.stop, begin: pin.begin, checkPin: pin.tick };
 }
 
 export function RideEncounters({ ride, requestSocial }) {
