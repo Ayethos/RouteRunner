@@ -126,7 +126,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
-  const [section, setSection] = useState(selection?.draftRoute ? 'Ride' : 'Chat');
+  const [section, setSection] = useState(selection?.draftRoute || selection?.openRide ? 'Ride' : 'Chat');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState(selection?.draftRoute ? 'plan' : null);
@@ -506,7 +506,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
       {section==='Ride' && details && <><Action label={results?'Hide recaps':'Ride recaps'} onPress={()=>setResults(!results)}/>
        {results&&<>
         {past.length>1&&<ScrollView horizontal contentContainerStyle={{gap:6}}>{past.map(t=><Action key={t.revision} primary={(trip||past[0]?.revision)===t.revision} label={when(t.started)} onPress={()=>chooseTrip(t.revision)}/>)}</ScrollView>}
-        <Results key={trip||roomId} request={request} session={{room:roomId,revision:trip||undefined}}/></>}</>}
+        <Results key={trip||past[0]?.revision||roomId} request={request} session={{room:roomId,revision:trip||past[0]?.revision||undefined}}/></>}</>}
       {!details && !error && <StateCard loading title="Loading group…" />}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
