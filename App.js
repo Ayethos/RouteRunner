@@ -1,3 +1,4 @@
+import RiderDashboard, { Star, useRiderShelf } from './RiderDashboard';
 import { pausedDuration, readBatches } from './rideRecovery';
 import { ink, ui, BackButton, BackSurface, feedback, StateCard, Reveal, useNestedBack } from './Design';
 import { useZones, ZoneEditor } from './PrivacyZones';
@@ -802,6 +803,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const profileKey = accountId ? `${PROFILE_KEY}:${accountId}` : null;
   const profile = profileKey && profileRecord?.key === profileKey ? profileRecord : null;
   const profileWrite = useRef(false);
+  const shelf = useRiderShelf(accountId);
+  const [rankReturn, setRankReturn] = useState('profile');
+  const favouritePreview = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -2255,6 +2259,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const continuingGroupRoute = Boolean(accountId && routePreview?.groupDraft);
+  useEffect(() => {
+    if (!routePreview || favouritePreview.current !== routePreview.id) favouritePreview.current = null;
+  }, [routePreview]);
   const savedPreview = routePreview && (routePreview.id || routes.some((route) => isSameSavedRoute(route, routePreview)));
   const saveAddressRoute = async () => {
     if (!routePreview || savedPreview || savingRouteRef.current) return;
@@ -3195,7 +3202,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (libraryView === 'groupRide') { setGroupRide(null); openGroups(); return; }
     if (libraryView === 'shareRoute') { setRouteToShare(null); setLibraryView(composeReturnView); return; }
     if (libraryView === 'chooseGroupRoute') { openGroups(); return; }
-    if (libraryView === 'profileRanks') { setLibraryView('profile'); return; }
+    if (libraryView === 'profileRanks') { setLibraryView(rankReturn); return; }
+    if (libraryView === 'profileEdit') { setLibraryView('profile'); return; }
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
     else if (recapRide) setRecapRide(null);
@@ -3221,9 +3229,27 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setLibraryView('rides');
   };
 
+  const openFavourite = route => {
+    if (navigation || ridingRef.current || drawing || savingRoute || roomRouteTarget) {
+      Alert.alert('Route in progress', 'Finish your current ride or route first.');
+      return;
+    }
+    const lines = route.lines ?? [route.line];
+    if (!lines.length || !lines.every(line => Array.isArray(line) && line.length >= 2)) {
+      Alert.alert('Route unavailable', 'This saved route has no map path.');
+      return;
+    }
+    favouritePreview.current = route.id;
+    openSharedRoute({ ...route, lines, mode: route.mode ?? 'direct', avoidTolls: Boolean(route.avoidTolls) });
+  };
   const closePreview = () => {
     if (savingRoute) return;
     setRoutePreview(null);
+    if (favouritePreview.current && favouritePreview.current === routePreview?.id) {
+      favouritePreview.current = null;
+      setLibraryView('profile');
+      return;
+    }
     if (roomRouteTarget) returnToRouteRoom(roomRouteTarget);
     else if (routePreview?.loop && exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
   };
@@ -4057,7 +4083,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           {['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           {libraryView !== 'friends' && <View style={styles.libraryHeader}>
             <BackButton onPress={backLibrary} />
-            <Text accessibilityRole="header" style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
+            <Text accessibilityRole="header" style={styles.libraryTitle}>{libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'profileEdit' ? 'Edit profile' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
 
           </View>}
           {libraryView === 'routes' && accountId && <View accessibilityRole="tablist" style={styles.routeTabs}>
@@ -4114,12 +4140,19 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               renderRankBadge={(rank) => <RankBadge rank={rank} compact />} />
           ) : libraryView === 'ranks' ? (
             <RankLadder rank={rank} />
-          ) : accountId && (libraryView === 'profile' || libraryView === 'profileRanks') ? (
+          ) : accountId && ['profile','profileEdit','profileRanks'].includes(libraryView) ? (
             <>
-              <View style={{ flex: 1, display: libraryView === 'profile' ? 'flex' : 'none' }}>
-                <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile}
-                  requestHandle={requestHandle} requestSocial={requestSocial} onOpenRank={() => setLibraryView('profileRanks')} />
-              </View>
+              {libraryView === 'profile' && <RiderDashboard shelf={shelf} owner={trailKey} profile={profile} rank={rank}
+                rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
+                avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
+                onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
+                onRoute={openFavourite} mapStyle={basemapStyle} zones={zones} backRef={nestedBack} />}
+              {(libraryView === 'profileEdit' || (libraryView === 'profileRanks' && rankReturn === 'profileEdit')) &&
+                <View style={{ flex: 1, display: libraryView === 'profileEdit' ? 'flex' : 'none' }}>
+                  <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile}
+                    onSaved={() => setLibraryView('profile')} requestHandle={requestHandle} requestSocial={requestSocial}
+                    onOpenRank={() => { setRankReturn('profileEdit'); setLibraryView('profileRanks'); }} />
+                </View>}
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
@@ -4202,18 +4235,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   showOnMap(lines);
                 };
                 return (
-                  <Pressable key={route.id} accessibilityRole="button" accessibilityLabel={route.name}
+                  <View key={route.id} style={styles.savedRouteCard}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={route.name}
                     accessibilityHint={choosing ? 'Use this route for the group ride.' : 'Opens the route on the map. Press and hold for delete.'}
                     accessibilityActions={choosing ? undefined : [{ name: 'delete', label: 'Delete saved route' }]}
                     onAccessibilityAction={(event) => { if (!choosing && event.nativeEvent.actionName === 'delete') deleteRoute(route); }}
                     disabled={savingRoute} onPress={showRoute} onLongPress={choosing ? undefined : () => deleteRoute(route)}
-                    style={({ pressed }) => [styles.savedRouteCard, pressed && styles.savedRoutePressed]}>
+                    style={({ pressed }) => [{flex:1, minHeight:48, flexDirection:'row', alignItems:'center'}, pressed && styles.savedRoutePressed]}>
                     <View style={styles.savedRouteLabels}>
                       <Text style={styles.savedRouteAddress}>{address || route.name}</Text>
                       {locality.length > 0 && <Text style={styles.rowDetail}>{locality.join(', ')}</Text>}
                     </View>
-                    <Text style={styles.savedRouteChevron} accessible={false}>›</Text>
+                    {(choosing || !accountId) && <Text style={styles.savedRouteChevron} accessible={false}>›</Text>}
                   </Pressable>
+                  {!choosing && accountId && <Star shelf={shelf} route={route} />}
+                  </View>
                 );
               }) : <StateCard title="No saved routes" detail="Choose a destination on the map, then tap the save icon in your route preview." />}
               </>
@@ -4953,7 +4989,7 @@ function RankLadder({ rank }) {
 
 function ProfileAvatar({ profile, small = false, photo }) {
   const uri = photo ?? profilePhotoUri(profile?.photo);
-  const size = small ? 32 : 86;
+  const size = small ? 52 : 86;
   const initial = Array.from(profile?.name || 'Rider')[0].toUpperCase();
   return (
     <View style={[styles.profileAvatar, { width: size, height: size, borderRadius: size / 2 }]}>
@@ -5055,7 +5091,7 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, 
   );
 }
 
-function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSocial, onOpenRank }) {
+function RiderProfile({ onSaved, profile, rank, roads, onSave, requestHandle, requestSocial, onOpenRank }) {
   const [name, setName] = useState(null);
   const [editingName, setEditingName] = useState(false);
   const [photo, setPhoto] = useState(null);
@@ -5108,6 +5144,7 @@ function RiderProfile({ profile, rank, roads, onSave, requestHandle, requestSoci
         setEditingName(false);
         setPhoto(null);
         setRemovePhoto(false);
+        onSaved();
       }
     } finally {
       setBusy(false);
