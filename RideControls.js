@@ -226,14 +226,15 @@ export function Preview({
     </View>
   );
 }
-export function Loops({ items, modes, loading, message, refresh, avoid, pick, close, format, regions }) {
+export function Loops({ suburbs,items, modes, loading, message, refresh, avoid, pick, close, format, regions }) {
   const [custom, set] = useState(45);
   const [editing, edit] = useState(false);
   const best = items.reduce((a, b) => (!a || b.novel > a.novel ? b : a), null);
   return (
     <View style={s.sheet}>
       <View style={strip}>
-        <Text style={[ui.title, { flex: 1 }]}>Explore loops</Text>
+        <Text style={[ui.title, { flex: 1 }]}>Explore</Text>
+        <Chip label="Suburbs" onPress={suburbs}/>
         <Chip label="Regions" onPress={regions} />
         <Tool name="close" label="Close Explore" onPress={close} />
       </View>
@@ -350,7 +351,8 @@ export function useGuidance(nav, fix, reroute, owner) {
     Speech.speak(step.text, { rate: 1 });
   }, [nav, voice, lost, reroute]);
   const left = nav ? nav.steps[nav.index].meters - nav.progress : Infinity;
-  const zoom = left < 180 ? 17 : left < 500 ? 16 : fix.current?.speed > 21 ? 14.5 : 15;
+  const speed=Math.max(0,fix.current?.speed||0);
+  const zoom=left<Math.max(110,speed*7)?17:left<Math.max(360,speed*18)?16:speed>25?14:speed>15?14.75:15.5;
   const [level, adjust] = useState(15);
   useEffect(() => {
     if (!nav || lost) return;
