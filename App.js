@@ -1,3 +1,5 @@
+import SideMenu, { useAwardBadge } from './SideMenu';
+import { unreadTotal } from './drawerData';
 import {ArchiveFilters,filtered} from './RideArchive';
 import {stopsForRide} from './rideTrends';
 import {useSummaries} from './Inbox';
@@ -921,6 +923,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [historyRetry, retryHistory] = useState(0);
   const [gpsRetry, retryGps] = useState(0);
   const rideWrites = useRef(Promise.resolve());
+  const [profileTab, setProfileTab] = useState('Stats');
+  const [unreadGroups, setUnreadGroups] = useState(0);
+  const privacyReturn = useRef('settings');
   const [libraryView, setLibraryView] = useState(null);
   const rideHistoryOffset = useRef(0);
 
@@ -1271,11 +1276,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
+  useEffect(() => {
+    setIncomingFriendCount(0);
+    setUnreadGroups(0);
+  }, [accountId]);
   const [routeNotices, setRouteNotices] = useState([]);
   const [hiddenRouteNotices, setHiddenRouteNotices] = useState([]);
   const [pendingRouteNotice, setPendingRouteNotice] = useState(null);
   const [pendingRoomNotice, setPendingRoomNotice] = useState(null);
-  const activity=useSummaries(requestSocial,Boolean(accountId&&!riding&&!navigation&&!libraryView));
+  const activity=useSummaries(requestSocial,Boolean(accountId && (libraryView==='menu' || (!riding && !navigation && !libraryView))));
   const activeGroup=Object.entries(activity).find(([,room])=>room.live&&!room.archived);
   useInvite(accountId,requestSocial,setPendingRoomNotice);
   const [pendingFriendNotice, setPendingFriendNotice] = useState(false);
@@ -1387,25 +1396,28 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, [selectedFriendId, selectedFriendPin]);
 
   useEffect(() => {
-    if (!accountId || libraryView !== 'menu') return;
+    if (!accountId || (libraryView !== 'menu' && (libraryView || riding || navigation))) return;
     let active = true;
     let loading = false;
     const refresh = async () => {
       if (loading || AppState.currentState !== 'active') return;
       loading = true;
       try {
-        const rows = await requestSocial('list');
-        if (active) setIncomingFriendCount(rows.filter(({ status }) => status === 'incoming').length);
-      } catch {
-        // Keep the last known count if the network is temporarily unavailable.
-      } finally {
-        loading = false;
-      }
+        await Promise.allSettled([
+          requestSocial('list').then(rows=>{
+            if(active) setIncomingFriendCount(rows.filter(row=>row.status==='incoming').length);
+          }),
+          requestSocial('room:unread').then(counts=>{
+            if(active) setUnreadGroups(unreadTotal(counts));
+          }),
+        ]);
+      } finally { loading = false; }
     };
     void refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => { active = false; clearInterval(timer); };
-  }, [accountId, libraryView, requestSocial]);
+    const timer = setInterval(refresh, libraryView==='menu' ? 15000 : 60000);
+    const sub = AppState.addEventListener('change', state=>{if(state==='active')void refresh()});
+    return () => { active = false; clearInterval(timer); sub.remove(); };
+  }, [accountId, libraryView, riding, hasNavigation, requestSocial]);
 
   const centreFriend = () => {
     if (!selectedFriendPin || selectedFriendPin.expires <= Date.now()) return;
@@ -3355,7 +3367,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
     else if (recapRide) setRecapRide(null);
-    else if (libraryView === 'privacy') setLibraryView('settings');
+    else if (libraryView === 'privacy') setLibraryView(privacyReturn.current);
     else if (libraryView !== 'menu') setLibraryView('menu');
     else setLibraryView(null);
   };
@@ -3425,6 +3437,38 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const rank = rideRank(rankRoads);
+  const newAwards = useAwardBadge(accountId ? trailKey : null, rides, shelf.data?.legacy, rank.xp,
+    Boolean(trailLoaded && shelf.data && historyStatus==='ready'), libraryView==='profile' && profileTab==='Awards');
+  const drawerCounts = accountId ? { routes: sharedCount, friends: incomingFriendCount, groups: unreadGroups, awards: newAwards } : {};
+  const hasNotices = Object.values(drawerCounts).some(value=>value>0);
+  const openMenuItem = (page,room) => {
+    if (page==='explore') return toggleExplore();
+    if (page==='routes') return openRoutes(sharedCount ? 'shared':'saved');
+    if (!accountId && ['friends','groups','garage','awards'].includes(page)) return openSocialAccount();
+    if (page==='groups') return openGroups();
+    if (page==='ride' || page==='friends') {
+      setFriendsInitialTab(page==='ride'?'Groups':'Friends');
+      setFriendsInitialRoom(room??null);
+      setLibraryView('friends');
+      return;
+    }
+    if (page==='account') {
+      if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
+        Alert.alert('Finish your ride first', 'Save your ride before opening Account.');
+        return;
+      }
+      setLibraryView(null);
+      openAccount();
+      return;
+    }
+    if (page==='privacy') privacyReturn.current='menu';
+    if (['garage','awards','profile'].includes(page)) {
+      setProfileTab(page==='garage'?'Garage':page==='awards'?'Awards':'Stats');
+      setLibraryView('profile');
+      return;
+    }
+    setLibraryView(page);
+  };
   const friendCardName = profile?.name;
   const sharedPhoto = profilePhotoUri(profile?.photo);
   const friendAvatar = useRef(null);
@@ -3647,7 +3691,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={stopDirections} onAddStop={openStopSearch} onLocate={() => setFollow(true)} following={follow} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
-            <Tool name="menu" label="Open side menu" onPress={()=>setLibraryView('menu')}/>
+            <View>
+              <Tool name="menu" label={hasNotices?'Open side menu, new activity':'Open side menu'} onPress={()=>setLibraryView('menu')}/>
+              {hasNotices && <View pointerEvents="none" style={styles.menuDot}/>}
+            </View>
             <View style={{ flex: 1 }} />
             {activeGroup&&!riding&&<View style={{marginRight:8}}><Tool name="group" label={'Active ride · '+activeGroup[1].name} active onPress={()=>setPendingRoomNotice({id:activeGroup[0],name:activeGroup[1].name,openRide:true})}/></View>}
             {!drawing&&!exploration&&!routePreview&&!selectedRide&&<View style={{marginRight:8}}><Tool name="compass" label="Explore loops" active={explore} onPress={toggleExplore}/></View>}
@@ -4121,55 +4168,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         }}>
         <BackSurface onBack={backLibrary}>
         {libraryView === 'menu' ? (
-          <View style={styles.drawerBackdrop}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close side menu"
-              style={StyleSheet.absoluteFill} onPress={() => setLibraryView(null)} />
-            <SafeAreaView style={styles.drawer}>
-              <ScrollView contentContainerStyle={styles.drawerContent} showsVerticalScrollIndicator={false}>
-                {accountId ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel="Open profile"
-                    onPress={() => setLibraryView('profile')}>
-                    <RiderProfileCard profile={profile} rank={rank} roads={rankRoads} />
-                  </Pressable>
-                ) : (
-                <Pressable accessibilityRole="button" accessibilityHint="Shows all ranks and XP requirements"
-                  style={({ pressed }) => [styles.drawerRank, pressed && styles.rankPressed]}
-                  onPress={() => setLibraryView('ranks')}>
-                  <RankBadge rank={rank} />
-                  <Text style={styles.rankTitle}>{rank.name}</Text>
-                  <RankProgress rank={rank} />
-                  <Text style={styles.rankLink}>View all ranks ›</Text>
-                </Pressable>
-                )}
-                {[['explore', 'Explore'], ['routes', sharedCount ? `Routes · ${sharedCount}` : 'Routes'], ['rides', 'History'], ['friends', incomingFriendCount ? `Friends · ${incomingFriendCount}` : 'Friends'],
-                  ['settings', 'Settings'], ['account', 'Account']].map(([page, label]) => (
-                  <Pressable key={page} accessibilityRole="button" style={styles.drawerItem}
-                    onPress={() => {
-                      if (page === 'explore') {
-                        toggleExplore();
-                      } else if (page === 'routes') {
-                        openRoutes(sharedCount ? 'shared' : 'saved');
-                      } else if (page === 'friends' && !accountId) {
-                        openSocialAccount();
-                      } else if (page === 'account') {
-                        setLibraryView(null);
-                        if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
-                          Alert.alert('Finish your ride first', 'Save your ride before opening Account.');
-                        } else {
-                          openAccount();
-                        }
-                      } else {
-                        if (page === 'friends') { setFriendsInitialTab('Friends'); setFriendsInitialRoom(null); }
-                        setLibraryView(page);
-                      }
-                    }}>
-                    <Text style={styles.rowTitle}>{label}</Text>
-                    <Text style={styles.rowDetail}>›</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            </SafeAreaView>
-          </View>
+          <SideMenu profile={profile} rank={rank} signedIn={Boolean(accountId)}
+            avatar={<ProfileAvatar profile={profile} small />} counts={drawerCounts} rooms={activity}
+            request={requestSocial} open={openMenuItem} close={()=>setLibraryView(null)} />
         ) : (
         <SafeAreaView style={libraryView === 'friends' ? styles.friendsScreen : ['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
           {['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
@@ -4234,7 +4235,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RankLadder rank={rank} />
           ) : accountId && ['profile','profileEdit','profileRanks'].includes(libraryView) ? (
             <>
-              {libraryView === 'profile' && <RiderDashboard request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
+              {libraryView === 'profile' && <RiderDashboard initialTab={profileTab} onTab={setProfileTab} request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
                 avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
                 onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
@@ -4287,7 +4288,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                   <Text style={styles.rowTitle}>Rider encounters · {encountersChoice === true ? 'On' : 'Off'}</Text>
                   <Text style={styles.rowDetail}>Appear in nearby riders’ recaps while sharing your location.</Text>
                 </Pressable>}
-                <Pill label="Privacy & zones" onPress={() => setLibraryView('privacy')} />
+                <Pill label="Privacy & zones" onPress={() => { privacyReturn.current='settings'; setLibraryView('privacy'); }} />
                 {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
               </>
             ) : libraryView === 'privacy' ? (<>
@@ -6341,12 +6342,9 @@ const styles = StyleSheet.create({
   quickPlaceShortcut: { flex: 1, minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     gap: 8, padding: 10, borderRadius: 16, backgroundColor: '#27232d', borderColor: '#484052', borderWidth: 1 },
   menuIcon: { color: '#fff', fontSize: 23, lineHeight: 29 },
-  drawerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)' },
-  drawer: { flex: 1, width: '78%', maxWidth: 340, backgroundColor: '#19191d', borderRightWidth: 1, borderColor: '#35353d' },
-  drawerContent: { padding: 16, gap: 10 },
-  drawerRank: { alignItems: 'center', gap: 8, padding: 14, marginBottom: 6, borderRadius: 20, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
 
-  rankPressed: { opacity: 0.75 },
+  menuDot: { position:'absolute', right:1, top:1, width:12, height:12, borderRadius:6, borderWidth:2,
+    backgroundColor:ink.primary, borderColor:ink.canvas },
   rankLink: { color: '#c9b9f2', fontSize: 14, fontWeight: '700' },
   rankMilestone: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: '#484052', backgroundColor: '#24202b' },
   rankMilestoneNumber: { width: 30, textAlign: 'center', fontSize: 18, fontWeight: '800' },
@@ -6363,7 +6361,6 @@ const styles = StyleSheet.create({
   profileAvatar: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#413448', borderWidth: 1, borderColor: '#6f5c77' },
 
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
-  drawerItem: { minHeight: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#25252b', borderRadius: 12 },
   friendsRoot: { flex: 1 },
   friendsScreen: { flex: 1, backgroundColor: ink.canvas },
   invitePanel: { flex: 1 },
