@@ -34,7 +34,7 @@ export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
  const [goal,setGoal]=useState(String(shelf.data.goal||''));
  const [prefs,set]=useState(null),[busy,lock]=useState(false);
  const [place,result]=useState('');
- useEffect(()=>{let alive=true;request('extras:profile',{}).then(v=>{if(alive)set(v)}).catch(()=>{});return()=>{alive=false}},[request]);
+ useEffect(()=>{if(!request)return;let alive=true;request('extras:profile',{}).then(v=>{if(alive)set(v)}).catch(()=>{});return()=>{alive=false}},[request]);
  const publish=async payload=>{
  lock(true);try{await request('extras:publish',payload);set(payload);Alert.alert('Saved','Friends see this snapshot until you update or clear it.')}catch{Alert.alert('Could not update highlights')}finally{lock(false)}
  };
@@ -57,6 +57,7 @@ export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
  result([...counts].sort((a,b)=>b[1]-a[1])[0]?.[0]||'No suburbs found.')
  }catch{Alert.alert('Location lookup unavailable')}finally{lock(false)}
  };
+ if(collection&&!request)return null;
  if(collection)return <View style={ui.card}>
  <Text style={ui.title}>Featured achievements</Text>
  <Text style={ui.detail}>Select up to three for friends. Dates are estimated from saved rides.</Text>
