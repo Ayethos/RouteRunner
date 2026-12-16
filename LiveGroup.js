@@ -45,6 +45,11 @@ export function useLiveGroup(requestSocial, location, onEnded) {
       const version = revision;
       const now = Date.now();
       const fix = location.current;
+      if (location.blocked && lastFix != null) {
+        inFlight = request.current('liveGroup:pause', { group_id: group.id })
+          .then(() => { lastFix = undefined; }).catch(() => {}).finally(() => { inFlight = null; });
+        return;
+      }
       const sendFix = fix && fix.timestamp !== lastFix && now - fix.timestamp <= 5000;
       const [lon, lat] = sendFix ? fix.point : [];
       inFlight = request.current('liveGroup:sync', {
