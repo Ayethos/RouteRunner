@@ -503,7 +503,9 @@ async function planRoadRoute(points, includeSurfaces = false, throughStops = fal
     const legs = feature?.properties?.legs ?? [];
     const hasTolls = feature?.properties?.toll === true ||
       legs.some((leg) => leg.toll === true || leg.steps?.some((step) => step.toll === true));
-    if (geometry?.type !== 'MultiLineString' || (avoidTolls && hasTolls)) return { lines: [], steps: [] };
+    if (geometry?.type !== 'MultiLineString' || !Array.isArray(geometry.coordinates) ||
+      !geometry.coordinates.length || geometry.coordinates.some(line=>!Array.isArray(line)||line.length<2||
+        line.some(p=>!Array.isArray(p)||!Number.isFinite(p[0])||!Number.isFinite(p[1]))) || (avoidTolls && hasTolls)) return { lines: [], steps: [] };
     const offsets = routeOffsets(geometry.coordinates);
     const steps = (feature.properties?.legs ?? []).flatMap((leg, index) =>
       (leg.steps ?? []).flatMap((step) => {
@@ -3601,7 +3603,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           <View style={styles.topRow} pointerEvents="box-none">
             <Tool name="menu" label="Open side menu" onPress={()=>setLibraryView('menu')}/>
             <View style={{ flex: 1 }} />
-            {activeGroup&&!riding&&<View style={{marginRight:8}}><Tool name="group" label={'Active ride · '+activeGroup[1].name} active onPress={()=>setPendingRoomNotice({id:activeGroup[0],name:activeGroup[1].name})}/></View>}
+            {activeGroup&&!riding&&<View style={{marginRight:8}}><Tool name="group" label={'Active ride · '+activeGroup[1].name} active onPress={()=>setPendingRoomNotice({id:activeGroup[0],name:activeGroup[1].name,openRide:true})}/></View>}
             {!drawing&&!exploration&&!routePreview&&!selectedRide&&<View style={{marginRight:8}}><Tool name="compass" label="Explore loops" active={explore} onPress={toggleExplore}/></View>}
             <Tool name="locate" label="Locate" active={follow} onPress={async () => {
               if (permission === 'granted' || await ensureForegroundLocation()) setFollow(true);
@@ -4183,7 +4185,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RankLadder rank={rank} />
           ) : accountId && ['profile','profileEdit','profileRanks'].includes(libraryView) ? (
             <>
-              {libraryView === 'profile' && <RiderDashboard request={requestSocial} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
+              {libraryView === 'profile' && <RiderDashboard request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
                 avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
                 onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
