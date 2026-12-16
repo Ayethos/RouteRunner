@@ -1,3 +1,4 @@
+import {FriendDashboard} from './ProfileHighlights';
 import { ui, ink, BackButton, useNestedBack } from './Design';
 import { RidingGroups } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -287,6 +288,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   const [openingRoom, setOpeningRoom] = useState(initialRoom);
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [page, setPage] = useState(null);
+  const [viewId,viewFriend]=useState(null);
   const [menu, setMenu] = useState(null);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
   const [showPhotoQueue, setShowPhotoQueue] = useState(false);
@@ -363,7 +365,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
     const rank = friendCard && getRiderRank(friendCard);
     const identity = <RiderIdentity handle={member.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}
       status={!member.accepted ? 'Invited' : expanded && friend ? 'Friend' : null} />;
-    if (!onPress) return <View style={blue.rider}>{identity}</View>;
+    if (!onPress) return <><View style={blue.rider}>{identity}</View>{friend&&<Pressable style={ui.action} onPress={()=>viewFriend(friend.user_id)}><Text style={ui.label}>View profile</Text></Pressable>}</>;
     return <Pressable accessibilityRole="button" accessibilityLabel={`View @${member.handle}’s profile`}
       onPress={onPress} style={({ pressed }) => [blue.rider, pressed && { opacity: 0.75 }]}>
       {identity}
@@ -390,7 +392,8 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   const roomBack = useRef(null);
   const back = () => {
     Keyboard.dismiss();
-    if (showGroups && roomBack.current) roomBack.current();
+    if(viewId)viewFriend(null);
+    else if (showGroups && roomBack.current) roomBack.current();
     else if (showGroups && openingRoom) setOpeningRoom(null);
     else if (showReportInbox) setShowReportInbox(false);
     else if (showPhotoQueue) { setShowPhotoQueue(false); void change(); }
@@ -400,6 +403,14 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
     else onBack();
   };
   useNestedBack(backRef, back);
+  const viewed=rows.find(row=>row.user_id===viewId&&row.status==='friend');
+  if(viewed){
+    const card=cards.get(viewId),rank=card&&getRiderRank(card);
+    return <View style={{flex:1}}><View style={blue.header}><BackButton onPress={back}/><Text style={blue.title}>Rider profile</Text></View>
+      <ScrollView><FriendDashboard row={viewed} rank={rank} request={requestSocial}>
+        <View style={blue.rider}><RiderIdentity handle={viewed.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}/></View>
+      </FriendDashboard></ScrollView></View>
+  }
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={blue.header}>
@@ -466,8 +477,9 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
               return (
                 <View key={row.user_id} style={blue.riderGroup}>
                   <View style={blue.rider}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={'View '+name} disabled={!accepted} onPress={()=>viewFriend(row.user_id)} style={{flex:1,flexDirection:'row',alignItems:'center',gap:10}}>
                     <RiderIdentity handle={row.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}
-                      status={accepted ? null : row.status === 'incoming' ? 'Friend request' : 'Request sent'} />
+                      status={accepted ? null : row.status === 'incoming' ? 'Friend request' : 'Request sent'} /></Pressable>
                     <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${name}`}
                       accessibilityState={{ expanded: menu === row.user_id }} style={blue.iconButton}
                       onPress={() => setMenu(menu === row.user_id ? null : row.user_id)}>
