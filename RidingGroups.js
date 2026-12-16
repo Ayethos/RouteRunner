@@ -1,13 +1,14 @@
+import {GroupSettings,Photo,SwipeReply,Results,toolsFor,pickImage} from './GroupTools';
 import { ui, ink, StateCard, feedback, useNestedBack } from './Design';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 function groupUpdate(ride, fix, now, etaSeconds) {
-  const payload = { phase: ride.phase, private: !ride.share };
+  const payload = { lobby:true, phase: ride.phase, private: !ride.share };
+  if (!fix || now-fix.timestamp>=5000) payload.gps='lost';
   const lobby = ride.phase === 'en_route' || ride.phase === 'arrived';
   if (lobby) {
-    payload.lobby = true;
     if (ride.phase === 'en_route' && etaSeconds > 0) payload.eta = Math.min(1440, Math.ceil(etaSeconds / 60));
   }
   if (!fix || fix.timestamp > now || now - fix.timestamp >= 5000) {
@@ -23,6 +24,7 @@ function groupUpdate(ride, fix, now, etaSeconds) {
   }
   if (ride.share) {
     [payload.lon, payload.lat] = point;
+    if(fix.speed>=2 && Number.isFinite(fix.heading)&&fix.heading>=0&&fix.heading<360)payload.bearing=fix.heading;
     if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
   }
   return payload;
@@ -68,7 +70,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
         if (fix && fix.timestamp === lastFix) {
           delete payload.lon;
           delete payload.lat;
-          delete payload.moving;
+          delete payload.moving; delete payload.bearing;
         }
       }
       pending = request('room:sync', payload).then(result => {
@@ -90,7 +92,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
           expiry = setTimeout(expire, deadline - elapsed + 1);
         };
         expire();
-      }).catch(() => { if (alive && ticket === version) publish('offline'); }).finally(() => { pending = null; });
+      }).catch(err => { if (alive && ticket === version) publish(err.message==='Group membership required'?'closed':'offline'); }).finally(() => { pending = null; });
     };
     const listener = AppState.addEventListener('change', state => state === 'active' ? sync() : stop());
     sync();
@@ -102,6 +104,9 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
 
 export function riderPhase(row) {
   if (!row) return 'No response';
+  if(row.status==='riding' && !row.active)return 'Disconnected';
+  if(row.active && row.gps==='lost')return 'GPS lost';
+  if(row.active && row.gps==='hidden' && row.status==='riding')return 'Riding · Pin hidden';
   if (row.status === 'arrived') return row.active ? 'Ready' : 'Last seen at meetup';
   if (row.status === 'en_route' && row.active && row.eta) return 'About ' + row.eta + ' min away';
   if (row.status === 'going') return 'Yet to leave';
@@ -124,6 +129,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState(selection?.draftRoute ? 'plan' : null);
+  const [archive,setArchive]=useState(false);
+  const [join,setJoin]=useState(false);
+  const [code,setCode]=useState('');
+  const [results,setResults]=useState(false);
   const [creating, setCreating] = useState(false);
   const [manage, setManage] = useState(false);
   const [older, setOlder] = useState([]);
@@ -221,6 +230,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             ? { ...current, name: value.name } : current);
         } else setGroups(value);
       } catch (err) {
+        if (alive && roomId && err.message==='Group membership required') {
+          setDetails(null); onRoomChange(null); setGroups(null); return;
+        }
         if (alive && before === changeId.current) { setFresh(false); setError(roomId ? 'Unable to refresh ride. Retrying…' : err.message); }
       } finally { reading = false; }
     };
@@ -255,7 +267,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const open = (group) => {
     setDetails(null);
     setPicker(null);
-    setSection('Chat');
+    setJoin(false);setResults(false);setSection('Chat');
     setCreating(false);
     setExpanded(false);
     setDraft(null);
@@ -385,19 +397,31 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
       {route && <Action label="Cancel" disabled={busy} onPress={cancelEdit} />}
     </View>
   </>;
-  const visibleGroups = (groups ?? []).filter(group => !invitation || group.id === invitation.id)
+  const visibleGroups = (groups ?? []).filter(group => invitation ? group.id===invitation.id : Boolean(group.archived)===archive)
     .sort((a, b) => Number(a.accepted) - Number(b.accepted) || (unread[b.id] || 0) - (unread[a.id] || 0));
   useNestedBack(backRef, busy ? () => {} : selectedMember ? () => setSelectedMember(null)
     : section === 'Ride' && preview ? () => setPreview(null) : section === 'Ride' && picker ? cancelEdit
     : section === 'Members' && inviting ? () => setInviting(false)
-    : section === 'Members' && manage ? () => setManage(false) : section === 'Ride' && showMap ? () => setShowMap(false)
-    : creating ? () => setCreating(false) : null);
+    : section === 'Ride' && manage ? () => setManage(false) : section === 'Ride' && showMap ? () => setShowMap(false)
+    : creating ? () => setCreating(false) : join ? ()=>setJoin(false) : !room && archive ? ()=>setArchive(false) : null);
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
     {!groups && !error && <StateCard title="Loading groups…" loading />}
     {error ? <StateCard title="Groups unavailable" detail={error} retry={() => { setError(''); setRefresh(n => n+1); }} /> : null}
       {invitation && <Action label="All groups" onPress={() => onRoomChange(null)} />}
       {invitation && !visibleGroups.length && <Text style={styles.text}>{groups ? 'This invitation may have expired.' : 'Loading invitation…'}</Text>}
-      {!invitation && !creating && <Action primary label="+ New group" onPress={() => setCreating(true)} />}
+      {!invitation && !creating && !archive && <View style={styles.row}>
+        <View style={styles.fill}><Action primary label="+ New group" onPress={()=>setCreating(true)}/></View>
+        <View style={styles.fill}><Action label="Join via link" onPress={()=>setJoin(!join)}/></View>
+      </View>}
+      {join && !archive && <>
+        <TextInput placeholder="Paste JOYRYDE invitation" placeholderTextColor="#aaa" value={code} onChangeText={setCode} autoCapitalize="none" style={styles.input}/>
+        <Action primary label="Join group" disabled={busy||!code.trim()} onPress={()=>{
+          const token=code.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i)?.[0];
+          if(!token)return setError('Paste the complete invitation.');
+          act('plus:joinLink',{token},group=>{setJoin(false);setCode('');open(group)});
+        }}/>
+      </>}
+      {!invitation && (archive||groups?.some(g=>g.archived)) && <Action label={archive?'Active groups':'Archived groups'} onPress={()=>setArchive(!archive)}/>}
       {!invitation && !creating && groups?.length === 0 && <Text style={styles.note}>Create a group to chat and plan rides with friends. Invitations appear here.</Text>}
       {!invitation && creating && <>
       <TextInput autoFocus accessibilityLabel="Group name" placeholder="Group name" placeholderTextColor="#aabacb"
@@ -412,8 +436,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             accessibilityLabel={unread[group.id] ? `${group.name}, ${unread[group.id]} unread` : group.name}
             disabled={busy} onPress={() => open(group)}
             style={({ pressed }) => [styles.groupTile, pressed && styles.groupTilePressed]}>
+            {group.picture&&<Image source={{uri:'data:image/jpeg;base64,'+group.picture}} style={{width:50,height:50,borderRadius:25}}/>}
             <View style={[styles.fill, styles.groupIdentity]}>
-              <Text style={styles.title}>{group.name}</Text>
+              <Text style={styles.title}>{group.name}{group.muted?' · Muted':''}</Text>
               {group.ride_name && <Text numberOfLines={2} style={styles.note}>{group.ride_name} · {when(group.departure_at)}</Text>}
               {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
             </View>
@@ -459,6 +484,8 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+      {section==='Ride' && details && <><Action label={results?'Hide recap':'Latest group recap'} onPress={()=>setResults(!results)}/>
+      {results&&<Results request={request} session={{room:roomId}}/>}</>}
       {!details && !error && <StateCard loading title="Loading group…" />}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
@@ -555,6 +582,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         <View style={styles.card}>
           {selectedProfile ? <Action label="‹ All members" onPress={() => setSelectedMember(null)} />
             : <Text style={styles.title}>Members</Text>}
+          <GroupSettings key={selectedProfile?.handle||roomId} api={toolsFor(request,roomId)} details={details}
+            member={selectedProfile?details.members.find(m=>m.handle===selectedProfile.handle):null}
+            refresh={()=>setRefresh(n=>n+1)} exit={()=>{setSelectedMember(null);onRoomChange(null)}}/>
           {!selectedProfile && <Action primary label={inviting ? "Done" : "Invite friends"} onPress={() => setInviting(v => !v)} />}
           {!selectedProfile && inviting && !availableFriends.length && <Text style={styles.note}>{friends.length ? 'All your friends are already members or invited.' : 'Add a friend first, then invite them here.'}</Text>}
           {!selectedProfile && inviting && availableFriends
@@ -569,7 +599,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               <Text key={row.handle} style={styles.text}>Ride status · {riderPhase(row)}</Text>)}
           </> : memberProfiles?.map((member) => (
             <View key={member.handle}>
-              {renderMember(member, member.accepted ? () => setSelectedMember(member.handle) : null)}
+              {renderMember(member, () => setSelectedMember(member.handle))}
             </View>
           ))}
         </View>
@@ -614,6 +644,19 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
   const version = useRef(0);
   const sending = useRef(new Set());
   const marker = useRef(null);
+  const api=toolsFor(request,roomId);
+  const [meta,info]=useState({});
+  const [reply,quote]=useState(null);
+  const [options,select]=useState(null);
+  const [divider,divide]=useState(null);
+  const positioned=useRef(false);
+  const [unreadTarget,target]=useState(null);
+  const typing=useRef(0);
+  const [photo,attach]=useState(null);
+  const input=useRef(null);
+  const respond=React.useCallback(item=>{quote(item);select(null);input.current?.focus()},[]);
+  const action=(op,args)=>{select(null);api(op,args).catch(e=>setError(e.message))};
+
 
   useEffect(() => {
     if (!active) return;
@@ -624,8 +667,17 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
       reading = true;
       const snapshot = version.current;
       try {
-        const rows = await request('room:chat', { room_id: roomId });
+        const packet=await api('thread');const rows=packet.rows;
         if (!mounted || snapshot !== version.current) return;
+        if(!positioned.current && rows.length){
+          const first=rows.find(row=>!row.own&&row.id>packet.read);
+          positioned.current=true;
+          if(first){
+            divide(first.id);
+            target(first.id);
+          }
+        }
+        info(packet);
         setMessages(rows);
         const confirmed = new Set(rows.filter((row) => row.own).map((row) => row.client_id));
         setOutbox((items) => items.filter((item) => !confirmed.has(item.client_id)));
@@ -648,6 +700,16 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     };
   }, [active, request, roomId]);
 
+  useEffect(()=>{
+    if (!active || unreadTarget==null) return;
+    const index=messages.slice().reverse().findIndex(m=>m.id===unreadTarget);
+    if(index<0)return;
+    const frame=requestAnimationFrame(()=>{
+      list.current?.scrollToIndex({index:index+outbox.length,animated:false,viewPosition:0.7});
+      target(null);
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[active,unreadTarget,messages,outbox.length]);
   const latest = messages.at(-1)?.id;
   useEffect(() => {
     if (!active || !unread || !latest || AppState.currentState !== 'active' || marker.current === latest) return;
@@ -660,7 +722,7 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     sending.current.add(item.client_id);
     setOutbox((items) => [...items.filter((entry) => entry.client_id !== item.client_id), { ...item, failed: false }]);
     try {
-      const confirmed = await request('room:chat', { room_id: roomId, body_text: item.body, message_key: item.client_id });
+      const confirmed = await api('send',{body:item.body,key:item.client_id,message:item.reply,photo:item.photo});
       version.current += 1;
       setMessages((rows) => [...rows.filter((row) => row.id !== confirmed.id), confirmed]
         .sort((a, b) => a.id - b.id).slice(-50));
@@ -670,10 +732,10 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     } finally { sending.current.delete(item.client_id); }
   };
   const submit = () => {
-    const body = draft.trim();
+    const body = draft.trim() || (photo?'Photo':'');
     if (!body) return;
-    setDraft('');
-    void send({ own: true, body, sent_at: new Date().toISOString(), client_id: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
+    setDraft('');quote(null);attach(null);
+    void send({ own: true, body, reply:reply?.id,quote:reply?.body,photo, sent_at: new Date().toISOString(), client_id: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
   const moderate = (entry) => {
@@ -694,17 +756,23 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
   const thread = [...messages, ...outbox].reverse();
   return <View style={styles.fill}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
-    <FlatList ref={list} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
+    {meta.pin&&<Pressable style={styles.pinnedRide} onLongPress={()=>meta.manager&&action('pin',{})}><Text style={ui.detail} numberOfLines={2}>Pinned · {meta.pin.body}</Text></Pressable>}
+    <FlatList ref={list} onScrollToIndexFailed={({index,averageItemLength})=>list.current?.scrollToOffset({offset:index*averageItemLength,animated:false})} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
       data={thread}
       maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 48 }}
       keyExtractor={(item) => item.client_id ? `local-${item.client_id}` : `message-${item.id}`}
       contentContainerStyle={styles.thread}
       renderItem={({ item, index }) => {
         const previous = thread[index + 1];
-        const grouped = previous && (item.own ? previous.own : item.sender && previous.sender === item.sender)
+        const date=new Date(item.sent_at);
+        const separate=!previous||date.toDateString()!==new Date(previous.sent_at).toDateString();
+        const grouped = !separate && item.id!==divider && previous && (item.own ? previous.own : item.sender && previous.sender === item.sender)
           && Math.abs(Date.parse(item.sent_at) - Date.parse(previous.sent_at)) < 120000;
         const profile = faces.get(item.handle);
         return (
+          <SwipeReply item={item} onReply={respond}>
+          {separate&&<Text style={[styles.note,{textAlign:'center',paddingVertical:10}]}>{date.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})}</Text>}
+          {divider===item.id&&<Text style={[styles.link,{textAlign:'center',marginVertical:8}]}>— New messages —</Text>}
           <View style={[styles.chatRow, !grouped && styles.newBubbleGroup, item.own && styles.sentRow]}>
           {!item.own && <View style={styles.faceSlot}>
             {!grouped && <Pressable accessibilityRole="button" disabled={!profile}
@@ -715,23 +783,39 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
           <Pressable style={[styles.bubble, item.own && styles.ownBubble]}
             accessibilityHint={item.failed ? 'Tap to retry' : !item.own && item.sender ? 'Long press for message options' : undefined}
             onPress={item.failed ? () => void send(item) : undefined}
-            onLongPress={!item.own && item.sender ? () => moderate(item) : undefined}
+            onLongPress={item.id ? ()=>{Keyboard.dismiss();select(item)}:undefined}
             accessibilityActions={!item.own && item.sender ? [{ name: 'activate', label: 'Message options' }] : undefined}
             onAccessibilityAction={!item.own && item.sender ? () => moderate(item) : undefined}>
             {!item.own && !grouped && <Text style={styles.sender}>{item.handle ? `@${item.handle}` : 'Former rider'}</Text>}
+            {item.quote&&<Text style={styles.note} numberOfLines={2}>↳ {item.quote}</Text>}
+            {item.has_photo&&<Photo api={api} id={item.id}/>}
             <Text style={styles.messageText}>{item.body}</Text>
+            {item.reactions?.length>0&&<Text style={styles.delivery}>{item.reactions.map(t=>t.emoji).join(' ')}</Text>}
             {!item.id ? <Text style={styles.delivery}>{item.failed ? 'Couldn’t send · Tap to retry' : 'Sending…'}</Text>
               : !grouped && <Text style={styles.delivery}>
                 {new Date(item.sent_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
               </Text>}
           </Pressable>
-          </View>
+          </View></SwipeReply>
         );
       }} />
+    {meta.typing?.length>0&&<Text style={styles.note}>{meta.typing.join(', ')} typing…</Text>}
+    {options&&<View style={ui.card}>
+      <View style={styles.row}>{['👍','❤️','😂','🔥','🏍️'].map(emoji=><Pressable key={emoji} style={{padding:7}} onPress={()=>action('react',{message:options.id,emoji:options.reactions?.some(r=>r.mine&&r.emoji===emoji)?null:emoji})}><Text style={{fontSize:21}}>{emoji}</Text></Pressable>)}</View>
+      <ScrollView horizontal contentContainerStyle={{gap:6}}>
+        <Action label="Reply" onPress={()=>respond(options)}/>
+        {meta.manager&&<Action label={meta.pin?.id===options.id?'Unpin':'Pin'} onPress={()=>action('pin',{message:meta.pin?.id===options.id?null:options.id})}/>}
+        {!options.own&&options.sender&&<Action label="Report / block" onPress={()=>{select(null);moderate(options)}}/>}
+        <Action label="Close" onPress={()=>select(null)}/>
+      </ScrollView>
+    </View>}
+    {reply&&<Pressable onPress={()=>quote(null)}><Text style={styles.note} numberOfLines={1}>×  Replying to {reply.body}</Text></Pressable>}
+    {photo&&<Pressable onPress={()=>attach(null)}><Text style={styles.link}>× Remove attached photo</Text></Pressable>}
     <View style={styles.composer}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Attach photo" style={{padding:9}} onPress={()=>pickImage().then(p=>p&&attach(p)).catch(e=>setError(e.message))}><Text style={[styles.link,{fontSize:24}]}>＋</Text></Pressable>
       <TextInput accessibilityLabel="Group message" placeholder="Message" placeholderTextColor="#aabacb"
-        value={draft} onChangeText={setDraft} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
-      <Action primary label="Send" disabled={!draft.trim()} onPress={submit} />
+        ref={input} value={draft} onChangeText={v=>{setDraft(v);if(v&&Date.now()-typing.current>3000){typing.current=Date.now();void api('typing').catch(()=>{})}}} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
+      <Action primary label="Send" disabled={!draft.trim()&&!photo} onPress={submit} />
     </View>
   </View>;
 }
