@@ -1804,7 +1804,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { active = false; subscription.remove(); };
   }, []);
 
-  const preciseGps = Boolean(riding || navigating || roomMeetup || drawing);
+  const preciseGps = Boolean(riding || navigating || roomMeetup || drawing || addressPlanner || libraryView === 'friends');
   // location watcher
   useEffect(() => {
     if (!trailLoaded || permission !== 'granted') return;
@@ -2117,7 +2117,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (backgroundRideRef.current && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
         await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
       }
-      backgroundRideRef.current = false;
       await drainBackground();
     } catch {
       finishingRideRef.current = false;
@@ -3229,7 +3228,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     else if (routePreview?.loop && exploreLoops.length) showOnMap(exploreLoops.flatMap(({ route }) => route.lines));
   };
   const mapBack = libraryView || addressPlanner || stopSearch ? null
+    : selectedFriendPin ? () => setSelectedFriendId(null)
     : selectedRide ? returnToRideRecap : routePreview ? closePreview
+    : selectedRegion ? () => setExploration('overview')
     : exploration ? () => { setExploration(null); setFollow(true); }
     : explore ? () => setExplore(false) : null;
   const pinkLayerStyle = {
@@ -4065,7 +4066,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               active={routesTab === 'shared'} role="tab" onPress={() => setRoutesTab('shared')} />
           </View>}
           {libraryView === 'groupRide' && groupRide ? (
-            <GroupRidePlan plan={groupRide} requestSocial={async (action, args) => {
+            <GroupRidePlan backRef={nestedBack} plan={groupRide} requestSocial={async (action, args) => {
                 if (action === 'groupRide:edit') checkPlan(null, args.meetup);
                 return requestSocial(action, args);
               }}
@@ -4122,7 +4123,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
-            <RideRecap requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+            <RideRecap backRef={nestedBack} requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
           ) : libraryView === 'rides' && historyStatus !== 'ready' ? (
             <StateCard title={historyStatus === 'error' ? 'Couldn’t read history' : 'Loading rides…'}
               loading={historyStatus === 'loading'} retry={historyStatus === 'error' ? () => { setHistoryStatus('loading'); retryHistory(n => n+1); } : null} />
@@ -4174,7 +4175,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
+                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
@@ -5161,8 +5162,9 @@ function GroupRideRecap({ groups, requestSocial }) {
   );
 }
 
-function RideRecap({ ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
+function RideRecap({ backRef, ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
   const [editing, setEditing] = useState(false);
+  useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); } : null);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
   const photo = ridePhotoUri(ride.photoFile);
@@ -5624,11 +5626,12 @@ function MeetupPicker({ value, onChange, onCurrentMeetup, near, cache, busy }) {
 
 const RSVP_LABELS = { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' };
 
-function GroupRidePlan({ plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled, placeSearchCache, near, onCurrentMeetup, onJoin, onManageLive, isLive }) {
+function GroupRidePlan({ backRef, plan, requestSocial, onUpdate, onOpenRoute, onMeetup, onCancelled, placeSearchCache, near, onCurrentMeetup, onJoin, onManageLive, isLive }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
   const [edit, setEdit] = useState(null);
+  useNestedBack(backRef, edit ? () => setEdit(null) : null);
   const route = sharedRoutePayload(plan.route);
   const meetup = groupMeetup(plan, route);
   const departed = Date.parse(plan.departure_at) <= Date.now();
