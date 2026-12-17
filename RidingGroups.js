@@ -1,10 +1,48 @@
+import {refreshReminders} from './Activity';
 import {useSummaries} from './Inbox';
 import {GroupSettings,Photo,SwipeReply,Results,toolsFor,pickImage} from './GroupTools';
 import { ui, ink, StateCard, feedback, useNestedBack } from './Design';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+function SharedStop({x,y,label}){
+ const [address,set]=useState(''),[busy,wait]=useState(false);
+ const resolve=async()=>{
+   wait(true);
+   try{
+     const [p]=await Location.reverseGeocodeAsync({longitude:x,latitude:y});
+     const result=p&&[p.name,p.street,p.district,p.city,p.region].filter(Boolean);
+     if(!result?.length)throw Error();
+     set([...new Set(result)].join(', '));
+   }catch{Alert.alert('Address unavailable','Check location permission and your connection. The coordinates are still available.')}
+   finally{wait(false)}
+ };
+ return <View style={{flex:1}}>
+   <Text selectable style={[styles.note,{color:ink.text}]}>{address||label||y.toFixed(5)+', '+x.toFixed(5)}</Text>
+   {!address&&<Pressable style={{minHeight:44,justifyContent:'center'}} disabled={busy} onPress={resolve}><Text style={{color:ink.navigation}}>{busy?'Checking…':'Look up address'}</Text></Pressable>}
+ </View>
+}
+function Timeline({route,meetup,departure,started}) {
+  const [now,tick]=useState(Date.now);
+  useEffect(()=>{if(started)return;const t=setInterval(()=>tick(Date.now()),15000);return()=>clearInterval(t)},[started]);
+  const left=Math.ceil((Date.parse(departure)-now)/60000);
+  const stops=route.waypoints?.length?route.waypoints:[route.lines[0][0],route.lines.at(-1).at(-1)];
+  return <View style={{gap:8}}>
+    <Text style={styles.text}>{when(departure)}</Text>
+    {!started&&left>0&&left<=1440&&<Text style={styles.eyebrow}>Departs in {left>=60?Math.floor(left/60)+'h ':''}{left%60} min</Text>}
+    {stops.map(([x,y],i)=>{
+      const last=i===stops.length-1;
+      const back=last&&Math.abs(x-stops[0][0])+Math.abs(y-stops[0][1])<.00001;
+      const name=i===0?meetup:back?'Back at meetup':route.waypointLabels?.[i]||y.toFixed(5)+', '+x.toFixed(5);
+      return <View key={i} style={{flexDirection:'row',gap:8}}>
+        <Text style={{width:68,fontWeight:'800',color:last?ink.primary:ink.navigation}}>{last?'Finish':i?'Stop '+i:'Meetup'}</Text>
+        {i>0&&!back?<SharedStop key={x+','+y} x={x} y={y} label={route.waypointLabels?.[i]}/>:<Text selectable style={[styles.note,{flex:1,color:ink.text}]}>{name}</Text>}
+      </View>
+    })}
+  </View>
+}
 function routeSummary(route) {
   return [
     route.meters > 0 && (route.meters / 1000).toFixed(1) + ' km',
@@ -154,7 +192,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     point: selection.draftRoute.waypoints[0], label: selection.draftRoute.originLabel, source: 'search',
   } : null);
   const [preview, setPreview] = useState(null);
-  const [showMap, setShowMap] = useState(false);
+  
   const roomId = room?.id;
   const summaries=useSummaries(request,!roomId);
   const [past,setPast]=useState([]),[trip,chooseTrip]=useState(null);
@@ -190,6 +228,13 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   }, [request, roomId]);
   const selectedProfile = memberProfiles?.find(({ handle }) => handle === selectedMember);
   const revision = details?.revision;
+  const [doneRiders,done]=useState([]);
+  useEffect(()=>{
+    done([]); if(!roomId||!details?.started_at||section!=='Ride')return;
+    let alive=true;
+    const load=()=>{if(AppState.currentState==='active')request('activity:finished',{room:roomId}).then(v=>{if(alive)done(v)}).catch(()=>{})};
+    load();const t=setInterval(load,30000);return()=>{alive=false;clearInterval(t)};
+  },[roomId,revision,section,details?.started_at,request]);
   const share = rideTools.pinEnabled(revision);
   const canViewMap = Boolean(roomId && revision && details?.route && section === 'Ride');
   const watchedRide = useMemo(() => canViewMap
@@ -292,7 +337,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     setInviting(false);
     setMemberProfiles(null);
     setSelectedMember(null);
-    setShowMap(false);
+
     setManage(false);
     setError('');
     Keyboard.dismiss();
@@ -321,7 +366,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   }, [details?.sent]);
   useEffect(() => {
     setManage(false);
-    setShowMap(false);
+
   }, [roomId, revision]);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [section, picker]);
   const route = details?.route;
@@ -344,6 +389,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const cancelEdit = () => { setPreview(null); setDraft(null); setPicker(null); };
   const updateRide = (action, args = {}) => act(action, { room: roomId, revision, ...args }, () => {
     cancelEdit();
+    refreshReminders();
     if (action !== 'status' && action !== 'withdraw') setDetails(null);
     setRefresh(n => n + 1);
   });
@@ -427,7 +473,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   useNestedBack(backRef, busy ? () => {} : selectedMember ? () => setSelectedMember(null)
     : section === 'Ride' && preview ? () => setPreview(null) : section === 'Ride' && picker ? cancelEdit
     : section === 'Members' && inviting ? () => setInviting(false)
-    : section === 'Ride' && manage ? () => setManage(false) : section === 'Ride' && showMap ? () => setShowMap(false)
+    : section === 'Ride' && manage ? () => setManage(false)
     : creating ? () => setCreating(false) : join ? ()=>setJoin(false) : !room && archive ? ()=>setArchive(false) : null);
   if (!room) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
     {!groups && !error && <StateCard title="Loading groups…" loading />}
@@ -525,8 +571,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
             {preview ? <>
               <Text style={styles.text}>{routeSummary(preview.route)}</Text>
               {rideTools.renderMap(meetup.point, [], preview.route)}
-              <Text style={styles.title}>{when(departure)}</Text>
-              <Text style={styles.text}>Meet at {meetup.label}</Text>
+              <Timeline route={preview.route} meetup={meetup.label} departure={departure}/>
               <Text style={styles.note}>Everyone in the group can see this route. Check stops and the finish for private addresses.</Text>
               <Action primary label={busy ? 'Posting…' : 'Share this route'} disabled={busy} onPress={save} />
               <Action label="Edit details" disabled={busy} onPress={() => setPreview(null)} />
@@ -540,10 +585,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         </View> : !route || picker === 'route' ? chooseRoute : <>
           <View style={styles.pinnedRide}>
             <Text style={styles.eyebrow}>{headline.toUpperCase()}</Text>
-            <Text style={styles.hero}>{route.name}</Text>
-            <Text style={styles.text}>{when(details.departure_at)}</Text>
-            <Text style={styles.text}>Meet at {meetupName}</Text>
+            {rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route)}
+            <Timeline route={route} meetup={meetupName} departure={details.departure_at} started={underway}/>
             <Text style={styles.note}>{routeSummary(route)}</Text>
+            {details.my_status&&!underway&&Date.parse(details.departure_at)>Date.now()&&!details.prefs?.muted&&<Text style={styles.note}>Ride reminders · 30 and 10 min before departure with notifications enabled</Text>}
             <View style={styles.row}>
               <Text style={[styles.text, styles.fill]}>{attendance.length} joined · {active.length} active{moving ? ` · ${moving} moving` : ''}</Text>
               <Action label={details.my_status ? 'Going ✓' : 'I’m going'} disabled={busy || rideTools.inRide}
@@ -551,9 +596,6 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
                   { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
                 ]) : updateRide('status', { status: 'going' })} />
             </View>
-            {showMap
-              ? rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route, () => setShowMap(false))
-              : <Action label="View route" onPress={() => setShowMap(true)} />}
           </View>
           {rideTools.inRide ? <Text style={styles.text}>Return to the map to manage your current ride.</Text> : <View style={styles.card}>
             <View style={styles.row}>
@@ -574,8 +616,8 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               <Text style={[styles.title, styles.fill]}>Riders</Text>
               <Text style={viewerPins.length ? styles.live : styles.note}>{liveLabel}</Text>
             </View>
-            {attendance.length === 0 && !viewerPins.length && <Text style={styles.text}>No one has joined yet.</Text>}
-            {[...new Set([...viewerPins.map(pin => pin.handle), ...attendance.map(row => row.handle)])].map(handle => {
+            {!doneRiders.length && attendance.length === 0 && !viewerPins.length && <Text style={styles.text}>No one has joined yet.</Text>}
+            {[...new Set([...viewerPins.map(pin => pin.handle), ...attendance.map(row => row.handle), ...doneRiders])].map(handle => {
               const pin = viewerPins.find(item => item.handle === handle);
               const row = attendance.find(item => item.handle === handle);
               const label = pin ? pin.stale ? 'Last seen' : pin.moving === true ? 'Moving' : pin.moving === false ? 'Stopped or slow' : 'Live' : '';
@@ -585,7 +627,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
                 <View style={[styles.dot, pin && !pin.stale && styles.green]} />
                 <View style={styles.fill}>
                   <Text style={styles.text}>{row?.self ? 'You' : '@' + handle}</Text>
-                  <Text style={styles.note}>{row ? riderPhase(row) : 'Active'}{pin ? ' · ' + label : ''}</Text>
+                  <Text style={styles.note}>{doneRiders.includes(handle)&&!row?.active?'Finished':row ? riderPhase(row) : 'Active'}{pin ? ' · ' + label : ''}</Text>
                 </View>
                 <Text style={pin && !pin.stale ? styles.live : styles.delivery}>{pin ? (pin.stale?'Last seen':canFollow?'Catch up ›':'On map')
                   : row?.self && rideTools.onMap === roomId ? 'On map' : live.state === 'ready' ? 'Off map' : 'Checking…'}</Text>

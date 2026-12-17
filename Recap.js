@@ -7,7 +7,7 @@ import { ink, ui } from './Design';
 import { Button } from './GroupTools';
 import { partialLines, exportZones } from './rideInsights';
 import { publicLines } from './privacyGeometry';
-import { summary, awards } from './riderStats';
+
 
 function Graph({ values, label, color, format }) {
   const valid = values.filter(Number.isFinite);
@@ -45,14 +45,6 @@ export function Insights({ ride, formatSpeed, clock, zones, rides, owner }) {
   const data = ride.telemetry;
   const [names, set] = useState(null);
   const [busy, lock] = useState(false);
-  const earned = useMemo(() => {
-    if (ride.owner !== owner) return [];
-    const earlier = rides.filter((r) => r.owner === owner && r.startedAt < ride.startedAt);
-    const before = awards(summary(earlier, owner, false), ride.xpStart ?? 0);
-    return awards(summary([...earlier, ride], owner, false), ride.xpEnd ?? 0).filter(
-      ([, , n, t], i) => n >= t && before[i][2] < t,
-    );
-  }, [ride, rides, owner]);
   const places = async () => {
     const safe = publicLines(exportZones(zones, ride.line), [ride.line || []]).flat();
     if (!safe.length) return set([]);
@@ -79,16 +71,6 @@ export function Insights({ ride, formatSpeed, clock, zones, rides, owner }) {
   };
   return (
     <>
-      {earned.length > 0 && (
-        <View style={ui.card}>
-          <Text style={ui.title}>Achievements earned</Text>
-          {earned.map(([label, detail]) => (
-            <Text key={label} style={{ color: ink.live }}>
-              {label} · {detail}
-            </Text>
-          ))}
-        </View>
-      )}
       {data?.series?.length > 1 && (
         <View style={ui.card}>
           <Text style={ui.title}>Ride breakdown</Text>
@@ -159,6 +141,7 @@ const collection = (lines) => ({
   })),
 });
 export function Playback({ lines, ride, mapStyle, onReplay }) {
+  const [focus,focusOn]=useState(-1);
   const [playing, play] = useState(false),
     [progress, seek] = useState(1),
     [failed, fail] = useState(false);
@@ -223,7 +206,7 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
               />
             </MapLibreGL.ShapeSource>
             {progress === 1 && roads.features.length > 0 && (
-              <MapLibreGL.ShapeSource id="rec-new" shape={roads}>
+              <MapLibreGL.ShapeSource id="rec-new" shape={focus<0?roads:{...roads,features:roads.features.slice(focus,focus+1)}}>
                 <MapLibreGL.LineLayer id="rec-new-roads" style={{ lineColor: ink.live, lineWidth: 4 }} />
               </MapLibreGL.ShapeSource>
             )}
@@ -245,7 +228,13 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
         </View>
       )}
       {roads.features.length > 0 && progress === 1 && !failed && (
-        <Text style={{ color: ink.live }}>● Newly unlocked roads</Text>
+        <View style={{gap:6}}>
+          <Text style={{color:ink.live}}>{focus<0?'● Newly unlocked roads':'New stretch '+(focus+1)+' of '+roads.features.length}</Text>
+          <View style={{flexDirection:'row',gap:8}}>
+            <Button label="All" onPress={()=>focusOn(-1)}/>
+            <Button label="Next stretch" onPress={()=>focusOn((focus+1)%roads.features.length)}/>
+          </View>
+        </View>
       )}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         {!failed && (

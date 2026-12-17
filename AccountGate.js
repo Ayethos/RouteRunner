@@ -180,6 +180,11 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   }, [accountData, session?.user?.id]);
 
   const requestSocial = useCallback(async (action, args = {}) => {
+    if(action.startsWith('activity:')){
+      const result=await accountData('rpc/ride_activity','POST',{op:action.slice(9),a:args});
+      if(!result.ok)throw Error(result.data?.message||'Unable to load activity');
+      return result.data;
+    }
     if (action === 'checkDisplayName') {
       const result = await accountData('rpc/check_rider_display_name', 'POST', args);
       if (!result.ok) throw new Error('Could not check your display name.');

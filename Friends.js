@@ -1,3 +1,4 @@
+import {Activity} from './Activity';
 import { friendPin } from './friendPin';
 import {FriendDashboard} from './ProfileHighlights';
 import { ui, ink, BackButton, useNestedBack } from './Design';
@@ -304,7 +305,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   };
   const tabs = !page && (
     <View style={blue.tabs}>
-      {['Friends', 'Groups'].map((label) => (
+      {['Friends', 'Groups', 'Activity'].map((label) => (
         <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
           onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
           style={[blue.tab, tab === label && blue.selectedTab]}>
@@ -358,6 +359,8 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
         <ReportInbox requestSocial={requestSocial} onBack={() => setShowReportInbox(false)} />
       ) : showPhotoQueue ? (
         <PhotoModerationPanel requestSocial={requestSocial} onBack={() => { setShowPhotoQueue(false); void change(); }} />
+      ) : tab === "Activity" && !page ? (
+        <View style={{flex:1,paddingHorizontal:16}}>{tabs}<Activity request={requestSocial} open={r=>{setOpeningRoom(r);setTab("Groups")}}/></View>
       ) : showGroups ? (
         <View style={{ flex: 1, paddingHorizontal: 16 }}>
           {!insideRoom && tabs}

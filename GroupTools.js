@@ -311,6 +311,8 @@ export function Results({ request, session, summary, pending }) {
         {sum('roads')} rider unlocks · {reported.length}/{people.length} shared ·{' '}
         {people.every((p) => p.ended) ? Math.ceil((end - start) / 60000) + ' min' : 'In progress'}
       </Text>
+      {reported.length>=2 && (sum('metres')>=100000||sum('roads')>=100) &&
+        <Text style={{color:ink.navigation,fontWeight:'700'}}>{[sum('metres')>=100000&&'Century crew · 100 km together',sum('roads')>=100&&'Trailblazers · 100 rider unlocks'].filter(Boolean).join('\n')}</Text>}
       {people.map((p) => (
         <Text key={p.handle} style={ui.detail}>
           @{p.handle} ·{' '}
