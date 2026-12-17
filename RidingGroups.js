@@ -703,7 +703,7 @@ function MemberAvatar({ member }) {
   </View>;
 }
 
-function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead }) {
+export function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
   const [messages, setMessages] = useState([]);
   const [outbox, setOutbox] = useState([]);
   const [draft, setDraft] = useState('');
@@ -712,7 +712,24 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
   const version = useRef(0);
   const sending = useRef(new Set());
   const marker = useRef(null);
-  const api=toolsFor(request,roomId);
+  const api=direct ? (op,args={})=>request('dm:'+op,{...args,peer:roomId}) : toolsFor(request,roomId);
+  const unavailable=useRef(onUnavailable);
+  unavailable.current=onUnavailable;
+  const [older,setOlder]=useState(false);
+  const [paging,page]=useState(false);
+  const paged=useRef(false);
+  const loadOlder=async()=>{
+    if(!direct||paging||!messages.length)return;
+    page(true);
+    try{
+      const packet=await api('thread',{before:messages[0].id});
+      paged.current=true;
+      setOlder(packet.rows.length===50);
+      setMessages(current=>[...packet.rows.filter(row=>row.id<current[0]?.id),...current]);
+    }catch(e){
+      if(e.friendUnavailable)unavailable.current?.();else setError(e.message);
+    }finally{page(false)}
+  };
   const [meta,info]=useState({});
   const [reply,quote]=useState(null);
   const [options,select]=useState(null);
@@ -746,12 +763,15 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
           }
         }
         info(packet);
-        setMessages(rows);
+        if(direct&&!paged.current)setOlder(rows.length===50);
+        setMessages(current=>direct&&rows.length ? [...current.filter(m=>m.id<rows[0].id),...rows] : rows);
         const confirmed = new Set(rows.filter((row) => row.own).map((row) => row.client_id));
         setOutbox((items) => items.filter((item) => !confirmed.has(item.client_id)));
         setError('');
       } catch (err) {
-        if (mounted) setError(err.message || 'Could not refresh chat.');
+        if (mounted && direct && err.friendUnavailable) {
+          setMessages([]);setOutbox([]);info({});unavailable.current?.();
+        } else if (mounted) setError(err.message || 'Could not refresh chat.');
       } finally { reading = false; }
     };
     void refresh();
@@ -761,7 +781,7 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     const timer=setInterval(()=>{if(!online||++ticks%4===0)void refresh()},1000);
     const appState = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
     const notifications = Notifications.addNotificationReceivedListener(({ request: notice }) => {
-      if (notice.content.data?.roomId === roomId) void refresh();
+      if ((direct ? notice.content.data?.peer : notice.content.data?.roomId) === roomId) void refresh();
     });
     return () => {
       mounted = false;stop?.();
@@ -781,12 +801,12 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     });
     return ()=>cancelAnimationFrame(frame);
   },[active,unreadTarget,messages,outbox.length]);
-  const latest = messages.at(-1)?.id;
+  const latest = direct ? messages.slice().reverse().find(m=>!m.own)?.id : messages.at(-1)?.id;
   useEffect(() => {
-    if (!active || !unread || !latest || AppState.currentState !== 'active' || marker.current === latest) return;
+    if (!active || (!direct && !unread) || (direct && meta.read>=latest) || !latest || AppState.currentState !== 'active' || marker.current === latest) return;
     marker.current = latest;
     void onRead(roomId, latest).catch(() => { if (marker.current === latest) marker.current = null; });
-  }, [active, latest, onRead, roomId, unread]);
+  }, [active, latest, onRead, roomId, unread, direct, meta]);
 
   const send = async (item) => {
     if (sending.current.has(item.client_id)) return;
@@ -796,9 +816,10 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
       const confirmed = await api('send',{body:item.body,key:item.client_id,message:item.reply,photo:item.photo});
       version.current += 1;
       setMessages((rows) => [...rows.filter((row) => row.id !== confirmed.id), confirmed]
-        .sort((a, b) => a.id - b.id).slice(-50));
+        .sort((a, b) => a.id - b.id).slice(direct ? 0 : -50));
       setOutbox((items) => items.filter((entry) => entry.client_id !== item.client_id));
-    } catch {
+    } catch (e) {
+      if (direct && e.friendUnavailable) return unavailable.current?.();
       setOutbox((items) => items.map((entry) => entry.client_id === item.client_id ? { ...entry, failed: true } : entry));
     } finally { sending.current.delete(item.client_id); }
   };
@@ -812,12 +833,13 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
   const moderate = (entry) => {
     Alert.alert(entry.handle ? `@${entry.handle}` : 'Message options', 'Manage this chat message.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Report', onPress: () => void request('room:report', { room: roomId, id: entry.id })
+      { text: 'Report', onPress: () => void (direct?api('report',{message:entry.id}):request('room:report', { room: roomId, id: entry.id }))
         .then(() => Alert.alert('Report sent')).catch((err) => setError(err.message)) },
       { text: 'Block', style: 'destructive', onPress: () => void request('block', { user_id: entry.sender })
         .then(() => {
           version.current += 1;
           setMessages((rows) => rows.filter(({ sender }) => sender !== entry.sender));
+          if(direct)unavailable.current?.();
         }).catch((err) => setError(err.message)) },
     ]);
   };
@@ -830,6 +852,7 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     {meta.pin&&<Pressable style={styles.pinnedRide} onLongPress={()=>meta.manager&&action('pin',{})}><Text style={ui.detail} numberOfLines={2}>Pinned · {meta.pin.body}</Text></Pressable>}
     <FlatList ref={list} onScrollToIndexFailed={({index,averageItemLength})=>list.current?.scrollToOffset({offset:index*averageItemLength,animated:false})} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
       data={thread}
+      ListFooterComponent={direct&&older?<Action label={paging?'Loading…':'Earlier messages'} disabled={paging} onPress={loadOlder}/>:null}
       maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 48 }}
       keyExtractor={(item) => item.client_id ? `local-${item.client_id}` : `message-${item.id}`}
       contentContainerStyle={styles.thread}
@@ -884,7 +907,7 @@ function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead
     {photo&&<Pressable onPress={()=>attach(null)}><Text style={styles.link}>× Remove attached photo</Text></Pressable>}
     <View style={styles.composer}>
       <Pressable accessibilityRole="button" accessibilityLabel="Attach photo" style={{padding:9}} onPress={()=>pickImage().then(p=>p&&attach(p)).catch(e=>setError(e.message))}><Text style={[styles.link,{fontSize:24}]}>＋</Text></Pressable>
-      <TextInput accessibilityLabel="Group message" placeholder="Message" placeholderTextColor="#aabacb"
+      <TextInput accessibilityLabel={direct?'Direct message':'Group message'} placeholder="Message" placeholderTextColor="#aabacb"
         ref={input} value={draft} onChangeText={v=>{setDraft(v);if(v&&Date.now()-typing.current>3000){typing.current=Date.now();void api('typing').catch(()=>{})}}} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
       <Action primary label="Send" disabled={!draft.trim()&&!photo} onPress={submit} />
     </View>
