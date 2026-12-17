@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Activity} from './Activity';
 import { friendPin } from './friendPin';
 import {FriendDashboard} from './ProfileHighlights';
@@ -7,7 +8,31 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 
-export function useFriendSharing(enabled, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
+export function useFriendSharing(accountId, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
+  const enabled = Boolean(accountId);
+  // Remember only the confirmation preference. The pin always starts off.
+  const promptKey = accountId ? 'joyryde.skipFriendPrompt:v1:' + accountId : null;
+  const [skippedKey, setSkippedKey] = useState(null);
+  const skipPrompt = enabled && skippedKey === promptKey;
+  const promptVersion = useRef(0);
+  useEffect(() => {
+    if (!promptKey) return;
+    const version = ++promptVersion.current;
+    AsyncStorage.getItem(promptKey).then(value => {
+      if (version === promptVersion.current) setSkippedKey(value === 'yes' ? promptKey : null);
+    }).catch(() => {});
+    return () => { promptVersion.current++; };
+  }, [promptKey]);
+  const remember = skip => {
+    const version = ++promptVersion.current;
+    setSkippedKey(skip ? promptKey : null);
+    const write = skip ? AsyncStorage.setItem(promptKey, 'yes') : AsyncStorage.removeItem(promptKey);
+    write.catch(() => {
+      if (version !== promptVersion.current) return;
+      setSkippedKey(null);
+      Alert.alert('Couldn’t save confirmation preference', 'You’ll be asked this session. Check Settings next time you open JOYRYDE.');
+    });
+  };
   const [state, setState] = useState('off');
   const [pins, setPins] = useState([]);
   const request = useRef(requestSocial);
@@ -16,7 +41,7 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
     location, active: () => AppState.currentState === 'active',
     request: (...args) => request.current(...args), status: setState,
   }));
-  const sharing = state !== 'off' && state !== 'queued';
+  const sharing = state !== 'off';
   const currentRide = useRef(null);
   currentRide.current = riding ? rideStartedAt.current : null;
   useEffect(() => {
@@ -116,21 +141,27 @@ export function useFriendSharing(enabled, riding, location, requestSocial, encou
   }, [enabled, riding, sharing, encountersEnabled, rideStartedAt, location, pin]);
 
   const toggle = () => {
+    if (!enabled) return;
     if (state !== 'off') return pin.stop();
     const ride = currentRide.current;
+    if (!ride) return;
     const version = pin.revision;
+    const enable = (skip = false) => {
+      if (version !== pin.revision || currentRide.current !== ride || AppState.currentState !== 'active') return;
+      if (skip) remember(true);
+      pin.enable(ride);
+    };
+    if (skipPrompt) return enable();
     const encounterNote = encountersEnabled ? ' Nearby opted-in riders may see your username in their recap.' : '';
-    Alert.alert(ride ? 'Share this ride with friends?' : 'Share your next ride with friends?',
-      (ride ? '' : 'Start a ride within 15 minutes. Nothing is shared before then. ') +
-      'Accepted friends see your pin only outside privacy zones with a reliable GPS fix. Sharing pauses inside zones and resumes automatically outside. Ghost Mode, ending the ride, switching apps or locking your phone cancels sharing.' + encounterNote, [
+    Alert.alert('Share your location with friends?',
+      'Friends can see your live pin outside privacy zones. Sharing pauses inside a zone and resumes when you leave. Turning Ghost Mode back on, ending the ride, locking your phone or switching apps stops sharing.' + encounterNote + '\n\nYou still choose when to share each ride.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: ride ? 'Enable sharing' : 'Enable for next ride', onPress: () => {
-        if (version === pin.revision && currentRide.current === ride) pin.enable(ride);
-      }},
+      { text: 'Yes', onPress: () => enable() },
+      { text: 'Yes, don’t ask again', onPress: () => enable(true) },
     ]);
   };
-  return { pins, sharing, state, queued: state === 'queued', paused: sharing && state !== 'live',
-    starting: state === 'connecting', toggle, stop: pin.stop, begin: pin.begin, checkPin: pin.tick };
+  return { pins, sharing, state, skipPrompt, restorePrompt: () => remember(false), paused: sharing && state !== 'live',
+    starting: state === 'connecting', toggle, stop: pin.stop, checkPin: pin.tick };
 }
 
 export function RideEncounters({ ride, requestSocial }) {
