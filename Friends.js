@@ -2,7 +2,7 @@ import {Activity} from './Activity';
 import { friendPin } from './friendPin';
 import {FriendDashboard} from './ProfileHighlights';
 import { ui, ink, BackButton, useNestedBack } from './Design';
-import { RidingGroups } from './RidingGroups';
+import { RidingGroups, RoomChat } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -190,7 +190,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
+export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -214,8 +214,36 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
     if (version === unreadWrite.current) setGroupUnread(counts);
   }, [requestSocial]);
   const unreadGroups = Object.values(groupUnread).reduce((total, count) => total + count, 0);
-  const [openingRoom, setOpeningRoom] = useState(initialRoom);
+  const [openingRoom, setOpeningRoom] = useState(initialRoom?.direct ? null : initialRoom);
   const [tab, setTab] = useState(initialTab ?? 'Friends');
+  const [peer,openPeer]=useState(initialRoom?.direct ? initialRoom.id : null);
+  const [inbox,setInbox]=useState({});
+  const syncVersion=useRef(0);
+  const refreshDirect=useCallback(async()=>{
+    if(AppState.currentState!=='active')return;
+    const version=++syncVersion.current;
+    try{
+      const next=await requestSocial('dm:inbox');
+      if(version===syncVersion.current)setInbox(next);
+    }catch{}
+  },[requestSocial]);
+  const directCount=Object.values(inbox).reduce((n,v)=>n+v.unread,0);
+  useEffect(()=>{onDirectCount?.(directCount)},[directCount,onDirectCount]);
+  useEffect(()=>{
+    if(peer||tab==='Groups')return;
+    let alive=true,stop;
+    void refreshDirect();
+    requestSocial('watchInbox',{refresh:refreshDirect,connected:()=>{}}).then(fn=>{
+      if(alive)stop=fn;else fn?.()
+    }).catch(()=>{});
+    const t=setInterval(refreshDirect,15000);
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')void refreshDirect()});
+    return()=>{alive=false;syncVersion.current++;clearInterval(t);stop?.();sub.remove()};
+  },[refreshDirect,peer,requestSocial,tab]);
+  const markDirectRead=useCallback(async(id,message)=>{
+    await requestSocial('dm:read',{peer:id,message});
+    await refreshDirect();
+  },[requestSocial,refreshDirect]);
   const [page, setPage] = useState(null);
   const [viewId,viewFriend]=useState(null);
   const [menu, setMenu] = useState(null);
@@ -281,7 +309,17 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   const sendRequest = () => { if (canSend) void change('request', { handle: clean }); };
 
   const incoming = rows.filter(({ status }) => status === 'incoming').length;
-  const visibleRows = rows.filter(({ status }) => (status === 'friend') !== (page === 'Friend requests'));
+  const directFriend=rows.find(r=>r.user_id===peer&&r.status==='friend');
+  const startChat=id=>{
+    Keyboard.dismiss();setMenu(null);setReporting(null);setPage(null);viewFriend(null);
+    setOpeningRoom(null);setTab('Friends');openPeer(id);
+  };
+  const closeUnavailable=()=>{
+    setRows(old=>old.filter(r=>r.user_id!==peer));viewFriend(null);openPeer(null);void change();
+    Alert.alert('Conversation unavailable','Only current friends can message each other.');
+  };
+  const visibleRows = rows.filter(({ status }) => (status === 'friend') !== (page === 'Friend requests'))
+    .sort((a,b)=>(inbox[b.user_id]?.id||0)-(inbox[a.user_id]?.id||0));
   const returnToList = () => {
     setPage(null);
     setMessage('');
@@ -310,7 +348,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
           onPress={() => { if (label !== tab) setOpeningRoom(null); setTab(label); setMenu(null); setReporting(null); }}
           style={[blue.tab, tab === label && blue.selectedTab]}>
           <Text style={tab === label ? blue.addText : blue.tabText}>
-            {label === 'Groups' && unreadGroups ? `Groups (${unreadGroups})` : label}
+            {label==='Friends' && directCount ? 'Friends ('+directCount+')' : label === 'Groups' && unreadGroups ? `Groups (${unreadGroups})` : label}
           </Text>
         </Pressable>
       ))}
@@ -322,6 +360,7 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
   const back = () => {
     Keyboard.dismiss();
     if(viewId)viewFriend(null);
+    else if(peer)openPeer(null);
     else if (showGroups && roomBack.current) roomBack.current();
     else if (showGroups && openingRoom) setOpeningRoom(null);
     else if (showReportInbox) setShowReportInbox(false);
@@ -339,7 +378,29 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
     return <View accessibilityViewIsModal style={[StyleSheet.absoluteFill,{backgroundColor:ink.canvas}]}><View style={blue.header}><BackButton onPress={back}/><Text style={blue.title}>Rider profile</Text></View>
       <ScrollView><FriendDashboard row={viewed} rank={rank} request={requestSocial}>
         <View style={blue.rider}><RiderIdentity handle={viewed.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}/></View>
-      </FriendDashboard></ScrollView></View>
+      </FriendDashboard>
+      {peer!==viewId&&<Pressable accessibilityRole="button" style={[ui.action,{margin:16}]} onPress={()=>startChat(viewId)}>
+        <Text style={[ui.label,{color:BLUE}]}>Message @{viewed.handle}</Text>
+      </Pressable>}
+      </ScrollView></View>
+  }
+  if(peer){
+    const card=cards.get(peer);
+    return <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
+      <View style={blue.header}>
+        <BackButton onPress={back}/>
+        <Pressable disabled={!directFriend} style={{flex:1}} onPress={()=>viewFriend(peer)}>
+          <Text accessibilityRole="header" numberOfLines={1} style={ui.title}>{directFriend?'@'+directFriend.handle:'Messages'}</Text>
+        </Pressable>
+      </View>
+      <View style={{flex:1,paddingHorizontal:14}}>
+        {directFriend?<RoomChat key={peer} direct roomId={peer} active={!viewId} request={requestSocial}
+          onUnavailable={closeUnavailable} profiles={[{...card,accepted:true,handle:directFriend.handle}]}
+          onProfile={()=>viewFriend(peer)} unread={inbox[peer]?.unread} onRead={markDirectRead}/>
+          :<Text style={ui.detail}>{busy?'Opening messages…':message||'This friend is unavailable.'}</Text>}
+      </View>
+      {profileOverlay()}
+    </KeyboardAvoidingView>
   }
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -418,6 +479,14 @@ export function FriendsPanel({ backRef, requestSocial, onIncomingCount, getRider
                       <FriendsIcon name="more" color="#F5F8FC" />
                     </Pressable>
                   </View>
+                  {accepted&&<Pressable accessibilityRole="button" accessibilityLabel={'Message '+name+(inbox[row.user_id]?.unread?', '+inbox[row.user_id].unread+' unread':'')}
+                    onPress={()=>startChat(row.user_id)} style={({pressed})=>[blue.chat,pressed&&{opacity:.65}]}>
+                    <FriendsIcon name="chat"/>
+                    <Text numberOfLines={1} style={{flex:1,fontSize:15,color:inbox[row.user_id]?ink.text:BLUE,fontWeight:inbox[row.user_id]?.unread?'700':'500'}}>
+                      {inbox[row.user_id]?(inbox[row.user_id].mine?'You · ':'')+inbox[row.user_id].body:'Message'}
+                    </Text>
+                    {inbox[row.user_id]?.unread>0?<Text style={blue.badge}>{inbox[row.user_id].unread>99?'99+':inbox[row.user_id].unread}</Text>:<FriendsIcon name="next"/>}
+                  </Pressable>}
                   {(row.status === 'incoming' || menu === row.user_id) && (
                     <View style={styles.actions}>
                       {row.status === 'incoming' && <FriendAction label="Accept" disabled={busy}
@@ -501,6 +570,7 @@ const BLUE = ink.navigation;
 
 function FriendsIcon({ name, color = BLUE }) {
   const paths = {
+    chat: 'M21 11a9 8 0 0 1-9 8c-1.5 0-3-.3-4.2-.9L3 20l1.5-4.5A9 8 0 1 1 21 11Z M8 10h8 M8 14h5',
     back: 'M15 5l-7 7 7 7',
     next: 'M9 5l7 7-7 7',
     blocked: 'M5 5l14 14',
@@ -538,7 +608,9 @@ const blue = StyleSheet.create({
   tab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', padding: 6, borderRadius: 10 },
   selectedTab: { backgroundColor: BLUE },
   tabText: { color: '#EDF5FF', fontSize: 16, fontWeight: '700', textAlign: 'center' },
-  riderGroup: { gap: 8 },
+  chat:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:14,minHeight:46,borderRadius:14,backgroundColor:'#16252F'},
+  badge:{overflow:'hidden',borderRadius:12,backgroundColor:BLUE,color:ink.canvas,fontWeight:'800',paddingHorizontal:7,lineHeight:23,minWidth:23,textAlign:'center'},
+  riderGroup: { gap: 4 },
   rider: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12, paddingLeft: 12,
     paddingRight: 2, backgroundColor: ink.card, borderRadius: 16, minHeight: 86 },
   avatar: { width: 58, height: 58, borderRadius: 29, borderWidth: 1, borderColor: '#54616E',
