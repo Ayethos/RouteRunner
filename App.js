@@ -930,6 +930,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [gpsRetry, retryGps] = useState(0);
   const rideWrites = useRef(Promise.resolve());
   const [profileTab, setProfileTab] = useState('Stats');
+  const [directCount,setDirectCount]=useState(0);
+  const [pendingDirect,setPendingDirect]=useState(null);
   const [unreadGroups, setUnreadGroups] = useState(0);
   const privacyReturn = useRef('settings');
   const [libraryView, setLibraryView] = useState(null);
@@ -1329,7 +1331,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!accountId) return;
     const openResponse = (response) => {
       const data = response?.notification.request.content.data;
-      if(data?.kind==='rideReminder' && data.owner===accountId) setPendingRoomNotice({id:data.roomId,name:'Group',openRide:true});
+      if(data?.kind==='directMessage' && data.owner===accountId && typeof data.peer==='string')setPendingDirect({id:data.peer,direct:true,key:response.notification.request.identifier});
+      else if(data?.kind==='rideReminder' && data.owner===accountId) setPendingRoomNotice({id:data.roomId,name:'Group',openRide:true});
       else if (data?.kind === 'friendRequest') setPendingFriendNotice(true);
       else if (data?.kind === 'roomMessage' && typeof data.roomId === 'string') setPendingRoomNotice({ id: data.roomId, name: 'Group' });
       else if (data?.kind === 'roomInvite' && typeof data.roomId === 'string') setPendingRoomNotice({ id: data.roomId, invited: true });
@@ -1366,6 +1369,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           });
           await Notifications.setNotificationChannelAsync('friend-requests', {
             name: 'Friend requests', importance: Notifications.AndroidImportance.DEFAULT,
+          });
+          await Notifications.setNotificationChannelAsync('direct-messages', {
+            name:'Friend messages', importance:Notifications.AndroidImportance.DEFAULT,
           });
           await Notifications.setNotificationChannelAsync('group-messages', {
             name: 'Group messages', importance: Notifications.AndroidImportance.DEFAULT,
@@ -1418,6 +1424,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           requestSocial('list').then(rows=>{
             if(active) setIncomingFriendCount(rows.filter(row=>row.status==='incoming').length);
           }),
+          requestSocial('dm:inbox').then(rows=>{
+            if(active)setDirectCount(Object.values(rows).reduce((n,r)=>n+r.unread,0));
+          }),
           requestSocial('room:unread').then(counts=>{
             if(active) setUnreadGroups(unreadTotal(counts));
           }),
@@ -1427,7 +1436,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     void refresh();
     const timer = setInterval(refresh, libraryView==='menu' ? 15000 : 60000);
     const sub = AppState.addEventListener('change', state=>{if(state==='active')void refresh()});
-    return () => { active = false; clearInterval(timer); sub.remove(); };
+    const push = Notifications.addNotificationReceivedListener(({request})=>{
+      const data=request.content.data;
+      if(data?.kind==='directMessage' && data.owner===accountId) void refresh();
+    });
+    return () => { active = false; clearInterval(timer); sub.remove(); push.remove(); };
   }, [accountId, libraryView, riding, hasNavigation, requestSocial]);
 
   const centreFriend = () => {
@@ -2793,7 +2806,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, [pendingRouteNotice, riding, navigation]);
 
   useEffect(() => {
+    if(!pendingDirect||riding||navigation)return;
+    setFriendsInitialRoom(pendingDirect);setFriendsInitialTab('Friends');
+    setLibraryView('friends');setPendingDirect(null);
+  },[pendingDirect,riding,navigation]);
+
+  useEffect(() => {
     if (!pendingFriendNotice || riding || navigation) return;
+    setFriendsInitialRoom(null);
     setPendingFriendNotice(false);
     setFriendsInitialTab('Friends');
     setLibraryView('friends');
@@ -3535,7 +3555,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const rank = rideRank(rankRoads);
   const newAwards = useAwardBadge(accountId ? trailKey : null, rides, shelf.data?.legacy, rank.xp,
     Boolean(trailLoaded && shelf.data && historyStatus==='ready'), libraryView==='profile' && profileTab==='Awards');
-  const drawerCounts = accountId ? { routes: sharedCount, friends: incomingFriendCount, groups: unreadGroups, awards: newAwards } : {};
+  const drawerCounts = accountId ? { routes: sharedCount, friends: incomingFriendCount+directCount, groups: unreadGroups, awards: newAwards } : {};
   const hasNotices = Object.values(drawerCounts).some(value=>value>0);
   const openMenuItem = (page,room) => {
     if (page==='explore') return toggleExplore();
@@ -4320,7 +4340,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare backRef={nestedBack} zones={zones} ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel backRef={nestedBack} key={friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
+            <FriendsPanel onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
               roomRideTools={{
                 pinEnabled: revision => pinChoices[accountId + '/' + revision] ?? true,
                 setPinEnabled: rememberPinChoice,
@@ -4424,7 +4444,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
                 <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
-                <Text style={styles.rowDetail}>When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
+                <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
