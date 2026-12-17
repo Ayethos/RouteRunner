@@ -23,7 +23,8 @@ import { useZones, ZoneEditor } from './PrivacyZones';
 import { protectedPlan, publicLines } from './privacyGeometry';
 import { useRoomRide, riderPhase } from './RidingGroups';
 import { useLiveGroup } from './LiveGroup';
-import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, matchJunctionTile } from './junctionRollout';
+import { indexJunctionTrails, junctionTilesEnabled, loadJunctionTile, indexRepairTraces, verifyJunctionTile } from './junctionRollout';
+import { appendUnique, discoveryWindow, readyBatch, resolveDiscovery } from './discoveryRecovery';
 import { JUNCTION_ID_PREFIX } from './junctionTiles';
 import { loadExplorationRegions, pointsInRegion, countRegionRoads } from './explorationRegions';
 import AccountGate from './AccountGate';
@@ -1059,6 +1060,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [stats, setStats] = useState({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const statsRef = useRef({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const rideLineRef = useRef([]);
+  const discoveryBreaks = useRef([]);
 
   // route drawing
   const [drawing, setDrawing] = useState(false);
@@ -1649,22 +1651,33 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { backupActions.current = null; };
   }, [trailLoaded, backupActions]);
 
+  const verificationKey = useMemo(() => rides.filter(ride =>
+    ride.owner === trailKey && ride.unlockCount != null && !ride.discoveryPending
+  ).map(ride => ride.startedAt).join(','), [rides, trailKey]);
+
   useEffect(() => {
     if (!junctionTilesEnabled || !trailLoaded || discoveryChoice !== true) return;
     let active = true;
     const processTile = async () => {
       const state = junctionRollout.current;
-      if (!active || state.active || !discoveryAllowed.current) return;
+      if (!active || state.active || !discoveryAllowed.current || AppState.currentState !== 'active') return;
       state.active = true;
       const revision = discoveryRevision.current;
       try {
+        if (!riding && (state.verificationKey !== verificationKey || state.traceOwner !== trailKey)) {
+          state.traceOwner = trailKey;
+          state.traces = indexRepairTraces(rides, trailKey);
+          state.verificationKey = verificationKey;
+          state.cursor = 0;
+          state.generation += 1;
+        }
         const lines = trailRef.current;
         if (state.lines !== lines) {
           state.tiles = indexJunctionTrails(lines);
           state.lines = lines;
           state.generation += 1;
         }
-        const keys = [...state.tiles.keys()];
+        const keys = [...state.tiles.keys()].reverse();
         for (let index = 0; index < keys.length; index += 1) {
           const key = keys[state.cursor % keys.length];
           state.cursor = (state.cursor + 1) % keys.length;
@@ -1679,14 +1692,25 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               state.checked.set(key, { retryAt: Date.now() + 3600_000 });
               return;
             }
-            const ids = matchJunctionTile(state.tiles, tile);
+            const {ids, repairs} = verifyJunctionTile(state.tiles, tile, riding ? null : state.traces);
             const write = matchQueue.current.then(async () => {
               if (!active || !discoveryAllowed.current || revision !== discoveryRevision.current) return;
               const roadIds = new Set([...knownRoads.current, ...ids]);
-              if (roadIds.size === knownRoads.current.size) return;
+              const nextLines = appendUnique(trailRef.current, repairs);
+              if (roadIds.size === knownRoads.current.size && nextLines === trailRef.current) return;
               await AsyncStorage.setItem(trailKey, JSON.stringify({
-                lines: trailRef.current, roadIds: [...roadIds], pending: offlineBatches.current,
+                lines: nextLines, roadIds: [...roadIds], pending: offlineBatches.current,
               }));
+              // Repairs are already covered by this verification pass.
+              // Only new matcher output or restored trails need a fresh pass.
+              if (nextLines !== trailRef.current && trailRef.current === state.lines) {
+                state.tiles = indexJunctionTrails(nextLines);
+                state.lines = nextLines;
+              }
+              if (nextLines !== trailRef.current) {
+                trailRef.current = nextLines;
+                setTrail(nextLines);
+              }
               knownRoads.current = roadIds;
               setJunctionCount([...roadIds].filter((id) => id.startsWith(JUNCTION_ID_PREFIX)).length);
             });
@@ -1705,12 +1729,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       }
     };
     void processTile();
-    const timer = setInterval(processTile, 30_000);
+    const timer = setInterval(processTile, riding ? 30_000 : 5000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [discoveryChoice, trailLoaded]);
+  }, [discoveryChoice, trailLoaded, verificationKey, riding, trailKey]);
 
   const updateRides = useCallback((change) => {
     const write = rideWrites.current.then(async () => {
@@ -1728,6 +1752,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     discoveryRevision.current += 1;
     discoveryAllowed.current = allowed;
     if (!allowed) {
+      if (ridingRef.current) discoveryBreaks.current.push(rideLineRef.current.length);
       pendingSamples.current = [];
       liveDiscoveryRef.current = { lines: [] };
       setLiveDiscoveryLines([]);
@@ -1772,20 +1797,24 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     matchingActive.current = true;
     const revision = discoveryRevision.current;
     try {
-      const batch = offlineBatches.current[0];
-      let rejected = batch.rejected ?? false;
-      let matched = batch.matched;
-      if (!matched) {
-        try {
-          matched = await matchRoads(batch.samples);
-        } catch (error) {
-          if (!error.permanentBatchFailure) throw error;
-          rejected = true;
-          matched = [];
-        }
-      }
+      const batch = readyBatch(offlineBatches.current, Date.now());
+      if (!batch) return;
+      const {retry, matched, rejected} = batch.matched ? batch : await resolveDiscovery(batch, samples => {
+        if (!discoveryAllowed.current || revision !== discoveryRevision.current) throw new Error('Discovery paused');
+        return matchRoads(samples);
+      });
       const write = matchQueue.current.then(async () => {
         if (!discoveryAllowed.current || revision !== discoveryRevision.current) return;
+        const pending = offlineBatches.current.filter(item => item.id !== batch.id);
+        if (retry) {
+          const deferred = [...pending, retry];
+          await AsyncStorage.setItem(trailKey, JSON.stringify({
+            lines: trailRef.current, roadIds: [...knownRoads.current], pending: deferred,
+          }));
+          offlineBatches.current = deferred;
+          setMatchingFailed(false);
+          return;
+        }
         const fresh = batch.fresh ? new Map(batch.fresh) : new Map();
         if (!batch.matched) {
           for (const { roads } of matched) {
@@ -1796,18 +1825,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               fresh.set(id, segments);
             }
           }
-          const lines = [...trailRef.current, ...matched.flatMap((entry) => entry.lines)];
+          const lines = appendUnique(trailRef.current, matched.flatMap((entry) => entry.lines));
           const roadIds = [...knownRoads.current, ...fresh.keys()];
-          const pending = [{ ...batch, matched: [], rejected, fresh: [...fresh] }, ...offlineBatches.current.slice(1)];
-          await AsyncStorage.setItem(trailKey, JSON.stringify({ lines, roadIds, pending }));
+          const staged = [{ id: batch.id, samples: batch.samples, matched: [], rejected, fresh: [...fresh] }, ...pending];
+          await AsyncStorage.setItem(trailKey, JSON.stringify({ lines, roadIds, pending: staged }));
           trailRef.current = lines;
           knownRoads.current = new Set(roadIds);
-          offlineBatches.current = pending;
+          offlineBatches.current = staged;
           setTrail(lines);
         }
 
         const rideId = batch.samples[0].rideId;
-        const pending = offlineBatches.current.slice(1);
+
         if (rideId != null) {
           if (rideId === rideStartedAt.current) {
             const leg=sessions.current.find(l=>withinLeg(batch.samples,l.from,l.until??Infinity));
@@ -1817,7 +1846,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             if (rejected) rideMatchingFailed.current = true;
           }
           await updateRides((rides) => rides.map((ride) => {
-            if (ride.startedAt !== rideId) return ride;
+            if (ride.startedAt !== rideId || (ride.owner && ride.owner !== trailKey)) return ride;
             const applied = ride.appliedMatchBatches ?? [];
             const alreadyApplied = applied.includes(batch.id);
             return {
@@ -1852,12 +1881,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const flushSamples = useCallback((keepLast = false) => {
     const samples = pendingSamples.current;
-    pendingSamples.current = keepLast ? samples.slice(-1) : [];
+    const {tail, batch} = discoveryWindow(samples, keepLast);
+    pendingSamples.current = tail;
     if (!discoveryAllowed.current || !GEOAPIFY_TEST_KEY) return;
-    if (samples.length >= 2) {
-      const id = `${samples[0].rideId ?? 'free'}:${samples[0].seconds}:${samples.at(-1).seconds}`;
-      unstoredBatches.current.set(id, { id, samples });
-    }
+    if (batch) unstoredBatches.current.set(batch.id, batch);
     if (!unstoredBatches.current.size) return;
     const write = matchQueue.current.then(async () => {
       const staged = [...unstoredBatches.current.values()];
@@ -1896,7 +1923,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         const rideId = recording ? rideStartedAt.current : null;
         const last = pendingSamples.current.at(-1);
         if (last && (last.rideId !== rideId || seconds - last.seconds > 30)) flushSamples();
-        if (pendingSamples.current.length && seconds - pendingSamples.current[0].seconds >= 30) {
+        const firstNew = pendingSamples.current.find(sample => !sample.context);
+        if (firstNew && seconds - firstNew.seconds >= 30) {
           flushSamples(true);
         }
         const previous = pendingSamples.current.at(-1);
@@ -1922,6 +1950,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!prev || distM(prev, pt) >= 10) {
         if (ridingRef.current) {
           if (prev && distM(prev, pt) <= 200) statsRef.current.meters += distM(prev, pt);
+          if (!prev || !discoveryAllowed.current) discoveryBreaks.current.push(rideLineRef.current.length);
           rideLineRef.current.push(pt);
         }
         lastPtRef.current = pt;
@@ -2246,6 +2275,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     initialXP.current=rank.xp;rest.current={ms:0,enabled:prefs.pause};commute.current=false;
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
+    discoveryBreaks.current = [];
     liveDiscoveryRef.current = { lines: [] };
     setLiveDiscoveryLines([]);
     lastPtRef.current = null;
@@ -2339,7 +2369,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       startedAt: rideStartedAt.current,
       date,
       seconds: Math.max(0, Math.floor((date - rideStartedAt.current - pausedMs.current - rest.current.ms) / 1000)),
-      line: rideLineRef.current,
+      line: rideLineRef.current, discoveryBreaks: discoveryBreaks.current,
       bikeId:rideBike.current?.id,bike:rideBike.current?.name||rideBike.current?.model,
       autoPausedMs:rest.current.ms,commute:commute.current,
       telemetry:telemetry.current, sessions:groupsAtFinish(sessions.current,statsRef.current.meters,date),
