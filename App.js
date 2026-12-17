@@ -1982,7 +1982,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             setLocatingStartup(false);
           }).catch(() => {});
         sub = await Location.watchPositionAsync(
-          prefs.power&&riding&&!navigating&&!roomMeetup ? {accuracy:Location.Accuracy.High,distanceInterval:8,timeInterval:2000} : preciseGps ? { accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 0, timeInterval: 500 }
+          prefs.power&&riding&&!navigating&&!roomMeetup ? {accuracy:Location.Accuracy.High,distanceInterval:prefs.pause?0:8,timeInterval:2000} : preciseGps ? { accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 0, timeInterval: 500 }
             : { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 3000 },
           (location) => {
             if (!active) return;
@@ -2047,7 +2047,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       clearTimeout(timeout);
       sub?.remove();
     };
-  }, [onLocation, trailLoaded, permission, preciseGps, prefs.power, riding, navigating, !!roomMeetup, gpsRetry, persistForeground, friends.checkPin]);
+  }, [onLocation, trailLoaded, permission, preciseGps, prefs.power, prefs.pause, riding, navigating, !!roomMeetup, gpsRetry, persistForeground, friends.checkPin]);
 
   const drainBackground = useCallback(async () => {
     const startedAt = rideStartedAt.current;
@@ -2180,7 +2180,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (granted) {
         try {
           await Location.startLocationUpdatesAsync(BACKGROUND_TASK, {
-            accuracy: prefs.power?Location.Accuracy.High:Location.Accuracy.BestForNavigation, distanceInterval: prefs.power?12:5,
+            accuracy: prefs.power?Location.Accuracy.High:Location.Accuracy.BestForNavigation, distanceInterval: prefs.pause?0:prefs.power?12:5,
             activityType: Location.ActivityType.AutomotiveNavigation,
             pausesUpdatesAutomatically: false, showsBackgroundLocationIndicator: true,
           });
@@ -3591,6 +3591,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }).catch(() => {});
     return () => { active = false; };
   }, [accountId, trailLoaded, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
+  const displayedTrail=useMemo(()=>fc(selectedRide||local.open||showDiscoveredRoads===false?[]:trail),
+    [selectedRide,local.open,showDiscoveredRoads,trail]);
   const displayedLocal=useMemo(()=>fc(local.lines),[local.lines]);
   const displayedUnlocked=useMemo(()=>fc(local.unlocked),[local.unlocked]);
   const basemapStyle = themedStyle?.[simplifiedMap ? 'simplified' : 'full'] ?? MAP_STYLES[theme];
@@ -3670,7 +3672,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }} />
           </MapLibreGL.ShapeSource>
         )}
-        <MapLibreGL.ShapeSource id="trail" shape={fc(selectedRide || local.open || showDiscoveredRoads === false ? [] : trail)}>
+        <MapLibreGL.ShapeSource id="trail" shape={displayedTrail}>
           <MapLibreGL.LineLayer id="trail-outline"
             style={{
               lineColor: '#ffffff', lineOpacity: 0.95,
