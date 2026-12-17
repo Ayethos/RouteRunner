@@ -109,13 +109,13 @@ function unionLength(intervals) {
 }
 
 // Preview-only. The caller retains all original lines, including unmatched ones.
-export function previewRoadBackfill(lines, network) {
+export function previewRoadBackfill(lines, network, repair) {
   const { ways, coordinates, sections } = network;
   const origin = coordinates.values().next().value;
   if (!origin) throw new Error('No drivable road geometry in this extract');
   const project = localProjection(origin);
   const { cells, lengths } = indexRoads(sections ?? buildRoadSections(ways), coordinates, project);
-  const coverage = new Map();
+  const coverage = new Map(), anchors = new Map();
   let unmatchedMeters = 0;
   for (const line of lines) {
     for (let index = 1; index < line.length; index += 1) {
@@ -137,15 +137,89 @@ export function previewRoadBackfill(lines, network) {
         const half = traveled * match.alignment / 2;
         const interval = [Math.max(0, match.position - half), Math.min(lengths.get(match.id), match.position + half)];
         const intervals = coverage.get(match.id) ?? [];
+        if (repair && match.distance <= 3 && match.alignment >= 0.93) {
+          if (!anchors.has(match.id)) anchors.set(match.id, []);
+          anchors.get(match.id).push(interval);
+        }
         intervals.push(interval);
         coverage.set(match.id, intervals);
       }
     }
   }
+  if (repair) verifyHoles(anchors, repair.traces, cells, project, network, coverage, repair.repairs);
   return {
     sections: [...coverage.entries()].map(([id, intervals]) => ({
       id, coveredMeters: unionLength(intervals), sectionMeters: lengths.get(id),
     })),
     unmatchedMeters,
   };
+}
+
+// Clip by distance along the mapped section, retaining every bend.
+function clippedRoad(nodes, coordinates, project, start, end) {
+  const line = [];
+  let offset = 0;
+  for (let i = 1; i < nodes.length && offset < end; i++) {
+    const a = coordinates.get(nodes[i-1]), b = coordinates.get(nodes[i]);
+    const p = project(a), q = project(b);
+    const length = Math.hypot(q[0]-p[0], q[1]-p[1]);
+    const at = d => a.map((v,j) => v + (b[j]-v)*(d-offset)/length);
+    if (length && offset+length > start) {
+      if (!line.length) line.push(at(start));
+      line.push(end >= offset+length ? b : at(end));
+    }
+    offset += length;
+  }
+  return line;
+}
+
+function verifyHoles(anchors, traces, cells, project, network, coverage, repairs) {
+  const holes = new Map();
+  for (const [id, intervals] of anchors) {
+    const runs = [];
+    for (const [a,b] of intervals.sort((x,y)=>x[0]-y[0])) {
+      const last = runs.at(-1);
+      if (last && a <= last[1]+0.1) last[1] = Math.max(last[1],b);
+      else runs.push([a,b]);
+    }
+    for (let i=1; i<runs.length; i++) {
+      const [left,a] = runs[i-1], [b,right] = runs[i];
+      if (a-left<6 || right-b<6 || b-a<2 || b-a>70) continue;
+      if (!holes.has(id)) holes.set(id,[]);
+      holes.get(id).push({a,b});
+    }
+  }
+  if (!holes.size) return;
+  // Never pool observations across rides, reversals or GPS dropouts.
+  for (const trace of traces) {
+    let run;
+    for (let i=1; i<trace.length; i++) {
+      const p=project(trace[i-1]), q=project(trace[i]);
+      const dx=q[0]-p[0], dy=q[1]-p[1], d=Math.hypot(dx,dy);
+      if (!(d>=1 && d<=38)) { run=null; continue; }
+      const heading=[dx/d,dy/d];
+      const [u,m,v]=[p,[p[0]+dx/2,p[1]+dy/2],q].map(x=>matchSample(x,heading,cells));
+      if (!u || !holes.has(u.id) || [u,m,v].some(x=>x?.id!==u.id || x.distance>9 || x.alignment<0.90)
+          || Math.abs(Math.abs(v.position-u.position)-d)>d*0.15) {
+        run=null;
+        continue;
+      }
+      const direction=Math.sign(v.position-u.position);
+      if (run?.id!==u.id || run.direction!==direction || Math.abs(run.end-u.position)>1) {
+        run={id:u.id,direction,start:u.position,steps:0};
+      }
+      run.end=v.position;
+      if (++run.steps<2) continue;
+      for (const gap of holes.get(u.id)) {
+        if (Math.min(run.start,run.end)<=gap.a-2 && Math.max(run.start,run.end)>=gap.b+2) gap.verified=true;
+      }
+    }
+  }
+  for (const {id,nodes} of network.sections) {
+    for (const {a,b,verified} of holes.get(id) ?? []) {
+      if (!verified) continue;
+      repairs.push(clippedRoad(nodes,network.coordinates,project,a-1,b+1));
+      coverage.get(id).push([a,b]);
+    }
+  }
 }
