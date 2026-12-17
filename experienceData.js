@@ -34,9 +34,9 @@ export function contains(area, [x, y]) {
     ([outer, ...holes]) => hit(outer) && !holes.some(hit),
   );
 }
-export function middle(line, dist) {
+export function middle(line, dist, fraction = 0.5) {
   const lengths = line.slice(1).map((p, i) => dist(line[i], p));
-  let left = lengths.reduce((a, b) => a + b, 0) / 2;
+  let left = lengths.reduce((a, b) => a + b, 0) * fraction;
   for (let i = 0; i < lengths.length; i++) {
     if (left <= lengths[i])
       return line[i].map((v, k) => v + ((line[i + 1][k] - v) * left) / (lengths[i] || 1));
@@ -124,4 +124,23 @@ export function reminderTimes(plans, now) {
         desired.set('joyride:' + p.room + ':' + time + ':' + min, { time, min, room: p.room });
     }
   return desired;
+}
+
+// Request an entry and exit on each road rather than ending halfway along it.
+// The routing engine still chooses legal travel direction and road access.
+export function traversal(rows, points, origin, dist) {
+  let previous = origin;
+  const stops = [];
+  for (const point of points) {
+    const line = rows.find((r) => r.point === point)?.line;
+    if (!line) continue;
+    const a = middle(line, dist, 0.025),
+      b = middle(line, dist, 0.975);
+    const [entry, exit] = dist(previous, a) <= dist(previous, b) ? [a, b] : [b, a];
+    if (dist(previous, entry) > 4) stops.push(entry);
+    if (dist(entry, exit) < 10) stops.push(point);
+    stops.push(exit);
+    previous = exit;
+  }
+  return stops;
 }
