@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Text, View, Pressable, ScrollView, Alert } from 'react-native';
-import { areaEnvelope, areaFeature, contains, middle, nextTargets } from './experienceData';
+import { areaEnvelope, areaFeature, contains, middle, nextTargets, traversal } from './experienceData';
 import { junctionTileKeys } from './junctionTiles';
 import { loadJunctionTile } from './junctionRollout';
 import { ui, ink, StateCard } from './Design';
@@ -134,7 +134,7 @@ export function useLocalExplore({ roads, version, here, dist, save, enabled }) {
     if (area && data.length && enabled) save({ id: area.id, name: area.name, total: data.length, count });
   }, [count, data, area, enabled]);
   const targets = useMemo(
-    () => (open && here.current ? nextTargets(remaining, here.current, dist) : []),
+    () => (open && here.current ? nextTargets(remaining, here.current, dist, 5) : []),
     [open, remaining],
   );
   return {
@@ -148,6 +148,7 @@ export function useLocalExplore({ roads, version, here, dist, save, enabled }) {
     mode,
     filter,
     targets,
+    via: (points, origin) => traversal(remaining, points, origin, dist),
     count,
     total: data.length,
     error,
