@@ -1,3 +1,4 @@
+import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
 import {Extras,Favourites,Rewards,useExperience,ChallengesButton} from './Experience';
 import {pauseSample} from './experienceData';
 import {useLocalExplore,Suburbs} from './LocalExplore';
@@ -820,6 +821,26 @@ export default function App() {
   )}</AccountGate>;
 }
 
+// Native iOS replaces its course arrow with a dot when tracking stops.
+// Draw the detached arrow from the existing ride feed, without a second GPS subscription.
+function DetachedRider({fix, mapHeading}) {
+  const [point, move] = useState(fix.current.point);
+  React.useLayoutEffect(() => {
+    const feed = fix.current;
+    feed.move = move;
+    move(feed.point);
+    return () => { feed.move = null; };
+  }, [fix]);
+  if (!point) return null;
+  const angle = (fix.current.course ?? mapHeading) - mapHeading;
+  return <MapLibreGL.MarkerView coordinate={point} allowOverlap anchor={{x:0.5,y:0.5}}>
+    <View pointerEvents="none" style={{width:44,height:44,borderRadius:22,backgroundColor:'#fff',
+      alignItems:'center',justifyContent:'center',transform:[{rotate:angle+'deg'}]}}>
+      <Svg width={26} height={26} viewBox="0 0 26 26"><Path d="M13 1L23 25L13 17L3 25Z" fill="#008bff"/></Svg>
+    </View>
+  </MapLibreGL.MarkerView>;
+}
+
 function JoyRyde({ openAccount, accountId, backupActions, requestHandle, requestSocial }) {
   const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
   const cameraRef = useRef(null);
@@ -1094,6 +1115,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const shortcutWrite = useRef(false);
   const [savingShortcut, setSavingShortcut] = useState(false);
   const currentPoint = useRef(null);
+  const riderFix = useRef({point:null, course:null, move:null});
   const local=useLocalExplore({roads:knownRoads,version:junctionCount,here:currentPoint,dist:distM,save:saveProgress,enabled:junctionTilesEnabled&&discoveryChoice===true});
   const [planningArea,planning]=useState(false);
   const [searchNear, setSearchNear] = useState(null);
@@ -2001,6 +2023,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             if (!active) return;
             const firstFix = currentPoint.current === null;
             currentPoint.current = [location.coords.longitude, location.coords.latitude];
+            const feed = riderFix.current;
+            feed.point = currentPoint.current;
+            feed.course = courseHeading(feed.course, location.coords.heading);
+            feed.move?.(feed.point);
             if (firstFix) {
               if (startupCameraPending.current) {
                 cameraRef.current?.setCamera({
@@ -3611,6 +3637,35 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }).catch(() => {});
     return () => { active = false; };
   }, [accountId, trailLoaded, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
+  const returnZoom = useRef(guidance.zoom);
+  React.useLayoutEffect(() => { returnZoom.current = guidance.zoom; }, [guidance.zoom]);
+  const autoCamera = useMemo(() => rideCameraTimer(() => {
+    const {point, course} = riderFix.current;
+    if (!point || !cameraRef.current || reducedMotion.current) return 0;
+    cameraRef.current.setCamera({
+      centerCoordinate:point, zoomLevel:returnZoom.current,
+      ...(course == null ? {} : {heading:course}),
+      animationMode:'easeTo', animationDuration:420,
+    });
+    return 420;
+  }, () => setFollow(true)), []);
+  const delay = returnDelay({
+    navigating, riding, follow, fit:team.fit, explore:explore || local.open,
+    browsing: drawing || addressPlanner || stopSearch || routePreview || selectedRide || exploration ||
+      libraryView || selectedFriendPin || rideEndPrompt || mapFailed || !hasLiveLocation || permission !== 'granted',
+  });
+  React.useLayoutEffect(() => {
+    autoCamera.configure(delay);
+    return autoCamera.cancel;
+  }, [autoCamera, delay, mapAttempt]);
+  useEffect(() => {
+    const change = state => autoCamera.foreground(state === 'active');
+    change(AppState.currentState);
+    const sub = AppState.addEventListener('change', change);
+    return () => { sub.remove(); autoCamera.cancel(); };
+  }, [autoCamera]);
+  const locateRider = () => { autoCamera.cancel(); setFollow(true); };
+  const detached = followsCourse && !follow;
   const displayedTrail=useMemo(()=>fc(selectedRide||local.open||showDiscoveredRoads===false?[]:trail),
     [selectedRide,local.open,showDiscoveredRoads,trail]);
   const displayedLocal=useMemo(()=>fc(local.lines),[local.lines]);
@@ -3623,11 +3678,18 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       <BackSurface hardware onBack={mapBack}>
       <StatusBar style="light" />
       {(navigating || (riding && (!prefs.power || !backgroundRideRef.current))) && <KeepRideAwake />}
+      <View style={StyleSheet.absoluteFill} collapsable={false}
+        onTouchStart={autoCamera.touch}
+        onTouchEnd={event => { if (!event.nativeEvent.touches?.length) autoCamera.release(); }}
+        onTouchCancel={autoCamera.release}>
       <MapLibreGL.MapView
         ref={mapViewRef}
+        regionWillChangeDebounceTime={0}
+        onRegionIsChanging={detached ? event => { if (event?.properties?.isUserInteraction) autoCamera.activity(); } : undefined}
         regionDidChangeDebounceTime={0}
         onRegionDidChange={({ properties }) => {
-          if (groupPins.length) team.setHeading(properties?.heading ?? 0);
+          if (properties?.isUserInteraction) autoCamera.activity();
+          if (groupPins.length || detached) team.setHeading(properties?.heading ?? 0);
           const zoom = properties?.zoomLevel;
           if(Number.isFinite(zoom))pinScale(Math.round(zoom));
           setRouteBand(previous => routeZoomBand(zoom, previous));
@@ -3648,6 +3710,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           if (f?.properties?.isUserInteraction) {
             startupCameraPending.current = false;
             setLocatingStartup(false);
+            autoCamera.activity();
+            if (followsCourse) team.setHeading(f.properties.heading ?? 0);
             team.setFit(false);
             setFollow(false);
           }
@@ -3664,7 +3728,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           followZoomLevel={guidance.zoom}
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
-        {permission === 'granted' && <MapLibreGL.UserLocation visible animated={!prefs.power} renderMode={follow||prefs.power?"native":"normal"} showsUserHeadingIndicator androidRenderMode="compass" />}
+        {permission === 'granted' && !detached && <MapLibreGL.UserLocation visible animated={!prefs.power}
+          renderMode={follow||prefs.power?"native":"normal"} showsUserHeadingIndicator androidRenderMode="compass" />}
 
         {/* Unlocked roads use a contrasting trail color for each map theme. */}
         <MapLibreGL.ShapeSource id="explore-shade" shape={exploreShade}>
@@ -3805,7 +3870,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               textColor: '#fff', textHaloColor: '#241a33', textHaloWidth: 2 }} />
           </MapLibreGL.ShapeSource>
         )}
+        {permission === 'granted' && detached && <DetachedRider fix={riderFix} mapHeading={team.heading}/>}
       </MapLibreGL.MapView>
+      </View>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {(riding || navigating) && friendEdges.map((edge) => {
           const pin = combinedPins.find(({ user_id }) => user_id === edge.id);
@@ -3826,7 +3893,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {navigation ? (
-          <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={stopDirections} onAddStop={openStopSearch} onLocate={() => setFollow(true)} following={follow} />
+          <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={stopDirections} onAddStop={openStopSearch} onLocate={locateRider} following={follow} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <View>
@@ -3837,7 +3904,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             {activeGroup&&!riding&&<View style={{marginRight:8}}><Tool name="group" label={'Active ride · '+activeGroup[1].name} active onPress={()=>setPendingRoomNotice({id:activeGroup[0],name:activeGroup[1].name,openRide:true})}/></View>}
             {!drawing&&!exploration&&!routePreview&&!selectedRide&&<View style={{marginRight:8}}><Tool name="compass" label="Explore loops" active={explore} onPress={toggleExplore}/></View>}
             <Tool name="locate" label="Locate" active={follow} onPress={async () => {
-              if (permission === 'granted' || await ensureForegroundLocation()) setFollow(true);
+              if (permission === 'granted' || await ensureForegroundLocation()) locateRider();
               else Alert.alert('Location is off', 'Allow location access in Settings to show your position.');
             }} />
           </View>
