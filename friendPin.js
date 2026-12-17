@@ -1,11 +1,10 @@
-// Consent belongs to one fresh ride. The queued state has no server session.
+// Consent belongs to the active ride only.
 export function friendPin({ location, active, request, status, now = Date.now }) {
   let state = 'off',
     session = null,
     revision = 0,
     pending = false,
     next = 0,
-    expires = 0,
     ride = null;
   const show = (value) => {
     if (state !== value) {
@@ -47,10 +46,6 @@ export function friendPin({ location, active, request, status, now = Date.now })
   }
   async function tick() {
     if (state === 'off') return;
-    if (state === 'queued') {
-      if (now() >= expires) stop();
-      return;
-    }
     const reason = eligible();
     if (reason) {
       hide(reason);
@@ -93,24 +88,13 @@ export function friendPin({ location, active, request, status, now = Date.now })
   }
   function enable(startedAt) {
     if (!active() || state !== 'off') return;
-    if (!startedAt) {
-      expires = now() + 15 * 60 * 1000;
-      show('queued');
-      return;
-    }
+    if (!Number.isFinite(startedAt) || startedAt <= 0) return;
     ride = startedAt;
     show('connecting');
     void tick();
   }
-  function begin(startedAt) {
-    if (state !== 'queued') return;
-    const valid = now() < expires;
-    stop();
-    if (valid) enable(startedAt);
-  }
   return {
     enable,
-    begin,
     stop,
     tick,
     get id() {

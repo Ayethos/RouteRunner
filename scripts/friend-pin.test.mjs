@@ -47,15 +47,15 @@ function fixture(custom) {
     background: () => (active = false),
   };
 }
-test('Queued sharing waits for a new ride and a clear fix, pauses at work, resumes outside', async () => {
+test('Sharing requires an active ride and a clear fix, pauses at work, resumes outside', async () => {
   const f = fixture();
   f.move(153.01);
   f.pin.enable(null);
   await f.pin.tick();
-  assert.equal(f.stage(), 'queued');
+  assert.equal(f.stage(), 'off');
   assert.deepEqual(f.calls, []);
   f.advance(100);
-  f.pin.begin(100100);
+  f.pin.enable(100100);
   await f.pin.tick();
   assert.equal(f.stage(), 'gps');
   for (const x of [153, 153.0026]) {
@@ -81,7 +81,7 @@ test('Queued sharing waits for a new ride and a clear fix, pauses at work, resum
   await f.pin.tick();
   assert.equal(f.stage(), 'off');
 });
-test('An in-zone opt-in can be cancelled, and a queue expires after 15 minutes', async () => {
+test('An in-zone opt-in can be cancelled and cannot carry over', async () => {
   const f = fixture();
   f.move(153);
   f.pin.enable(100000);
@@ -91,7 +91,7 @@ test('An in-zone opt-in can be cancelled, and a queue expires after 15 minutes',
   await f.pin.tick();
   f.pin.enable(null);
   f.advance(900000);
-  f.pin.begin(1000000);
+
   f.move(153.01);
   await f.pin.tick();
   assert.equal(f.stage(), 'off');
@@ -145,4 +145,19 @@ test('Failed connections retry without user input only while eligible', async ()
   await f.pin.tick();
   assert.equal(f.pin.id, null);
   assert.equal(f.stage(), 'gps');
+});
+
+test('Sharing enabled while protected waits for exit even after a long stop', async () => {
+  const f = fixture();
+  f.move(153);
+  f.pin.enable(100000);
+  f.advance(1800000);
+  f.move(153);
+  await f.pin.tick();
+  assert.equal(f.stage(), 'zone');
+  assert.deepEqual(f.calls, []);
+  f.move(153.01);
+  await f.pin.tick();
+  assert.equal(f.stage(), 'live');
+  assert.deepEqual(f.calls, [['start', {lon:153.01,lat:-27}]]);
 });
