@@ -117,3 +117,21 @@ test('Monday challenge reset keeps lifetime, commute, group and suburb totals', 
     [7, 1, 1, 1, 51, 101, 1, 2],
   );
 });
+test('traverse at least 90 percent of a straight section starting at the nearest end', async () => {
+  const { traversal } = await import('data:text/javascript;base64,' + source.toString('base64'));
+  const point = [50, 0],
+    rows = [
+      {
+        point,
+        line: [
+          [100, 0],
+          [0, 0],
+        ],
+      },
+    ];
+  const result = traversal(rows, [point], [-10, 0], dist);
+  assert.deepEqual(result, [
+    [2.5, 0],
+    [97.5, 0],
+  ]);
+});
