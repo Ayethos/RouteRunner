@@ -1227,7 +1227,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Could not save rider encounter preference', 'Try again in Settings.');
     }
   };
-  const friends = useFriendSharing(Boolean(accountId), riding, social, requestSocial,
+  const friends = useFriendSharing(accountId, riding, social, requestSocial,
     encountersChoice === true, rideStartedAt);
   useEffect(() => {
     if (riding && friends.state === 'live' && encountersChoice === true) encounterRide.current = rideStartedAt.current;
@@ -1248,22 +1248,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (notices[friends.state]) setRecordingNotice(notices[friends.state]);
   }, [riding, friends.state]);
   useEffect(() => {
-    if (!accountId || (!friends.sharing && !friends.queued) || encountersChoice !== null || encountersPrompted.current) return;
+    if (!accountId || !friends.sharing || encountersChoice !== null || encountersPrompted.current) return;
     encountersPrompted.current = true;
     Alert.alert('Show riders you cross paths with?', 'When you turn Ghost Mode off during a ride, JOYRYDE can use recent GPS fixes to match you with nearby riders who also allow encounters. They may see your username in their recap. You can change this in Settings.', [
       { text: 'Don’t allow', style: 'cancel', onPress: () => { void saveEncounterPreference(false); } },
       { text: 'Allow', onPress: () => { void saveEncounterPreference(true); } },
     ]);
-  }, [accountId, friends.sharing, friends.queued, encountersChoice]);
-  const shareForRide = accountId && !riding && !pendingRideSave && !interrupted && (friends.queued || zones?.length > 0) ? (
-    <Pressable accessibilityRole="button" onPress={friends.toggle}
-      style={{ alignSelf: 'flex-end', backgroundColor: ink.card, borderRadius: 22, minHeight: 44,
-        justifyContent: 'center', paddingHorizontal: 15, borderColor: friends.queued ? ink.navigation : ink.line, borderWidth: 1 }}>
-      <Text style={{ color: friends.queued ? ink.navigation : ink.text, fontWeight: '600', fontSize: 14 }}>
-        {friends.queued ? 'Sharing queued · Cancel' : 'Share location with friends'}
-      </Text>
-    </Pressable>
-  ) : null;
+  }, [accountId, friends.sharing, encountersChoice]);
   const combinedPins=useMemo(()=>[...groupPins,...friends.pins.filter(f=>!groupPins.some(p=>p.user_id===f.user_id))],[groupPins.length?groupPins:null,friends.pins]);
   const [friendEdges, setFriendEdges] = useState([]);
   useEffect(() => {
@@ -2261,7 +2252,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setStats({ ...statsRef.current });
     ridingRef.current = true;
     setRiding(true);
-    friends.begin(startedAt);
     feedback();
     setFollow(true);
     finishingRideRef.current = false;
@@ -4105,7 +4095,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             share={!roomRouteTarget&&!continuingGroupRoute?()=>accountId?shareFromPreview():openSocialAccount():null}
             remove={routePreview.id?()=>deleteRoute(routePreview):null}
             edit={!routePreview.loop&&!roomRouteTarget&&!continuingGroupRoute?()=>{setDestination(null);openPlanner(true)}:null}>
-            {!roomRouteTarget && !continuingGroupRoute && shareForRide}
             <View style={styles.previewActionRow}>
               {roomRouteTarget ? (
                 <Pill style={styles.previewStartButton} label="Next: meetup & time" primary
@@ -4141,8 +4130,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </Pressable>
           </View>
         )}
-        {shareForRide && !selectedRide && !explore && !exploration && !drawing && !routePreview && !navigation &&
-          <View style={{ marginRight: 16, marginBottom: 8 }}>{shareForRide}</View>}
         {!explore && !exploration && !rideEndPrompt && !drawing && !routePreview && !navigation && (
           <View style={[styles.mapSearch, !riding && styles.mapSearchWithRide]}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
@@ -4490,6 +4477,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                     ? <Pill label="Retry loading map style" onPress={() => setStyleAttempt((value) => value + 1)} />
                     : <Text style={styles.rowDetail}>Loading map style…</Text>
                 )}
+                {accountId && friends.skipPrompt && <Pressable accessibilityRole="button"
+                  style={styles.libraryRow} onPress={friends.restorePrompt}>
+                  <Text style={styles.rowTitle}>Ask before sharing again</Text>
+                  <Text style={styles.rowDetail}>Restore the confirmation when you turn off Ghost Mode for friends.</Text>
+                </Pressable>}
                 {accountId && <Pressable accessibilityRole="switch" accessibilityLabel="Rider encounters"
                   accessibilityState={{ checked: encountersChoice === true, disabled: encountersChoice === undefined }}
                   disabled={encountersChoice === undefined} style={styles.libraryRow}
@@ -4986,7 +4978,8 @@ function GhostButton({ friends }) {
   const color = ghost ? '#82dbff' : paused ? '#e5dce9' : '#ffd176';
   return (
     <Pressable accessibilityRole="switch" accessibilityLabel={paused ? 'Friend sharing enabled, pin hidden' : 'Ghost Mode'}
-      accessibilityHint={ghost ? 'Opens ride sharing confirmation' : 'Stops sharing your location'}
+      accessibilityHint={!ghost ? 'Stops sharing your location' :
+        !friends.skipPrompt ? 'Opens ride sharing confirmation' : 'Shares your live pin with friends outside privacy zones'}
       accessibilityState={{ checked: ghost, busy: friends.starting }}
       onPress={friends.toggle}
       style={[styles.ghostButton, ghost && styles.ghostEnabled, paused && styles.ghostPaused]}>
