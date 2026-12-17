@@ -100,7 +100,7 @@ export function useGroupMap({ room, pins, request, camera, follow, setFollow, he
   return { heading, setHeading, faces, fit, toggle, setFit };
 }
 
-export function GroupMarker({ pin, map, here, distM, format }) {
+export function GroupMarker({ offset=0,pin, map, here, distM, format }) {
   const status = pin.stale
     ? 'Last seen'
     : pin.moving === true
@@ -115,6 +115,20 @@ export function GroupMarker({ pin, map, here, distM, format }) {
       : pin.moving
         ? ink.live
         : ink.navigation;
+  const [pos,move]=useState([pin.lon,pin.lat]);
+  const last=useRef(pos);
+  useEffect(()=>{
+    const point=[pin.lon,pin.lat],from=last.current;
+    const show=p=>{last.current=p;move(p)};
+    if(pin.stale||distM(from,point)>180||distM(from,point)<2){show(point);return}
+    const start=Date.now();
+    const id=setInterval(()=>{
+      const t=Math.min(1,(Date.now()-start)/450);
+      show(from.map((v,i)=>v+(point[i]-v)*t));
+      if(t===1)clearInterval(id)
+    },50);
+    return()=>clearInterval(id)
+  },[pin.lon,pin.lat,pin.stale]);
   const face = map.faces[pin.handle];
   const show = () =>
     Alert.alert(
@@ -122,12 +136,12 @@ export function GroupMarker({ pin, map, here, distM, format }) {
       status + (here ? ' · ' + format(distM(here, [pin.lon, pin.lat])) + ' away (straight line)' : ''),
     );
   return (
-    <MapLibreGL.MarkerView coordinate={[pin.lon, pin.lat]} allowOverlap>
+    <MapLibreGL.MarkerView coordinate={pos} allowOverlap>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={'@' + pin.handle + ' ' + status}
         onPress={show}
-        style={{ width: 56, height: 56, alignItems: 'center', justifyContent: 'center' }}
+        style={{ width: 56, height: 56, transform:[{translateX:Math.max(-76,Math.min(76,offset*38))}], alignItems: 'center', justifyContent: 'center' }}
       >
         {Number.isFinite(pin.bearing) && pin.moving && !pin.stale && (
           <View
