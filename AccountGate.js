@@ -180,6 +180,16 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   }, [accountData, session?.user?.id]);
 
   const requestSocial = useCallback(async (action, args = {}) => {
+    if (action.startsWith('dm:')) {
+      const result = await accountData('rpc/friend_chat', 'POST', { op: action.slice(3), a: args });
+      if (!result.ok) {
+        const denied = result.data?.message === 'Friendship unavailable';
+        const error = new Error(denied ? 'You can only message current friends.' : 'Could not sync messages. Please retry.');
+        error.friendUnavailable = denied;
+        throw error;
+      }
+      return result.data;
+    }
     if(action.startsWith('activity:')){
       const result=await accountData('rpc/ride_activity','POST',{op:action.slice(9),a:args});
       if(!result.ok)throw Error(result.data?.message||'Unable to load activity');
