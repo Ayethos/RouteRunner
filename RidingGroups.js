@@ -1,3 +1,4 @@
+import {underway as rideUnderway} from './rideFlow';
 import {refreshReminders} from './Activity';
 import {useSummaries} from './Inbox';
 import {GroupSettings,Photo,SwipeReply,Results,toolsFor,pickImage} from './GroupTools';
@@ -82,6 +83,8 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
   eta.current = etaSeconds;
   // Serialize shutdown across foreground changes, rapid sharing toggles and handoffs.
   const shutdown = useRef(Promise.resolve());
+  const currentRide = useRef(null);
+  currentRide.current = riding ? activeRide : null;
   const [snapshot, setSnapshot] = useState(null);
   useEffect(() => {
     if (!activeRide || !riding) { setSnapshot(null); return; }
@@ -92,14 +95,16 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
       clearTimeout(expiry);
       setSnapshot({ ride: activeRide, state, pins, visible, lobby });
     };
-    const stop = () => {
+    const stop = (pause=false) => {
       version++;
       lastFix = null;
       clearTimeout(expiry);
       if (alive) publish('checking');
       if (!activeRide.viewOnly) {
         shutdown.current = Promise.allSettled([shutdown.current, pending])
-          .then(() => request('room:stop', key)).catch(() => {});
+          .then(() => pause
+            ? request('room:sync', {...key, phase:activeRide.phase, gps:'lost'})
+            : request('room:stop', key)).catch(() => {});
       }
     };
     const sync = async () => {
@@ -141,18 +146,21 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
         expire();
       }).catch(err => { if (alive && ticket === version) publish(err.message==='Group membership required'?'closed':'offline'); }).finally(() => { pending = null; });
     };
-    const listener = AppState.addEventListener('change', state => state === 'active' ? sync() : stop());
+    const listener = AppState.addEventListener('change', state => state === 'active' ? sync() : stop(true));
     sync();
     const timer = setInterval(sync, 3000);
-    return () => { alive = false; clearInterval(timer); listener.remove(); stop(); };
+    return () => { alive = false; clearInterval(timer); listener.remove();
+      const next=currentRide.current;
+      stop(next !== activeRide && next?.id===activeRide.id && next.revision===activeRide.revision);
+     };
   }, [request, activeRide, riding, fixRef]);
   return riding && activeRide && snapshot?.ride === activeRide ? snapshot : { pins: [], state: 'checking', visible: false };
 }
 
 export function riderPhase(row) {
   if (!row) return 'No response';
+  if(row.gps==='lost')return 'Signal paused';
   if(row.status==='riding' && !row.active)return 'Offline · last riding';
-  if(row.active && row.gps==='lost')return 'GPS lost';
   if(row.active && row.gps==='hidden' && row.status==='riding')return 'Riding · Pin hidden';
   if (row.status === 'arrived') return row.active ? 'Ready' : 'Last seen at meetup';
   if (row.status === 'en_route' && row.active && row.eta) return 'About ' + row.eta + ' min away';
@@ -374,8 +382,8 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [section, picker]);
   const route = details?.route;
   const attendance = (details?.attendance ?? []).map(row => ({ ...row, active: fresh && row.active && (row.ttl == null || Date.now() - details.sent < row.ttl * 1000) }));
-  const active = attendance.filter(row => row.active && ['riding', 'en_route'].includes(row.status));
-  const underway = Boolean(details?.started_at);
+  const active = attendance.filter(row => row.active && row.gps!=='lost' && ['riding', 'en_route'].includes(row.status));
+  const underway = rideUnderway({...details,attendance});
   const readyCount = attendance.filter(row => row.status === 'arrived' && row.active).length;
   const headline = !fresh ? 'Checking ride status…' : underway ? 'Ride underway' : readyCount ? readyCount + ' ready' : active.length ? 'Heading to meetup'
     : Date.parse(details?.departure_at) <= Date.now() ? 'Departure time passed' : 'Planned ride';
