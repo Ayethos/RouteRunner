@@ -17,7 +17,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import MapLibreGL from '@maplibre/maplibre-react-native';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { ink, ui, feedback, StateCard, useNestedBack } from './Design';
-import { summary, awards, monthDate, heatData } from './riderStats';
+import { summary, monthDate, heatData } from './riderStats';
 import { hidden } from './privacyGeometry';
 
 const km = (metres) => (metres / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' km';
@@ -326,14 +326,27 @@ function Heat({ history, zones, mapStyle }) {
   );
 }
 
-function Collection({ stats, roads }) {
-  const list = awards(stats, roads);
+function Collection({ rank }) {
+  const [filter, choose] = useState('All');
+  const list = rank.list;
+  const shown = list.filter(([, , n, goal]) => filter==='All' || (filter==='Earned')===(n>=goal))
+    .sort((a,b)=>Number(a[2]>=a[3])-Number(b[2]>=b[3]) || b[2]/b[3]-a[2]/a[3]);
   return (
     <View style={ui.card}>
       <Text style={ui.title}>
         Achievements · {list.filter(([, , v, n]) => v >= n).length} of {list.length}
       </Text>
-      {list.map(([name, description, value, goal]) => {
+      <Text style={ui.detail}>{rank.bonus.toLocaleString()} XP earned from achievements</Text>
+      <View style={{flexDirection:'row',gap:8}}>
+        {['All','Locked','Earned'].map(item=><Pressable key={item} accessibilityRole="button"
+          accessibilityState={{selected:filter===item}} onPress={()=>choose(item)}
+          style={{flex:1,minHeight:44,borderRadius:12,alignItems:'center',justifyContent:'center',
+            backgroundColor:filter===item?ink.navigation:ink.raised}}>
+          <Text style={[ui.label,filter===item&&{color:ink.onAccent}]}>{item}</Text>
+        </Pressable>)}
+      </View>
+      {!shown.length && <Text style={ui.detail}>{filter==='Earned'?'Complete your first ride to earn a badge.':'All achievements earned.'}</Text>}
+      {shown.map(([name, description, value, goal, reward]) => {
         const earned = value >= goal;
         const colour = earned ? ink.live : ink.muted;
         return (
@@ -356,7 +369,10 @@ function Collection({ stats, roads }) {
               <Text style={s.value}>{name}</Text>
               <Text style={s.small}>{description}</Text>
             </View>
-            <Text style={[s.small, { color: colour }]}>{earned ? 'Earned' : value + '/' + goal}</Text>
+            <View style={{alignItems:'flex-end'}}>
+              <Text style={[ui.label,{color:earned?ink.live:ink.navigation}]}>+{reward} XP</Text>
+              <Text style={[s.small, { color: colour }]}>{earned ? 'Earned' : value + '/' + goal}</Text>
+            </View>
           </View>
         );
       })}
@@ -579,7 +595,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
         <>
           <InsightsPanel stats={stats} rank={rank} shelf={shelf} zones={zones} request={request} collection={tab==='Awards'}/>
           {tab === 'Awards' ? (
-            <Collection stats={stats} roads={rank.xp} />
+            <Collection rank={rank} />
           ) : (
             <>
               <View style={s.grid}>
@@ -587,7 +603,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
                   ['Distance', km(total.metres)],
                   ['Riding time', duration(total.seconds)],
                   ['Rides completed', total.count.toLocaleString()],
-                  ['Road sections unlocked', rank.xp.toLocaleString()],
+                  ['Road sections unlocked', rank.roads.toLocaleString()],
                 ].map(([label, value]) => (
                   <View key={label} style={[ui.card, { width: '48.5%', gap: 4 }]}>
                     <Text style={s.metric} adjustsFontSizeToFit numberOfLines={1}>
@@ -667,7 +683,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
             </>
           )}
           <Text style={s.small}>
-            Ride stats and awards use saved history on this device. Road sections follow your rank progress.
+            Ride stats use saved history on this device. Earned badges stay unlocked even if you delete a ride.
           </Text>
         </>
       )}
