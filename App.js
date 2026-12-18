@@ -1,3 +1,4 @@
+import { acceptedFriends } from './riderStats';
 import { launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
 import {Extras,Favourites,Rewards,useProgression,useExperience,ChallengesButton} from './Experience';
@@ -1364,6 +1365,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [friendClock, setFriendClock] = useState(Date.now);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
+  const [friendCount, setFriendCount] = useState(0);
+  const updateFriendCounts = useCallback(rows=>{
+    setFriendCount(acceptedFriends(rows));
+    setIncomingFriendCount(rows.filter(row=>row.status==='incoming').length);
+  },[]);
   useEffect(() => {
     setIncomingFriendCount(0);
     setUnreadGroups(0);
@@ -1499,7 +1505,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       try {
         await Promise.allSettled([
           requestSocial('list').then(rows=>{
-            if(active) setIncomingFriendCount(rows.filter(row=>row.status==='incoming').length);
+            if(active) updateFriendCounts(rows);
           }),
           requestSocial('dm:inbox').then(rows=>{
             if(active)setDirectCount(Object.values(rows).reduce((n,r)=>n+r.unread,0));
@@ -1518,7 +1524,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if(data?.kind==='directMessage' && data.owner===accountId) void refresh();
     });
     return () => { active = false; clearInterval(timer); sub.remove(); push.remove(); };
-  }, [accountId, libraryView, riding, hasNavigation, requestSocial]);
+  }, [accountId, libraryView, riding, hasNavigation, requestSocial, updateFriendCounts]);
 
   const centreFriend = () => {
     if (!selectedFriendPin || selectedFriendPin.expires <= Date.now()) return;
@@ -3699,7 +3705,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const progressReady = Boolean(trailLoaded && (!accountId || shelf.data) && historyStatus==='ready');
   const progressXP = useProgression({owner:trailKey,rides,legacy:shelf.data?.legacy,roads:rankRoads,
-    prefs,save:savePrefs,ready:progressReady,request:accountId ? requestSocial : null});
+    prefs,friendCount,save:savePrefs,ready:progressReady,request:accountId ? requestSocial : null});
   const rank = {...progressXP,...rideRank(progressXP.xp)};
   const newAwards = useAwardBadge(accountId ? trailKey : null, progressXP.list,
     progressReady, libraryView==='profile' && profileTab==='Awards');
@@ -4568,7 +4574,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 </>,
                 renderMap: (point, pins, route, onHide) => <RoomViewingMap onHide={onHide} point={point} pins={pins} route={route} mapStyle={basemapStyle} />,
                 catchUp: catchUpToRoomRider,
-              }} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onIncomingCount={setIncomingFriendCount}
+              }} roomRoutes={routes.map(sharedRoutePayload).filter(Boolean)} onRoomStart={openRoomRide} onBack={closeLibrary} requestSocial={requestSocial} onFriendRows={updateFriendCounts} requestHandle={requestHandle}
+              friendQuest={rank.list.slice(32,35).find(([, , n,goal])=>n<goal)}
               onSupport={supportEmail ? openSupport : undefined}
               getRiderRank={(card) => {
                 if (Number.isInteger(card.xp) && card.xp >= 0) return rideRank(card.xp);
