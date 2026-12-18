@@ -188,9 +188,11 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const invitation = selection?.invited ? selection : null;
   const room = invitation ? null : selection;
   const [departure, setDeparture] = useState(() => selection?.draftRoute ? rideTools.defaultDeparture() : null);
-  const [meetup, setMeetup] = useState(() => selection?.draftRoute ? {
+  const [meetup, setMeetup] = useState(() => selection?.draftMeetup ?? (selection?.draftRoute ? {
     point: selection.draftRoute.waypoints[0], label: selection.draftRoute.originLabel, source: 'search',
-  } : null);
+  } : null));
+  const [showRoute, toggleRoute] = useState(false);
+  const [showRiders, toggleRiders] = useState(false);
   const [preview, setPreview] = useState(null);
   
   const roomId = room?.id;
@@ -366,6 +368,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   }, [details?.sent]);
   useEffect(() => {
     setManage(false);
+    toggleRoute(false); toggleRiders(false);
 
   }, [roomId, revision]);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [section, picker]);
@@ -383,7 +386,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     setDraft(nextRoute);
     setEditingRevision(revision);
     setDeparture(!nextRoute && planned > new Date() ? planned : rideTools.defaultDeparture());
-    setMeetup(nextRoute ? null : details.meetup);
+    setMeetup(nextRoute ? rideTools.defaultMeetup?.() ?? null : details.meetup);
     setPicker('plan');
   };
   const cancelEdit = () => { setPreview(null); setDraft(null); setPicker(null); };
@@ -417,11 +420,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
       { text: 'Cancel', style: 'cancel' }, { text: 'Update ride', onPress: post },
     ]);
   };
-  const finished=past.some(t=>t.revision===revision&&t.finished)&&!active.length&&underway;
   const expired=route&&!active.length&&!readyCount&&Date.parse(details.departure_at)<Date.now()-86400000;
-  const stage=finished?'View recap':underway?'Catch up':!details?.my_status?'Join ride':details.my_status==='arrived'?(details.host?'Start ride':'Ready'):'Navigate to meetup';
+  const stage = details?.my_status === 'riding' ? 'Rejoin ride' : underway ? 'Join route' : 'Join lobby';
   const rideSummary = details && (route&&!expired ? (
-    <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]} onPress={() => {chooseSection('Ride');if(finished)setResults(true)}}>
+    <Pressable accessibilityRole="button" style={[styles.pinnedRide, styles.row]} onPress={() => {chooseSection('Ride');setResults(false)}}>
       <View style={styles.fill}>
         <Text numberOfLines={1} style={styles.author}>{route.name}</Text>
         <Text numberOfLines={1} style={active.length ? styles.live : styles.note}>
@@ -445,7 +447,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const confirmTarget=pin=>Alert.alert('Catch up to @'+pin.handle+'?',
     'Directions go to a fixed spot. Their pin keeps updating. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
     {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>act(null,null,()=>rideTools.catchUp(roomId,details,share,pin))}]);
-  const start = async () => {
+  const start = async (viaMeetup = false) => {
     if (writing.current) return;
     setStarting(true);
     await act('dashboard', { room: roomId }, async latest => {
@@ -454,7 +456,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         setError('The plan changed. Check the new details before starting.');
         return;
       }
-      await onStart(roomId, latest, share);
+      await onStart(roomId, latest, share, viaMeetup);
     });
     setStarting(null);
   };
@@ -557,10 +559,6 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      {section==='Ride' && details && <><Action label={results?'Hide recaps':'Ride recaps'} onPress={()=>setResults(!results)}/>
-       {results&&<>
-        {past.length>1&&<ScrollView horizontal contentContainerStyle={{gap:6}}>{past.map(t=><Action key={t.revision} primary={(trip||past[0]?.revision)===t.revision} label={when(t.started)} onPress={()=>chooseTrip(t.revision)}/>)}</ScrollView>}
-        <Results key={trip||past[0]?.revision||roomId} request={request} session={{room:roomId,revision:trip||past[0]?.revision||undefined}}/></>}</>}
       {!details && !error && <StateCard loading title="Loading group…" />}
       {details && (section === 'Ride' ? (
         picker === 'plan' && departure ? <View style={styles.card}>
@@ -572,11 +570,11 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               <Text style={styles.text}>{routeSummary(preview.route)}</Text>
               {rideTools.renderMap(meetup.point, [], preview.route)}
               <Timeline route={preview.route} meetup={meetup.label} departure={departure}/>
-              <Text style={styles.note}>Everyone in the group can see this route. Check stops and the finish for private addresses.</Text>
+              <Text style={styles.note}>{meetup.source === 'current' ? 'Your current spot will be shared as the meetup. ' : ''}Everyone in this group can see the route and stops.</Text>
               <Action primary label={busy ? 'Posting…' : 'Share this route'} disabled={busy} onPress={save} />
               <Action label="Edit details" disabled={busy} onPress={() => setPreview(null)} />
             </> : <>
-              <Text style={styles.note}>Choose a public meetup. The group route starts there.</Text>
+              {!meetup && <Text style={styles.note}>Choose a public meetup.</Text>}
               {rideTools.renderPlanFields({ departure, setDeparture, meetup, setMeetup, busy })}
               <Action primary label={busy ? 'Preparing…' : 'Preview shared route'} disabled={busy || !meetup} onPress={review} />
             </>}
@@ -585,37 +583,32 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
         </View> : !route || picker === 'route' ? chooseRoute : <>
           <View style={styles.pinnedRide}>
             <Text style={styles.eyebrow}>{headline.toUpperCase()}</Text>
-            {rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route)}
-            <Timeline route={route} meetup={meetupName} departure={details.departure_at} started={underway}/>
-            <Text style={styles.note}>{routeSummary(route)}</Text>
-            {details.my_status&&!underway&&Date.parse(details.departure_at)>Date.now()&&!details.prefs?.muted&&<Text style={styles.note}>Ride reminders · 30 and 10 min before departure with notifications enabled</Text>}
-            <View style={styles.row}>
-              <Text style={[styles.text, styles.fill]}>{attendance.length} joined · {active.length} active{moving ? ` · ${moving} moving` : ''}</Text>
-              <Action label={details.my_status ? 'Going ✓' : 'I’m going'} disabled={busy || rideTools.inRide}
-                onPress={() => details.my_status ? Alert.alert('Withdraw from this ride?', 'You’ll stay in the group.', [
-                  { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
-                ]) : updateRide('status', { status: 'going' })} />
-            </View>
-          </View>
-          {rideTools.inRide ? <Text style={styles.text}>Return to the map to manage your current ride.</Text> : <View style={styles.card}>
+            <Text style={styles.hero} numberOfLines={2}>{route.name}</Text>
+            <Text style={styles.text}>{when(details.departure_at)}</Text>
+            <Text style={styles.note}>Meet at {meetupName}</Text>
+            <Text style={styles.live}>{readyCount} ready · {active.filter(row=>row.status==='riding').length} riding · {attendance.length} joined</Text>
+            {rideTools.inRide ? <Text style={styles.note}>Return to the map to manage your ride.</Text> : <>
             <View style={styles.row}>
               <Text style={[styles.text, styles.fill]}>Share live location</Text>
               <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
             <Text style={styles.note}>{share ? 'Your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode.'
               : 'Only your status and approximate ETA are shared.'}</Text>
-            {underway&&targets.length>0&&<Action primary label={'Catch up to @'+targets[0].handle}
-              disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
-            <Action primary={!underway} label={starting?'Joining…':underway?'Navigate to original meetup':'Navigate to meetup'}
-              disabled={busy || live.state === 'closed'} onPress={start} />
-            <Text style={styles.note}>{underway ? (targets.length>1?'Choose a different live rider below.':targets.length?'Directions use the latest shared position.':'Waiting for a live rider to share a position.')
-              : 'The group sees your ETA. Once ready, you’ll follow the organiser’s start automatically.'}</Text>
-          </View>}
-          <View style={styles.card}>
+              <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>
+              {underway && targets.length>0 && <Action label={'Catch up to @'+targets[0].handle} disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
+            </>}
             <View style={styles.row}>
-              <Text style={[styles.title, styles.fill]}>Riders</Text>
-              <Text style={viewerPins.length ? styles.live : styles.note}>{liveLabel}</Text>
+              <View style={styles.fill}><Action label={showRoute?'Hide route':'Route & stops'} onPress={()=>toggleRoute(v=>!v)}/></View>
+              <View style={styles.fill}><Action label={showRiders?'Hide riders':'Riders'} onPress={()=>toggleRiders(v=>!v)}/></View>
             </View>
+            {showRoute && <>
+            {rideTools.renderMap(details.meetup?.point ?? route.waypoints?.[0], viewerPins, route)}
+            <Timeline route={route} meetup={meetupName} departure={details.departure_at} started={underway}/>
+            <Text style={styles.note}>{routeSummary(route)}</Text>
+              {underway && !rideTools.inRide && <Action label="Navigate to original meetup" disabled={busy} onPress={()=>start(true)}/>}
+            </>}
+            {showRiders && <>
+              <Text style={styles.note}>{liveLabel}{moving ? ' · '+moving+' moving' : ''}</Text>
             {!doneRiders.length && attendance.length === 0 && !viewerPins.length && <Text style={styles.text}>No one has joined yet.</Text>}
             {[...new Set([...viewerPins.map(pin => pin.handle), ...attendance.map(row => row.handle), ...doneRiders])].map(handle => {
               const pin = viewerPins.find(item => item.handle === handle);
@@ -633,6 +626,14 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
                   : row?.self && rideTools.onMap === roomId ? 'On map' : live.state === 'ready' ? 'Off map' : 'Checking…'}</Text>
               </Pressable>;
             })}
+            </>}
+            {!underway && !rideTools.inRide && <View style={styles.row}>
+              <Text style={[styles.note,styles.fill]}>RSVP for later</Text>
+              <Action label={details.my_status ? 'Going ✓' : 'I’m going'} disabled={busy || rideTools.inRide}
+                onPress={() => details.my_status ? Alert.alert('Withdraw from this ride?', 'You’ll stay in the group.', [
+                  { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
+                ]) : updateRide('status', { status: 'going' })} />
+            </View>}
           </View>
           {details.can_edit && <View style={styles.card}>
             <Action label={manage ? 'Done' : 'Manage ride  ›'} onPress={() => setManage(v => !v)} />
@@ -645,6 +646,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               ])} />
             </>}
           </View>}
+      {section==='Ride' && details && <><Action label={results?'Hide recaps':'Ride recaps'} onPress={()=>setResults(!results)}/>
+       {results&&<>
+        {past.length>1&&<ScrollView horizontal contentContainerStyle={{gap:6}}>{past.map(t=><Action key={t.revision} primary={(trip||past[0]?.revision)===t.revision} label={when(t.started)} onPress={()=>chooseTrip(t.revision)}/>)}</ScrollView>}
+        <Results key={trip||past[0]?.revision||roomId} request={request} session={{room:roomId,revision:trip||past[0]?.revision||undefined}}/></>}</>}
         </>
       ) : (
         <View style={styles.card}>
