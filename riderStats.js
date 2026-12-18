@@ -42,17 +42,103 @@ export function summary(rides, owner, legacy, now = new Date()) {
   return { total, months, periods, records, history, older };
 }
 
-export function awards({ total, records, months }, roads) {
-  return [
-    ['First ignition', 'Complete a ride', total.count, 1],
-    ['Road scout', 'Unlock 100 sections', roads, 100],
-    ['Regular', 'Finish 10 rides', total.count, 10],
-    ['Long way home', 'Ride 100 km in one trip', Math.floor((records.metres?.number ?? 0) / 1000), 100],
-    ['Explorer', 'Unlock 1,000 sections', roads, 1000],
-    ['Saddle time', 'Ride for 24 hours', Math.floor(total.seconds / 3600), 24],
-    ['Road trip', 'Travel 1,000 km', Math.floor(total.metres / 1000), 1000],
-    ['All seasons', 'Ride in 12 different months', months.size, 12],
-  ];
+// IDs are the published badge indices. Append only, even when display order changes.
+const badges = [
+  ['First ignition', 'Complete a ride', 'rides', 1, 50],
+  ['Road scout', 'Unlock 100 sections', 'roads', 100, 100],
+  ['Regular', 'Finish 10 rides', 'rides', 10, 150],
+  ['Long way home', 'Ride 100 km in one trip', 'longest', 100, 200],
+  ['Explorer', 'Unlock 1,000 sections', 'roads', 1000, 350],
+  ['Saddle time', 'Ride for 24 hours in total', 'hours', 24, 300],
+  ['Road trip', 'Travel 1,000 km', 'km', 1000, 350],
+  ['All seasons', 'Ride in 12 different months', 'months', 12, 1000],
+  ['Grid runner', 'Unlock 250 sections', 'roads', 250, 150],
+  ['Local legend', 'Unlock 500 sections', 'roads', 500, 250],
+  ['Wayfinder', 'Unlock 2,500 sections', 'roads', 2500, 500],
+  ['Cartographer', 'Unlock 5,000 sections', 'roads', 5000, 750],
+  ['World builder', 'Unlock 10,000 sections', 'roads', 10000, 1000],
+  ['Getting rolling', 'Finish 3 rides', 'rides', 3, 75],
+  ['Road habit', 'Finish 25 rides', 'rides', 25, 300],
+  ['Fifty rides in', 'Finish 50 rides', 'rides', 50, 500],
+  ['Centurion', 'Finish 100 rides', 'rides', 100, 900],
+  ['In formation', 'Complete a group ride', 'groups', 1, 100],
+  ['Pack rider', 'Complete 5 group rides', 'groups', 5, 250],
+  ['Road crew', 'Complete 25 group rides', 'groups', 25, 750],
+  ['Clocked in', 'Complete 5 commutes', 'commutes', 5, 125],
+  ['Daily rider', 'Complete 50 commutes', 'commutes', 50, 600],
+  ['Out of town', 'Travel 250 km', 'km', 250, 125],
+  ['Open road', 'Travel 2,500 km', 'km', 2500, 600],
+  ['Continental', 'Travel 10,000 km', 'km', 10000, 1000],
+  ['Day tripper', 'Ride 200 km in one trip', 'longest', 200, 400],
+  ['Beyond the horizon', 'Ride 400 km in one trip', 'longest', 400, 750],
+  ['Time in the saddle', 'Ride for 10 hours in total', 'hours', 10, 150],
+  ['Road veteran', 'Ride for 100 hours in total', 'hours', 100, 900],
+  ['Trailblazer', 'Discover 100 sections in one ride', 'best', 100, 150],
+  ['Uncharted', 'Discover 300 sections in one ride', 'best', 300, 400],
+  ['Ten days of discovery', 'Find new roads on 10 different days', 'days', 10, 250],
+];
+
+const groupRide = r => r.sessions?.length || r.groupRides?.length;
+const dayOf = r => new Date(r.startedAt ?? r.date).toDateString();
+
+export function awards({total, records, months, history=[]}, roads, saved=[]) {
+  const values = {
+    rides: total.count, roads, months: months.size,
+    hours: Math.floor(total.seconds/3600), km: Math.floor(total.metres/1000),
+    longest: Math.floor(value(records.metres?.number)/1000), best:value(records.unlocks?.number),
+    groups: history.filter(groupRide).length, commutes: history.filter(r=>r.commute).length,
+    days: new Set(history.filter(r=>r.unlockCount>0).map(dayOf)).size,
+  };
+  return badges.map(([name,detail,key,goal,reward],id) => [
+    name, detail, saved.includes(id) ? Math.max(goal,values[key] || 0) : values[key] || 0, goal, reward,
+  ]);
+}
+
+// Round once across all sections. The carried half point pays out on the next road.
+export const roadXP = roads => Math.floor(value(roads)*3/2);
+export function progression(stats, roads, saved=[]) {
+  const list=awards(stats,roads,saved);
+  const ids=list.flatMap(([, , n, goal],i)=> n>=goal ? [i] : []);
+  const bonus=ids.reduce((sum,i)=>sum+list[i][4],0);
+  return {roads, ids, bonus, xp:roadXP(roads)+bonus, list};
+}
+
+// Pre-upgrade xpStart/xpEnd stored section counts, never bonus XP.
+export function rideRewards(ride, prior, after) {
+  const startRoads = ride.roadsStart ?? ride.xpStart;
+  const endRoads = ride.roadsEnd ?? ride.xpEnd;
+  const start = progression(prior, startRoads ?? 0, ride.badgesStart);
+  const end = progression(after, endRoads ?? startRoads ?? 0, start.ids);
+  const earned=end.ids.filter(i=>!start.ids.includes(i)).map(i=>end.list[i]);
+  const roads = Number.isFinite(startRoads) && Number.isFinite(endRoads)
+    ? Math.max(0,roadXP(endRoads)-roadXP(startRoads)) : 0;
+  const bonus=end.bonus-start.bonus;
+  return {start:start.xp, end:start.xp+roads+bonus, earned, roads, bonus};
+}
+
+export function awardDates(sorted) {
+  const dates={}, months=new Set(), days=new Set();
+  let metres=0, seconds=0;
+  const v={rides:0,groups:0,commutes:0,longest:0,best:0};
+  for (const r of sorted) {
+    const date=new Date(r.startedAt??r.date);
+    months.add(monthIndex(date));
+    if (r.unlockCount>0) days.add(dayOf(r));
+    metres+=value(r.meters); seconds+=value(r.seconds);
+    v.rides++;
+    if (groupRide(r)) v.groups++;
+    if (r.commute) v.commutes++;
+    v.months=months.size; v.days=days.size;
+    v.longest=Math.max(v.longest,value(r.meters)/1000);
+    v.best=Math.max(v.best,value(r.unlockCount));
+    v.km=metres/1000; v.hours=seconds/3600;
+    v.roads=r.roadsEnd??r.xpEnd;
+    badges.forEach(([, , key, goal],i)=>{
+      if(!dates[i] && v[key]>=goal && (key!=='roads'||(r.roadsStart??r.xpStart)<goal))
+        dates[i]=date.toLocaleDateString();
+    });
+  }
+  return dates;
 }
 
 // Count each ride once per cell. GPS sample frequency and traffic stops should
