@@ -1727,7 +1727,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             return;
           }
           if (!updated) throw new Error('No replacement route');
-          setNavigation((state) => state?.lines === activeLines ? updated : state);
+          setNavigation((state) => state?.lines === activeLines && !state.arrived
+            ? { ...updated, meetupRevision: state.meetupRevision } : state);
           setRerouteStatus(null);
         } catch {
           if (active && revision === navigationRevision.current) setRerouteStatus('Could not reroute. Retrying if you stay off route.');
@@ -2888,7 +2889,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Your route has moved on', 'Check the updated detour before adding this stop.');
       return;
     }
-    setNavigation((state) => state?.lines === review.lines && !state.arrived ? review.updated : state);
+    setNavigation((state) => state?.lines === review.lines && !state.arrived
+      ? { ...review.updated, meetupRevision: state.meetupRevision } : state);
     setRerouteStatus(null);
     setStopSearch(null);
     setFollow(true);
@@ -3257,7 +3259,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setRoutePreview(null);
       setLibraryView(null);
       setRerouteStatus(null);
-      setNavigation(directions);
+      setNavigation(activeRoom && !activeRoom.catchUp
+        ? { ...directions, meetupRevision: activeRoom.revision }
+        : directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
       if (revision !== navigationRevision.current) return;
@@ -3412,12 +3416,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       setRoutePreview(null);
       setLibraryView(null);
       setRerouteStatus(null);
+      // Retire the approach before publishing the course, even on unbatched renders.
+      setRoomMeetup(null);
+      setRideEndPrompt(null);
       setNavigation(directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
       if (revision !== navigationRevision.current) return;
       if(route.commute&&ridingRef.current)commute.current=true;
-      setRoomMeetup(null);
       if (route.activeRoom && !ridingRef.current) {
         stopDirections();
         Alert.alert('Group ride not started', 'Check recording and location access, then try again.');
@@ -3439,12 +3445,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   useEffect(() => {
-    if (!roomMeetup || roomMeetup.catchUp || !navigating) return;
+    if (!roomMeetup || roomMeetup.catchUp || !navigating ||
+        !navigation?.meetupRevision || navigation.meetupRevision !== roomMeetup.revision) return;
     const fix = navigationFix.current;
     if (fix && Date.now() - fix.timestamp < 5000 && distM(fix.point, roomMeetup.route.waypoints[0]) <= 50) {
-      setNavigation(current => current && { ...current, arrived: true });
+      // A queued GPS update may run after Launch ride has replaced the approach.
+      setNavigation(current => current?.lines === navigation.lines &&
+        current?.meetupRevision === roomMeetup.revision ? { ...current, arrived: true } : current);
     }
-  }, [roomMeetup, navigating, roomSync.lobby, navigation?.progress]);
+  }, [roomMeetup, navigating, roomSync.lobby, navigation?.progress, navigation?.lines, navigation?.meetupRevision]);
 
   useEffect(() => {
     setGroupOpen(false);
