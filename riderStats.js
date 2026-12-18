@@ -111,6 +111,18 @@ export function progression(stats, roads, saved=[], friends=0) {
 }
 
 // Pre-upgrade xpStart/xpEnd stored section counts, never bonus XP.
+export function creditVerified(ride, entries) {
+  const receipts=new Set(ride.verifiedLater??[]);
+  let count=ride.roadsEnd??ride.roadsStart, adjustment=ride.roadAdjustment??0;
+  for(const [id,xp] of entries) {
+    if(receipts.has(id)) continue;
+    receipts.add(id);
+    adjustment+=xp-(roadXP(count+1)-roadXP(count));
+    count++;
+  }
+  return {...ride,roadsEnd:count,roadAdjustment:adjustment,verifiedLater:[...receipts]};
+}
+
 export function rideRewards(ride, prior, after) {
   const startRoads = ride.roadsStart ?? ride.xpStart;
   const endRoads = ride.roadsEnd ?? ride.xpEnd;
@@ -118,7 +130,7 @@ export function rideRewards(ride, prior, after) {
   const end = progression(after, endRoads ?? startRoads ?? 0, start.ids);
   const earned=end.ids.filter(i=>!start.ids.includes(i)).map(i=>end.list[i]);
   const roads = Number.isFinite(startRoads) && Number.isFinite(endRoads)
-    ? Math.max(0,roadXP(endRoads)-roadXP(startRoads)) : 0;
+    ? Math.max(0,roadXP(endRoads)-roadXP(startRoads)+(ride.roadAdjustment??0)) : 0;
   const bonus=end.bonus-start.bonus;
   return {start:start.xp, end:start.xp+roads+bonus, earned, roads, bonus};
 }
