@@ -1,3 +1,4 @@
+import { photoFrame } from './rideFlow';
 import React from 'react';
 import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
 import { ink, ui } from './Design';
@@ -30,7 +31,7 @@ export function Choices({ items, current, choose, disabled }) {
   );
 }
 
-export function ShareCard({ background=0,theme, stats, title, photo, size, onLoad, onError, children, story }) {
+export function ShareCard({ crop, aspect,theme, stats, title, photo, size, onLoad, onError, children, story }) {
   const paper = theme === 'Paper',
     image = theme === 'Photo',
     clear = theme === 'Transparent';
@@ -46,6 +47,7 @@ export function ShareCard({ background=0,theme, stats, title, photo, size, onLoa
     <View
       style={{
         flex: 1,
+        overflow: 'hidden',
         backgroundColor: paper ? '#F5F2EB' : clear ? 'transparent' : '#141418',
         paddingHorizontal: size * 0.055,
         paddingVertical: size * (story ? 0.17 : 0.045),
@@ -54,7 +56,7 @@ export function ShareCard({ background=0,theme, stats, title, photo, size, onLoa
       {image && (
         <>
           <Image
-            style={[StyleSheet.absoluteFill,{transform:[{translateY:size*background},{scale:background?1.24:1}]}]}
+            style={aspect ? {position:'absolute', ...photoFrame(aspect,size,story?size*16/9:size,crop)} : StyleSheet.absoluteFill}
             source={{ uri: photo }}
             resizeMode="cover"
             onLoad={onLoad}
