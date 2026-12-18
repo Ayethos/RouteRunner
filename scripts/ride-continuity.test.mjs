@@ -101,3 +101,32 @@ test('recovery fetches the current revision before rejoining and never enables p
   }
   assert.deepEqual(events,['changed',['g','v2',false]]);
 });
+
+function meetupEffect(navigation,roomMeetup,fix) {
+  const source=slice('  useEffect(() => {\n    if (!roomMeetup || roomMeetup.catchUp','  useEffect(() => {\n    setGroupOpen(false)');
+  assert(source.length>0);
+  let apply=current=>current;
+  Function('navigation','roomMeetup','navigationFix','navigating','useEffect','roomSync','setNavigation','distM',source)(
+    navigation, roomMeetup, {current:fix}, !navigation.arrived, fn=>fn(), {}, fn=>{apply=fn}, ()=>0);
+  return apply;
+}
+test('launching inside the meetup radius cannot finish the shared course',()=>{
+  const start=[153,-27],finish=[153.1,-27];
+  const room={id:'g',revision:'v1',route:{waypoints:[start,finish]}};
+  const fix={point:start,timestamp:Date.now()};
+  for(const end of [finish,start]){
+    const route={lines:[[start,finish,end]],remaining:[end],progress:0};
+    assert.equal(meetupEffect(route,room,fix)(route),route);
+  }
+});
+test('a queued meetup arrival cannot mark replacement directions as arrived',()=>{
+  const start=[153,-27], finish=[153.1,-27];
+  const room={id:'g',revision:'v1',route:{waypoints:[start,finish]}};
+  const fix={point:start,timestamp:Date.now()};
+  const approach={meetupRevision:'v1',lines:[[finish,start]],remaining:[start]};
+  const update=meetupEffect(approach,room,fix);
+  assert.equal(update({...approach,progress:50}).arrived,true);
+  const launched={lines:[[start,finish]],remaining:[finish]};
+  assert.equal(update(launched),launched);
+  assert.equal(meetupEffect(approach,{...room,revision:'v2'},fix)(approach),approach);
+});
