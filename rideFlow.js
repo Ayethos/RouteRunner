@@ -8,7 +8,7 @@ export function launchMode({started, armed, distance, speed, accuracy, age}) {
 
 // Keep the finish even on a loop. Approach points are private navigation inputs.
 export function resumeStops(stops, progress, locate, pointAt) {
-  const ahead = stops.slice(1,-1).map(point => ({point, at:locate(point).meters}))
+  const ahead = stops.slice(1,-1).map((point,index) => ({point, at:locate(point,index).meters}))
     .filter(stop => stop.at > progress.meters + 20);
   const anchor = progress.meters + 80;
   const join = progress.distance > 60 && (!ahead.length || ahead[0].at > anchor + 30)
@@ -34,4 +34,36 @@ export function moveCrop(base, from, to, aspect, width, height) {
   return {zoom,
     x:limit((base.x*width-from.x)*ratio + to.x,(frame.width-width)/2)/width,
     y:limit((base.y*height-from.y)*ratio + to.y,(frame.height-height)/2)/height};
+}
+
+// A live participant can lead without gaining the organiser's edit rights.
+export function underway(plan) {
+  return Boolean(plan?.started_at || plan?.attendance?.some(row =>
+    row.active && row.status === 'riding' && row.gps !== 'lost'));
+}
+
+export function launchDelay(failures) {
+  return [0, 3000, 7000, 15000][failures] ?? Infinity;
+}
+
+export function passedStop({distance, accuracy, gap, along, offset, error, stopError}) {
+  if (!(accuracy > 0 && accuracy <= 30)) return false;
+  return distance <= 35 || (gap > 0 && gap <= 10 && error <= 25 && stopError <= 50 &&
+    along >= offset + 15 && along - offset <= 50 * gap + 60);
+}
+
+export function resumeScore(distance, meters, previous, dx, dy, fix) {
+  const course = fix?.speed >= 3 && fix.accuracy <= 25 && fix.heading >= 0 &&
+    fix.heading < 360 && Number.isFinite(fix.heading);
+  const angle = course ? (Math.atan2(dx,dy) - fix.heading*Math.PI/180) : 0;
+  const delta = meters - previous;
+  return distance + 15*(1-Math.cos(angle)) +
+    (previous > 0 ? Math.min(45,Math.abs(delta)/15) + (delta < -80 ? 35 : 0) : 0);
+}
+
+export function validCheckpoint(saved, owner, startedAt) {
+  if (!saved || saved.owner !== owner || saved.startedAt !== startedAt) return null;
+  if (saved.room) return saved.room.revision && saved.room.id ? saved : null;
+  return Array.isArray(saved.stops) && saved.stops.length &&
+    saved.stops.every(p=>Array.isArray(p) && p.length===2 && p.every(Number.isFinite)) ? saved : null;
 }
