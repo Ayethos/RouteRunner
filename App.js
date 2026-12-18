@@ -495,12 +495,13 @@ function locateOnRoute(point, lines, offsets, previous, windowMeters = 180) {
   return nearest;
 }
 
-async function planRoadRoute(points, includeSurfaces = false, throughStops = false, avoidTolls = false) {
+async function planRoadRoute(points, includeSurfaces = false, throughStops = false, avoidTolls = false, recovery) {
   // The Routing API takes latitude first. The response uses GeoJSON order.
   const waypoints = points.map(([lon, lat]) => `${lat},${lon}`).join('|');
-  const query = `waypoints=${encodeURIComponent(waypoints)}&mode=drive&traffic=approximated&format=geojson&details=instruction_details${includeSurfaces ? ',route_details' : ''}${throughStops && points.length > 2 ? '&intermediate_waypoint_mode=through_stop' : ''}${avoidTolls ? '&avoid=tolls%3A1' : ''}&apiKey=${encodeURIComponent(GEOAPIFY_TEST_KEY)}`;
+  const intermediate = recovery?.shapeOnly ? 'pass_through' : 'through_stop';
+  const query = `waypoints=${encodeURIComponent(waypoints)}&mode=drive${recovery?.simpler ? '&type=less_maneuvers' : ''}&traffic=approximated&format=geojson&details=instruction_details${includeSurfaces ? ',route_details' : ''}${throughStops && points.length > 2 ? '&intermediate_waypoint_mode=' + intermediate : ''}${avoidTolls ? '&avoid=tolls%3A1' : ''}&apiKey=${encodeURIComponent(GEOAPIFY_TEST_KEY)}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), recovery?.simpler ? 3500 : 8000);
   try {
     const response = await fetch(`https://api.geoapify.com/v1/routing?${query}`, {
       signal: controller.signal,
@@ -590,6 +591,65 @@ function offsetPoint([lon, lat], bearing, meters) {
   const targetLon = toRad(lon) + Math.atan2(Math.sin(angle) * Math.sin(arc) * Math.cos(latitude),
     Math.cos(arc) - Math.sin(latitude) * Math.sin(targetLat));
   return [((targetLon * 180 / Math.PI + 540) % 360) - 180, targetLat * 180 / Math.PI];
+}
+
+// The routing provider can start on either side of a road. Compare the first
+// stretch against GPS course, even when there is no explicit U-turn instruction.
+function departureAngle(line, heading) {
+  if (heading == null) return null;
+  const [lon, lat] = line[0];
+  const next = line.find(p => distM(line[0], p) >= 18);
+  if (!next) return null;
+  const east = ((next[0]-lon+540)%360-180) * Math.cos(toRad(lat));
+  const bearing = Math.atan2(east, next[1]-lat) * 180 / Math.PI;
+  return Math.abs((bearing-heading+540)%360-180);
+}
+
+function recoveryCost(route, heading) {
+  const angle = departureAngle(route.lines[0], heading);
+  const reverse = route.steps.some(step => step.meters < 220 && /^TurnAround/.test(step.type));
+  // A route starting backwards silently assumes the rider has already turned.
+  const penalty = angle > 120 ? 45 : reverse ? 20 : 0;
+  return (Number.isFinite(route.seconds) ? route.seconds : Infinity) + penalty;
+}
+
+async function recoverDirections(fix, remaining, throughStops, preferences) {
+  const {point, speed, accuracy} = fix;
+  const heading = speed >= 4 && accuracy > 0 && accuracy <= 25 &&
+    Number.isFinite(fix.heading) && fix.heading >= 0 && fix.heading < 360 ? fix.heading : null;
+  const avoid = Boolean(preferences?.avoidTolls);
+  const reach = Math.max(65, Math.min(160, speed * 6));
+  const ahead = heading != null && distM(point, remaining[0]) > reach + 80
+    ? offsetPoint(point, heading, reach) : null;
+  // Never navigate to a projected coordinate. It is a hint for a second
+  // road-network calculation and is never carried into the next reroute.
+  const results = await Promise.allSettled([
+    planRoadRoute([point, ...remaining], false, throughStops, avoid),
+    planRoadRoute([point, ...(ahead ? [ahead] : []), ...remaining], false, throughStops || !!ahead,
+      avoid, { simpler:true, shapeOnly:!!ahead && remaining.length === 1 }),
+  ]);
+  let best;
+  for (const [i,result] of results.entries()) {
+    const route = result.value;
+    if (!route?.lines?.length || !route.steps?.length) continue;
+    if (i && ahead) {
+      const line = route.lines[0];
+      // Reject a hint snapped onto a different road or requiring a reversal.
+      const angle = departureAngle(line, heading);
+      if (angle == null || angle > 65 || distM(line[0],point) > 40 ||
+          route.steps.some(step => step.meters < reach + 50 && /^TurnAround/.test(step.type))) continue;
+    }
+    if (!best || recoveryCost(route,heading) < recoveryCost(best,heading)) best = route;
+  }
+  if (!best) return null;
+  // Through-stops split the response into legs. Hide arrival at a synthetic
+  // first leg boundary while keeping the real stops and turn instructions.
+  if (ahead && remaining.length > 1 && best === results[1].value) {
+    const boundary = routeOffsets([best.lines[0]])[0].at(-1);
+    best.steps = best.steps.filter(step => !(Math.abs(step.meters-boundary) < 2 &&
+      /^(DestinationReached|Start)/.test(step.type)));
+  }
+  return buildDirections(point, remaining, best, throughStops, preferences);
 }
 
 // Device-only overlay. Keep each ring continuous across the date line.
@@ -1556,9 +1616,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         rerouting = true;
         setRerouteStatus('Finding a new route…');
         try {
-          const updated = await buildDirections(point, remaining, undefined, throughStops, directionPreferences);
+          const requestedStops = remaining;
+          const updated = await recoverDirections(fix, requestedStops, throughStops, directionPreferences);
           if (!active || revision !== navigationRevision.current) return;
-          if (!offRouteFixes) {
+          if (!offRouteFixes || remaining !== requestedStops) {
+            lastRequest = 0;
             setRerouteStatus(null);
             return;
           }
@@ -2070,7 +2132,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               ? { point: currentPoint.current, heading: location.coords.heading, speed: location.coords.speed, accuracy, timestamp: location.timestamp } : null;
             if (ridingRef.current) void friends.checkPin();
             if (accuracy > 0 && accuracy <= 35) {
-              navigationFix.current = { point: currentPoint.current, speed: location.coords.speed, accuracy, timestamp: location.timestamp };
+              navigationFix.current = { point: currentPoint.current, heading: location.coords.heading, speed: location.coords.speed, accuracy, timestamp: location.timestamp };
               setSearchNear((near) => near ?? currentPoint.current);
             }
             if (ridingRef.current) {
@@ -3120,11 +3182,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     const lastPoint = (route.lines ?? [route.line]).at(-1)?.at(-1);
     let remaining = route.waypoints?.slice(1) ?? (lastPoint ? [lastPoint] : []);
+    let joinPoint;
     if (route.activeRoom?.resume && distM(here, route.waypoints[0]) > 75) {
       const offsets = routeOffsets(route.lines);
       const locate = p => locateOnRoute(p, route.lines, offsets, 0, Infinity);
-      remaining = resumeStops(route.waypoints, locate(here), locate, meters =>
-        meters < offsets.at(-1).at(-1) - 40 ? remainingRouteLines(route.lines, offsets, meters)[0]?.[0] : null);
+      remaining = resumeStops(route.waypoints, locate(here), locate, meters => {
+        if (meters >= offsets.at(-1).at(-1) - 40) return null;
+        joinPoint = remainingRouteLines(route.lines, offsets, meters)[0]?.[0];
+        return joinPoint;
+      });
     }
     if (!remaining.length) return;
     const revision = navigationRevision.current;
@@ -3161,6 +3227,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
       }
+      // A temporary link back onto the group route is not a required stop.
+      if (joinPoint) directions.remaining = remaining.slice(1);
       if (route.activeRoom && !await checkCurrentPlan(route.activeRoom)) return;
       if (route.activeRoom?.depart && revision === navigationRevision.current && !finishingRideRef.current) {
         await requestSocial('room:depart', { room: route.activeRoom.id, revision: route.activeRoom.revision });
