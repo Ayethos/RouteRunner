@@ -141,7 +141,8 @@ const collection = (lines) => ({
   })),
 });
 export function Playback({ lines, ride, mapStyle, onReplay }) {
-  const [focus,focusOn]=useState(-1);
+  const [showRoads, setShowRoads] = useState(false);
+  const mapCamera = useRef(null);
   const [playing, play] = useState(false),
     [progress, seek] = useState(1),
     [failed, fail] = useState(false);
@@ -184,10 +185,14 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
   }, [playing]);
   const played = partialLines(reduced, progress);
   const last = played.at(-1)?.at(-1);
+  if (failed) return <View style={ui.list}>
+    <Text style={ui.detail}>Couldn’t load the replay map.</Text>
+    <Button label="Try again" onPress={()=>fail(false)}/>
+    <Button label="View on main map" onPress={onReplay}/>
+  </View>;
   return (
-    <>
-      {!failed && (
-        <View style={{ height: 260, borderRadius: 16, overflow: 'hidden' }}>
+    <View style={{flex:1,paddingHorizontal:12,paddingBottom:12,gap:10}}>
+        <View style={{ flex: 1, borderRadius: 16, overflow: 'hidden' }}>
           <MapLibreGL.MapView
             style={{ flex: 1 }}
             mapStyle={mapStyle}
@@ -195,7 +200,7 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
             rotateEnabled={false}
             pitchEnabled={false}
           >
-            <MapLibreGL.Camera defaultSettings={camera} />
+            <MapLibreGL.Camera ref={mapCamera} defaultSettings={camera} />
             <MapLibreGL.ShapeSource id="rec-base" shape={base}>
               <MapLibreGL.LineLayer id="rec-outline" style={{ lineColor: '#202024', lineWidth: 7 }} />
             </MapLibreGL.ShapeSource>
@@ -205,8 +210,8 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
                 style={{ lineColor: ink.primary, lineWidth: 4, lineCap: 'round' }}
               />
             </MapLibreGL.ShapeSource>
-            {progress === 1 && roads.features.length > 0 && (
-              <MapLibreGL.ShapeSource id="rec-new" shape={focus<0?roads:{...roads,features:roads.features.slice(focus,focus+1)}}>
+            {showRoads && progress === 1 && roads.features.length > 0 && (
+              <MapLibreGL.ShapeSource id="rec-new" shape={roads}>
                 <MapLibreGL.LineLayer id="rec-new-roads" style={{ lineColor: ink.live, lineWidth: 4 }} />
               </MapLibreGL.ShapeSource>
             )}
@@ -226,35 +231,23 @@ export function Playback({ lines, ride, mapStyle, onReplay }) {
             )}
           </MapLibreGL.MapView>
         </View>
-      )}
-      {roads.features.length > 0 && progress === 1 && !failed && (
-        <View style={{gap:6}}>
-          <Text style={{color:ink.live}}>{focus<0?'● Newly unlocked roads':'New stretch '+(focus+1)+' of '+roads.features.length}</Text>
-          <View style={{flexDirection:'row',gap:8}}>
-            <Button label="All" onPress={()=>focusOn(-1)}/>
-            <Button label="Next stretch" onPress={()=>focusOn((focus+1)%roads.features.length)}/>
-          </View>
-        </View>
-      )}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        {!failed && (
-          <View style={{ flex: 1 }}>
-            <Button
-              label={playing ? 'Pause' : progress === 1 ? '▶ Replay' : 'Resume'}
-              onPress={() => {
-                if (playing) return play(false);
-                const v = progress === 1 ? 0 : progress;
-                seek(v);
-                started.current = Date.now() - 10000 * v;
-                play(true);
-              }}
-            />
-          </View>
-        )}
-        <View style={{ flex: 1 }}>
-          <Button label="View map" onPress={onReplay} />
-        </View>
+      <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+        {roads.features.length>0 && <Pressable accessibilityRole="switch" accessibilityState={{checked:showRoads}}
+          disabled={progress!==1} onPress={()=>setShowRoads(v=>!v)}
+          style={{flex:1,minHeight:44,justifyContent:'center',opacity:progress===1?1:0.45}}>
+          <Text style={{color:showRoads?ink.live:ink.muted,fontWeight:'600'}}>{showRoads?'● Hide new roads':'○ Show new roads'}</Text>
+        </Pressable>}
+        <Button label="Fit route" onPress={()=>mapCamera.current?.setCamera({...camera,animationDuration:300})}/>
       </View>
-    </>
+      <Button primary label={playing ? 'Pause' : progress === 1 ? '▶ Replay' : 'Resume'}
+        onPress={() => {
+          if (playing) return play(false);
+          const v = progress === 1 ? 0 : progress;
+          if (!v) mapCamera.current?.setCamera(camera);
+          seek(v);
+          started.current = Date.now() - 10000 * v;
+          play(true);
+        }}/>
+    </View>
   );
 }
