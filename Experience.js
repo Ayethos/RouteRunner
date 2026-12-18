@@ -269,8 +269,8 @@ function Counter({ value }) {
   }, [value]);
   return <Text style={{ fontSize: 26, color: ink.primary, fontWeight: '900' }}>+{n} XP</Text>;
 }
-export function Rewards({ ride, rides, owner, rankOf, request, next, areas, legacy }) {
-  const info = useMemo(() => {
+export function useRideRewards(ride, rides, owner, legacy, rankOf) {
+  return useMemo(() => {
     const before = rides.filter((r) => (r.startedAt ?? r.date) < (ride.startedAt ?? ride.date));
     const prior = summary(before, owner, legacy),
       after = summary([ride, ...before], owner, legacy);
@@ -287,7 +287,10 @@ export function Rewards({ ride, rides, owner, rankOf, request, next, areas, lega
     if (Number.isFinite(ride.roadsStart ?? ride.xpStart) && end > start && rankOf(end).level > rankOf(start).level)
       earned.unshift('Rank up · ' + rankOf(end).name);
     return { earned, records, start, end, roads, bonus };
-  }, [ride, rides, owner, legacy]);
+  }, [ride, rides, owner, legacy, rankOf]);
+}
+
+export function Rewards({ info, ride, request, next, areas }) {
   const { earned, records, start, end, roads, bonus } = info;
   const highlights = [...earned, ...records];
   const a = areas[0];
