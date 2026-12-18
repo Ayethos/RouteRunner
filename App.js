@@ -1,6 +1,6 @@
 import { launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
-import {Extras,Favourites,Rewards,useExperience,ChallengesButton} from './Experience';
+import {Extras,Favourites,Rewards,useProgression,useExperience,ChallengesButton} from './Experience';
 import {pauseSample} from './experienceData';
 import {useLocalExplore,Suburbs} from './LocalExplore';
 import {Composer,useReminders} from './Activity';
@@ -137,8 +137,7 @@ const ROAD_RANKS = [
   { name: 'Freeroamer', xp: 15000, color: '#ffd47e' },
 ];
 
-function rideRank(roads) {
-  const xp = roads;
+function rideRank(xp) {
   const index = ROAD_RANKS.reduce((level, rank, position) => rank.xp <= xp ? position : level, 0);
   const rank = ROAD_RANKS[index];
   const next = ROAD_RANKS[index + 1];
@@ -2218,6 +2217,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!alive) return;
       rideStartedAt.current = startedAt;
       recoveredSession.current = session;
+      initialXP.current = session.initialXP ?? null;
       rest.current={ms:0,enabled:!!session.autoPause};
       pausedMs.current = session.pausedMs ?? 0;
       backgroundRideRef.current = active;
@@ -2305,7 +2305,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const granted = Platform.OS === 'ios' &&
         (await Location.requestBackgroundPermissionsAsync().catch(() => null))?.granted;
       startedAt = Date.now();
-      await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, autoPause:prefs.pause }));
+      initialXP.current = {roads:rank.roads, ids:rank.ids};
+      await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:prefs.pause }));
       if (granted) {
         try {
           await Location.startLocationUpdatesAsync(BACKGROUND_TASK, {
@@ -2342,7 +2343,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     joinedGroups.current = new Set();
     telemetry.current=newTelemetry();
     sessions.current=[];
-    initialXP.current=rank.xp;rest.current={ms:0,enabled:prefs.pause};commute.current=false;
+    rest.current={ms:0,enabled:prefs.pause};commute.current=false;
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
     discoveryBreaks.current = [];
@@ -2443,7 +2444,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       bikeId:rideBike.current?.id,bike:rideBike.current?.name||rideBike.current?.model,
       autoPausedMs:rest.current.ms,commute:commute.current,
       telemetry:telemetry.current, sessions:groupsAtFinish(sessions.current,statsRef.current.meters,date),
-      xpStart:initialXP.current,xpEnd:junctionTilesEnabled?rank.xp:knownRoads.current.size-junctionCount,
+      roadsStart:initialXP.current?.roads, badgesStart:initialXP.current?.ids,
+      roadsEnd:[...knownRoads.current].filter(id=>id.startsWith(JUNCTION_ID_PREFIX)===Boolean(junctionTilesEnabled)).length,
       groupRides: [...joinedGroups.current],
       encounters: encounterRide.current === rideStartedAt.current,
       defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
@@ -2468,7 +2470,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const startedAt = rideStartedAt.current;
       const resumedAt = Date.now();
       const offset = pausedDuration(recoveredSession.current, lastRecordedTime.current, resumedAt);
-      if (resume) await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, autoPause:rest.current.enabled, pausedMs: offset, resumedAt }));
+      if (resume) await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:rest.current.enabled, pausedMs: offset, resumedAt }));
       pausedMs.current = offset;
       lastPtRef.current = null;
       ridingRef.current = true;
@@ -3695,9 +3697,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
-  const rank = rideRank(rankRoads);
-  const newAwards = useAwardBadge(accountId ? trailKey : null, rides, shelf.data?.legacy, rank.xp,
-    Boolean(trailLoaded && shelf.data && historyStatus==='ready'), libraryView==='profile' && profileTab==='Awards');
+  const progressReady = Boolean(trailLoaded && (!accountId || shelf.data) && historyStatus==='ready');
+  const progressXP = useProgression({owner:trailKey,rides,legacy:shelf.data?.legacy,roads:rankRoads,
+    prefs,save:savePrefs,ready:progressReady,request:accountId ? requestSocial : null});
+  const rank = {...progressXP,...rideRank(progressXP.xp)};
+  const newAwards = useAwardBadge(accountId ? trailKey : null, progressXP.list,
+    progressReady, libraryView==='profile' && profileTab==='Awards');
   const drawerCounts = accountId ? { routes: sharedCount, friends: incomingFriendCount+directCount, groups: unreadGroups, awards: newAwards } : {};
   const hasNotices = Object.values(drawerCounts).some(value=>value>0);
   const openMenuItem = (page,room) => {
@@ -3734,7 +3739,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const lastFriendCard = useRef(null);
   const friendCardWrites = useRef(Promise.resolve());
   useEffect(() => {
-    if (!accountId || !trailLoaded || friendCardName == null) return;
+    if (!accountId || !progressReady || !prefs.key || friendCardName == null) return;
     let active = true;
     const card = { display_name: friendCardName, rank_level: rank.level, xp: rank.xp };
     const key = JSON.stringify([accountId, card, sharedPhoto]);
@@ -3753,7 +3758,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!sharedPhoto || image) lastFriendCard.current = key;
     }).catch(() => {});
     return () => { active = false; };
-  }, [accountId, trailLoaded, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
+  }, [accountId, progressReady, prefs.key, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
   const returnZoom = useRef(guidance.zoom);
   React.useLayoutEffect(() => { returnZoom.current = guidance.zoom; }, [guidance.zoom]);
   const autoCamera = useMemo(() => rideCameraTimer(() => {
@@ -4575,7 +4580,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RankLadder rank={rank} />
           ) : accountId && ['profile','profileEdit','profileRanks'].includes(libraryView) ? (
             <>
-              {libraryView==='profile' && profileTab==='Awards' && <ChallengesButton rides={rides} owner={trailKey} legacy={shelf.data?.legacy} areas={prefs.areas} xp={rank.xp} request={requestSocial}/>}
+              {libraryView==='profile' && profileTab==='Awards' && <ChallengesButton rides={rides} owner={trailKey} legacy={shelf.data?.legacy} areas={prefs.areas} xp={rankRoads} request={requestSocial}/>}
               {libraryView === 'profile' && <RiderDashboard initialTab={profileTab} onTab={setProfileTab} request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
                 avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
@@ -4644,7 +4649,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 Search={PlaceSearch} Button={Pill} backRef={nestedBack} />
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
-                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
+                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. Signed-in accounts sync earned badge IDs with Supabase. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Suburb scans send a coarse search area to the ABS ArcGIS service. Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
@@ -5473,7 +5478,8 @@ function RankLadder({ rank }) {
         <Text accessibilityRole="header" style={styles.rankTitle}>{rank.name}</Text>
         <Text style={styles.rankProgressText}>Rank {rank.level} of {ROAD_RANKS.length}</Text>
         <RankProgress rank={rank} />
-        <Text style={styles.rankProgressText}>Earn 1 XP for every new road section you discover.</Text>
+        <Text style={styles.rankProgressText}>Earn 1.5 XP per new road section. Half points carry over. Each achievement pays once.</Text>
+        <Text style={styles.rankProgressText}>{(rank.xp-rank.bonus).toLocaleString()} road XP · {rank.bonus.toLocaleString()} achievement XP</Text>
       </View>
       {ROAD_RANKS.map(({ name, xp, color }, index) => {
         const level = index + 1;
@@ -5791,13 +5797,12 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
           <View style={styles.rankProgress}>
             <Text style={styles.rowTitle} accessibilityLiveRegion="polite">
               +{ride.unlockCount.toLocaleString()} new road {ride.unlockCount === 1 ? 'section' : 'sections'}
-              {!junctionTilesEnabled && ` · +${ride.unlockCount.toLocaleString()} XP`}
             </Text>
             {ride.discoveryPending ? <Text style={styles.rowDetail}>Matching new roads…</Text>
               : ride.unlocksIncomplete && <Text style={styles.rowDetail}>Some roads could not be matched.</Text>}
 
 
-            <RankProgress rank={Number.isFinite(ride.xpEnd)&&junctionTilesEnabled?rideRank(ride.xpEnd):rank} />
+            <RankProgress rank={rank} />
           </View>
         )}
       </View></Reveal>
