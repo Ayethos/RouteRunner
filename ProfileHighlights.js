@@ -29,8 +29,9 @@ export function Bike({bike}){
  <View style={{flex:1}}><Text style={ui.detail}>Current motorcycle</Text><Text style={ui.title}>{bike.name||bike.model}</Text></View></View>
 }
 export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
- const data=useMemo(()=>trends(stats,rank.xp),[stats,rank.xp]);
+ const data=useMemo(()=>trends(stats,rank.roads,undefined,rank.ids),[stats,rank.roads,rank.ids]);
  const {weeks,periods,streak,list,next}=data;
+ const [picking,togglePicker]=useState(false);
  const [goal,setGoal]=useState(String(shelf.data.goal||''));
  const [prefs,set]=useState(null),[busy,lock]=useState(false);
  const [place,result]=useState('');
@@ -59,7 +60,9 @@ export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
  };
  if(collection&&!request)return null;
  if(collection)return <View style={ui.card}>
- <Text style={ui.title}>Featured achievements</Text>
+ <Pressable accessibilityRole="button" onPress={()=>togglePicker(v=>!v)} style={{minHeight:44,justifyContent:'center'}}>
+ <Text style={ui.title}>Featured achievements {picking?'−':'+'}</Text></Pressable>
+ {picking&&<>
  <Text style={ui.detail}>Select up to three for friends. Dates are estimated from saved rides.</Text>
  {list.filter(x=>x.n>=x.t).map(x=>{
  const selected=prefs?.awards?.includes(x.i);
@@ -69,7 +72,7 @@ export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
  }}><Text style={{color:selected?ink.navigation:ink.text}}>{selected?'★':'☆'}  {x.title}  {x.date}</Text></Pressable>})}
  <Button label={(prefs?.km!=null?'✓ ':'')+'Include total km and ride count'} disabled={!prefs||busy} onPress={()=>set({...prefs,km:prefs.km!=null?null:Math.round(stats.total.metres/1000)})}/>
  <Button label="Share highlights with friends" disabled={!prefs||busy} onPress={()=>publish({awards:prefs.awards||[],km:prefs.km!=null?Math.round(stats.total.metres/1000):null,rides:prefs.km!=null?stats.total.count:null})}/>
- <Button label="Clear shared highlights" disabled={busy} onPress={()=>publish({awards:[]})}/>
+ <Button label="Clear shared highlights" disabled={busy} onPress={()=>publish({awards:[]})}/></>}
  </View>
  return <View style={ui.card}>
  <Text style={ui.title}>Monthly goal</Text>
