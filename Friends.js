@@ -5,7 +5,7 @@ import {FriendDashboard} from './ProfileHighlights';
 import { ui, ink, BackButton, useNestedBack } from './Design';
 import { RidingGroups, RoomChat } from './RidingGroups';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 
 export function useFriendSharing(accountId, riding, location, requestSocial, encountersEnabled, rideStartedAt) {
@@ -221,7 +221,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncomingCount, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
+export function FriendsPanel({ onDirectCount, backRef, requestSocial, onFriendRows, requestHandle, friendQuest, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -246,6 +246,23 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncoming
   }, [requestSocial]);
   const unreadGroups = Object.values(groupUnread).reduce((total, count) => total + count, 0);
   const [openingRoom, setOpeningRoom] = useState(initialRoom?.direct ? null : initialRoom);
+  const [sharingInvite, setSharingInvite] = useState(false);
+  async function shareInvite() {
+    if (sharingInvite) return;
+    setSharingInvite(true);
+    try {
+      const row = await requestHandle();
+      if (!row?.handle) {
+        Alert.alert('Choose a username first', 'Set your username in Profile so friends can find you.');
+        return;
+      }
+      await Share.share({message:'Ride with me on JOYRYDE! Open Friends → Add friend and search for @'+row.handle+'.'});
+    } catch {
+      Alert.alert('Could not share invite', 'Check your connection and try again.');
+    } finally {
+      setSharingInvite(false);
+    }
+  }
   const [tab, setTab] = useState(initialTab ?? 'Friends');
   const [peer,openPeer]=useState(initialRoom?.direct ? initialRoom.id : null);
   const [inbox,setInbox]=useState({});
@@ -313,7 +330,7 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncoming
       setBlocked(blocks);
       setCards(new Map((profiles ?? []).map((card) => [card.user_id, card])));
       setRows(next);
-      onIncomingCount(next.filter(({ status }) => status === 'incoming').length);
+      onFriendRows(next);
       if (action === 'request') {
         setHandle('');
         setPage('Friend requests');
@@ -325,7 +342,7 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncoming
       pending.current = false;
       setBusy(false);
     }
-  }, [onIncomingCount]);
+  }, [onFriendRows]);
 
   useEffect(() => {
     void change();
@@ -475,6 +492,8 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onIncoming
             </Pressable>
             <FriendAction label={incoming ? `Friend requests (${incoming})` : 'Friend requests'}
               onPress={() => setPage('Friend requests')} />
+            {friendQuest && <Text style={blue.detail}>{friendQuest[0]} · {friendQuest[2]}/{friendQuest[3]} friends · +{friendQuest[4]} XP</Text>}
+            <FriendAction label={sharingInvite?'Preparing…':'Share my username'} disabled={sharingInvite} onPress={shareInvite}/>
             <Text style={blue.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
           </View>
         ) : page === 'Blocked riders' ? (
