@@ -19,7 +19,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, feedback } from './Design';
 import { expo as app } from './app.json';
 import { sections, nextRide, awardKeys } from './drawerData';
-import { summary, awards } from './riderStats';
 
 const cyan = '#49DCF6',
   pink = ink.primary;
@@ -40,12 +39,12 @@ const icons = {
     'M9.5 2h5l.6 2.6 1.9 1 2.6-.7 2.3 4.2-2 2v2l2 1.9-2.4 4.1-2.5-.7-1.9 1-.6 2.6h-5l-.6-2.6-1.9-1-2.5.7L2 15l2-2v-2L2 9l2.5-4.1 2.5.7 1.9-1Z M15.6 12a3.6 3.6 0 1 1-7.2 0a3.6 3.6 0 1 1 7.2 0',
   account: 'M16.4 7.4a4.4 4.4 0 1 1-8.8 0a4.4 4.4 0 1 1 8.8 0 M3 21v-1c0-7.5 18-7.5 18 0v1Z',
 };
-export function useAwardBadge(account, rides, legacy, xp, ready, reading) {
+export function useAwardBadge(account, list, ready, reading) {
   const key = account ? 'drawer:awards:' + account : null;
   const [seen, setSeen] = useState(null);
   const earned = useMemo(
-    () => (key && ready ? awardKeys(awards(summary(rides, account, legacy), xp)) : null),
-    [key, ready, rides, legacy, xp],
+    () => (key && ready ? awardKeys(list) : null),
+    [key, ready, list],
   );
   useEffect(() => {
     if (!key) return;

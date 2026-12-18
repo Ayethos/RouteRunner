@@ -589,7 +589,7 @@ function RiderIdentity({ handle, card, rank, renderRankBadge, status }) {
       <Text style={blue.name} numberOfLines={2}>{card?.display_name || handleLabel}</Text>
       {card?.display_name && <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text>}
       {rank && <Text style={blue.detail}>
-        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} sections` : ''}
+        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} XP` : ''}
       </Text>}
       {status && <Text style={blue.detail}>{status}</Text>}
     </View>

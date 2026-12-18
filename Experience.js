@@ -12,7 +12,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, Reveal, feedback } from './Design';
 import { challenges } from './experienceData';
-import { awards, summary } from './riderStats';
+import { progression, rideRewards, summary } from './riderStats';
 import { Composer } from './Activity';
 
 const defaults = { areas: [], stars: [], colour: '#ff0a87', pause: false, power: false };
@@ -66,6 +66,41 @@ export function useExperience(owner) {
   }
   return { prefs, save, progress, star };
 }
+// Store earned IDs, never an incrementing balance. Rerenders, restored trails
+// and multiple devices all produce the same total for the same set of IDs.
+export function useProgression({owner, rides, legacy, roads, prefs, save, ready, request}) {
+  const stats = useMemo(()=>summary(rides,owner,legacy),[rides,owner,legacy]);
+  const progress = useMemo(()=>progression(stats,roads,prefs.badges),[stats,roads,prefs.badges]);
+  const current = useRef(null);
+  current.current = {save,request,ids:progress.ids};
+  const key = progress.ids.join(',');
+  const loaded = ready && Boolean(prefs.key);
+  useEffect(()=>{
+    if (loaded && key !== (prefs.badges || []).join(',')) current.current.save({badges:current.current.ids});
+  },[loaded,key,prefs.badges]);
+  const online = Boolean(request);
+  useEffect(()=>{
+    if (!loaded || !online) return;
+    let alive=true, timer, delay=15000;
+    async function sync() {
+      try {
+        const ids=await current.current.request('extras:achievements',{ids:current.current.ids});
+        if (!alive || !Array.isArray(ids)) return;
+        const merged=[...new Set([...current.current.ids,...ids])].sort((a,b)=>a-b);
+        if (merged.length>current.current.ids.length) current.current.save({badges:merged});
+      } catch {
+        if (alive) {
+          timer=setTimeout(sync,delay);
+          delay=Math.min(300000,delay*2);
+        }
+      }
+    }
+    sync();
+    return ()=>{alive=false;clearTimeout(timer)};
+  },[owner,loaded,online,key]);
+  return progress;
+}
+
 export function Extras({ prefs, save, riding }) {
   return (
     <View style={ui.card}>
@@ -237,14 +272,11 @@ function Counter({ value }) {
 export function Rewards({ ride, rides, owner, rankOf, request, next, areas, legacy }) {
   const info = useMemo(() => {
     const before = rides.filter((r) => (r.startedAt ?? r.date) < (ride.startedAt ?? ride.date));
-    const start = ride.xpStart,
-      end = ride.xpEnd;
     const prior = summary(before, owner, legacy),
       after = summary([ride, ...before], owner, legacy);
-    const old = awards(prior, start || 0);
-    const earned = awards(after, end || 0)
-      .filter(([, , n, g], i) => n >= g && old[i][2] < g)
-      .map(([title]) => title);
+    const reward = rideRewards(ride, prior, after);
+    const {start,end,roads,bonus} = reward;
+    const earned = reward.earned.map(([title,,,,xp])=>title+' · +'+xp+' XP');
     const records = [
       ['metres', 'Longest distance', ride.meters],
       ['seconds', 'Longest ride', ride.seconds],
@@ -252,11 +284,11 @@ export function Rewards({ ride, rides, owner, rankOf, request, next, areas, lega
     ]
       .filter(([k, , n]) => prior.records[k] && n > prior.records[k].number)
       .map(([, label]) => label);
-    if (Number.isFinite(start) && end > start && rankOf(end).level > rankOf(start).level)
+    if (Number.isFinite(ride.roadsStart ?? ride.xpStart) && end > start && rankOf(end).level > rankOf(start).level)
       earned.unshift('Rank up · ' + rankOf(end).name);
-    return { earned, records, start, end };
+    return { earned, records, start, end, roads, bonus };
   }, [ride, rides, owner, legacy]);
-  const { earned, records, start, end } = info;
+  const { earned, records, start, end, roads, bonus } = info;
   const highlights = [...earned, ...records];
   const a = areas[0];
   return (
@@ -265,7 +297,7 @@ export function Rewards({ ride, rides, owner, rankOf, request, next, areas, lega
         <>
           <Counter value={end - start} />
           <Text style={ui.detail}>
-            {start.toLocaleString()} → {end.toLocaleString()} sections unlocked
+            {roads.toLocaleString()} road XP{bonus>0 ? ' · '+bonus.toLocaleString()+' achievement XP' : ''}
           </Text>
         </>
       )}
