@@ -68,9 +68,9 @@ export function useExperience(owner) {
 }
 // Store earned IDs, never an incrementing balance. Rerenders, restored trails
 // and multiple devices all produce the same total for the same set of IDs.
-export function useProgression({owner, rides, legacy, roads, prefs, save, ready, request}) {
+export function useProgression({owner, rides, legacy, roads, prefs, friendCount, save, ready, request}) {
   const stats = useMemo(()=>summary(rides,owner,legacy),[rides,owner,legacy]);
-  const progress = useMemo(()=>progression(stats,roads,prefs.badges),[stats,roads,prefs.badges]);
+  const progress = useMemo(()=>progression(stats,roads,prefs.badges,friendCount),[stats,roads,prefs.badges,friendCount]);
   const current = useRef(null);
   current.current = {save,request,ids:progress.ids};
   const key = progress.ids.join(',');
