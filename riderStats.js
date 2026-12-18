@@ -76,14 +76,21 @@ const badges = [
   ['Trailblazer', 'Discover 100 sections in one ride', 'best', 100, 150],
   ['Uncharted', 'Discover 300 sections in one ride', 'best', 300, 400],
   ['Ten days of discovery', 'Find new roads on 10 different days', 'days', 10, 250],
+  ['Five strong', 'Have 5 accepted friends', 'friends', 5, 150],
+  ['Inner circle', 'Have 10 accepted friends', 'friends', 10, 300],
+  ['Full house', 'Have 25 accepted friends', 'friends', 25, 750],
 ];
+
+export function acceptedFriends(rows) {
+  return new Set(rows.filter(r=>r.status==='friend' && r.user_id).map(r=>r.user_id)).size;
+}
 
 const groupRide = r => r.sessions?.length || r.groupRides?.length;
 const dayOf = r => new Date(r.startedAt ?? r.date).toDateString();
 
-export function awards({total, records, months, history=[]}, roads, saved=[]) {
+export function awards({total, records, months, history=[]}, roads, saved=[], friends=0) {
   const values = {
-    rides: total.count, roads, months: months.size,
+    rides: total.count, roads, friends, months: months.size,
     hours: Math.floor(total.seconds/3600), km: Math.floor(total.metres/1000),
     longest: Math.floor(value(records.metres?.number)/1000), best:value(records.unlocks?.number),
     groups: history.filter(groupRide).length, commutes: history.filter(r=>r.commute).length,
@@ -96,8 +103,8 @@ export function awards({total, records, months, history=[]}, roads, saved=[]) {
 
 // Round once across all sections. The carried half point pays out on the next road.
 export const roadXP = roads => Math.floor(value(roads)*3/2);
-export function progression(stats, roads, saved=[]) {
-  const list=awards(stats,roads,saved);
+export function progression(stats, roads, saved=[], friends=0) {
+  const list=awards(stats,roads,saved,friends);
   const ids=list.flatMap(([, , n, goal],i)=> n>=goal ? [i] : []);
   const bonus=ids.reduce((sum,i)=>sum+list[i][4],0);
   return {roads, ids, bonus, xp:roadXP(roads)+bonus, list};
