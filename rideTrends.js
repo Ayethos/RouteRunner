@@ -1,8 +1,8 @@
-import {awards} from './riderStats';
-export function trends(stats,xp,now=new Date()){
+import {awards,awardDates} from './riderStats';
+export function trends(stats,roads,now=new Date(),saved=[]){
  const sorted=[...stats.history].sort((a,b)=>(a.startedAt??a.date)-(b.startedAt??b.date));
- const earned={},days=new Set(),months=new Set(),counts=new Map();
- let sortedIndex=0,current=0,last=0,streak=0,total=0,seconds=0,longest=0;
+ const earned=awardDates(sorted),days=new Set(),counts=new Map();
+ let current=0,last=0,streak=0;
  const time=new Date(now);time.setHours(0,0,0,0);
  const weeks=[0,0],periods=[0,0];
  const dateKey=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000;
@@ -13,13 +13,9 @@ export function trends(stats,xp,now=new Date()){
   if(age>=0&&age<14)weeks[Math.floor(age/7)]+=km;
   if(m===0||m===1)periods[m]+=km;
   if(r.unlockCount>0&&!days.has(day)){current=day===last+1?current+1:1;last=day;days.add(day);streak=Math.max(streak,current)}
-  total+=km;longest=Math.max(longest,km);seconds+=r.seconds||0;months.add(m);
   if(r.bikeId)counts.set(r.bikeId,(counts.get(r.bikeId)||0)+km);
-  const crossed=n=>r.xpStart!=null&&r.xpStart<n&&r.xpEnd>=n;
-  const idx=sortedIndex++;
-  [true,crossed(100),idx>=9,longest>=100,crossed(1000),seconds>=86400,total>=1000,months.size>=12].forEach((ok,i)=>{if(ok&&!earned[i])earned[i]=date.toLocaleDateString()});
  }
- const list=awards(stats,xp).map(([title,detail,n,t],i)=>({title,detail,n,t,i,date:earned[i]}));
+ const list=awards(stats,roads,saved).map(([title,detail,n,t],i)=>({title,detail,n,t,i,date:earned[i]}));
  return {weeks,periods,streak,counts,list,next:list.filter(x=>x.n<x.t).sort((a,b)=>b.n/b.t-a.n/a.t)[0]};
 }
 export function stopsForRide(line,distance){
