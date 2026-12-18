@@ -1,7 +1,7 @@
 import { acceptedFriends } from './riderStats';
 import { launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
-import {Extras,Favourites,Rewards,useProgression,useExperience,ChallengesButton} from './Experience';
+import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience,ChallengesButton} from './Experience';
 import {pauseSample} from './experienceData';
 import {useLocalExplore,Suburbs} from './LocalExplore';
 import {Composer,useReminders} from './Activity';
@@ -4603,7 +4603,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             </>
           ) : recapRide ? (
             <RideRecap returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
-              ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} next={openLocal} areas={prefs.areas} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} junctionTilesEnabled={junctionTilesEnabled} />
+              ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} next={openLocal} areas={prefs.areas} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
           ) : libraryView === 'rides' && historyStatus !== 'ready' ? (
             <StateCard title={historyStatus === 'error' ? 'Couldn’t read history' : 'Loading rides…'}
               loading={historyStatus === 'loading'} retry={historyStatus === 'error' ? () => { setHistoryStatus('loading'); retryHistory(n => n+1); } : null} />
@@ -5407,10 +5407,11 @@ function RoomCanvas({ point, pins, route, mapStyle, onHide,full,toggle }) {
 }
 
 function RecapMap({ lines, paths, mapStyle, thumbnail = false }) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [failed, setFailed] = useState(false);
-  const diameter = Math.min(480, width - 64);
-  const inset = thumbnail ? 8 : Math.round(diameter * 0.11);
+  const diameter = Math.round(Math.min(width-72, 260, Math.max(146, height*0.265)));
+  // Fit the route bounds inside the circle, including diagonal endpoints.
+  const inset = thumbnail ? 8 : Math.ceil(diameter * 0.17);
   const camera = React.useMemo(() => {
     let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
     for (const line of lines) {
@@ -5430,8 +5431,8 @@ function RecapMap({ lines, paths, mapStyle, thumbnail = false }) {
     };
   }, [lines, inset]);
   return (
-    <View style={thumbnail ? styles.historyMap : styles.recapMapContainer} pointerEvents={thumbnail ? 'none' : 'auto'}>
-      <View style={[styles.recapTrace, thumbnail ? styles.historyMap : { width: diameter, height: Math.round(diameter * 0.69), borderRadius: 16 }]}>
+    <View style={thumbnail ? styles.historyMap : styles.recapMapContainer} pointerEvents="none">
+      <View style={[styles.recapTrace, thumbnail ? styles.historyMap : { width: diameter, height: diameter, borderRadius: diameter / 2 }]}>
         {failed ? <RideLine paths={paths} height="100%" /> : (
           <MapLibreGL.MapView style={StyleSheet.absoluteFill} mapStyle={mapStyle}
             scrollEnabled={false} zoomEnabled={false} pitchEnabled={false} rotateEnabled={false}
@@ -5743,9 +5744,13 @@ function QuickStory({ride,zones}){
    </View>
   </>
 }
-function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, mapStyle, rank, junctionTilesEnabled, requestSocial }) {
+function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
   const [editing, setEditing] = useState(false);
-  useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); } : null);
+  const [page, setPage] = useState('summary');
+  const rewards = useRideRewards(ride, rides, owner, legacy, rideRank);
+  const gained = rewards.end - rewards.start;
+  useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); }
+    : page !== 'summary' ? () => setPage('summary') : null);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
   const photo = ridePhotoUri(ride.photoFile);
@@ -5774,56 +5779,13 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
     ['Top speed', top],
   ];
 
-  return (
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.recap}>
-      <Reveal><View style={styles.recapHero}>
-        <View style={styles.recapHeroHeader}>
-          {editing ? (
-        <View style={styles.libraryRow}>
-          <Text style={styles.rowTitle}>Ride title</Text>
-          <TextInput value={draftTitle} autoFocus editable={!saving} maxLength={60} onChangeText={setDraftTitle}
-            accessibilityLabel="Ride title" placeholder="Leave blank to use the default title"
-            placeholderTextColor="#aaa" style={styles.placeInput} />
-          <Pill label={saving ? 'Saving…' : 'Save title'} primary disabled={saving} onPress={saveTitle} />
-          <Pill label="Cancel" disabled={saving} onPress={() => setEditing(false)} />
-        </View>
-          ) : (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Rename ride: ${rideTitle(ride)}`}
-              onPress={() => { setDraftTitle(rideTitle(ride)); setEditing(true); }}>
-              <Text style={styles.recapTitle}>{rideTitle(ride)}{'\u00a0'}<Text style={styles.rideTitlePencil} accessibilityElementsHidden importantForAccessibility="no">✎</Text></Text>
-            </Pressable>
-          )}
-          <Text style={styles.rowDetail}>
-            {new Date(ride.startedAt ?? ride.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-          </Text>
-        </View>
-        {paths.length > 0 ? (
-          <Playback lines={lines} ride={ride} mapStyle={mapStyle} onReplay={onReplay}/>
-        ) : <Text style={styles.rowDetail}>No connected GPS path was saved for this ride.</Text>}
-        {Number.isFinite(ride.unlockCount) && (
-          <View style={styles.rankProgress}>
-            <Text style={styles.rowTitle} accessibilityLiveRegion="polite">
-              +{ride.unlockCount.toLocaleString()} new road {ride.unlockCount === 1 ? 'section' : 'sections'}
-            </Text>
-            {ride.discoveryPending ? <Text style={styles.rowDetail}>Matching new roads…</Text>
-              : ride.unlocksIncomplete && <Text style={styles.rowDetail}>Some roads could not be matched.</Text>}
-
-
-            <RankProgress rank={rank} />
-          </View>
-        )}
-      </View></Reveal>
-      <Rewards next={next} ride={ride} rides={rides} owner={owner} legacy={legacy} areas={areas} request={requestSocial} rankOf={rideRank}/>
-      <View style={styles.recapMetrics}>
-        {metrics.map(([label, value]) => (
-          <View key={label} style={styles.recapStat}>
-            <Text style={styles.recapStatLabel}>{label}</Text>
-            <Text style={styles.recapStatValue} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
-          </View>
-        ))}
-      </View>
-      {returnGroup && <Pill label="Return to group ride" onPress={returnGroup}/>}
-      <Pill primary label="Share ride" onPress={onShare} />
+  if (page === 'map' && lines.length) {
+    return <Playback lines={lines} ride={ride} mapStyle={mapStyle} onReplay={onReplay}/>;
+  }
+  if (page === 'details') return (
+    <ScrollView key="details" contentContainerStyle={ui.list}>
+      <Text style={ui.title}>{rideTitle(ride)}</Text>
+      <Rewards info={rewards} next={next} ride={ride} areas={areas} request={requestSocial}/>
       <QuickStory ride={ride} zones={zones}/>
       <View style={{flexDirection:'row',gap:6}}>
         <View style={{flex:1}}><Pill label="Ride again" onPress={()=>replan(ride,false)}/></View>
@@ -5841,6 +5803,62 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
       {requestSocial && ride.encounters && <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} />}
       <Pill destructive label="Delete ride" onPress={onDelete} />
       {photo && <Image source={{ uri: photo }} accessibilityLabel="Photo from this ride" style={styles.rideMemoryPhoto} resizeMode="cover" />}
+    </ScrollView>
+  );
+
+  return (
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.recap}>
+      <Reveal><View style={styles.recapHero}>
+        <View style={styles.recapHeroHeader}>
+          {editing ? (
+        <View style={styles.libraryRow}>
+          <Text style={styles.rowTitle}>Ride title</Text>
+          <TextInput value={draftTitle} autoFocus editable={!saving} maxLength={60} onChangeText={setDraftTitle}
+            accessibilityLabel="Ride title" placeholder="Leave blank to use the default title"
+            placeholderTextColor="#aaa" style={styles.placeInput} />
+          <Pill label={saving ? 'Saving…' : 'Save title'} primary disabled={saving} onPress={saveTitle} />
+          <Pill label="Cancel" disabled={saving} onPress={() => setEditing(false)} />
+        </View>
+          ) : (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Rename ride: ${rideTitle(ride)}`}
+              onPress={() => { setDraftTitle(rideTitle(ride)); setEditing(true); }}>
+              <Text style={styles.recapTitle} numberOfLines={2}>{rideTitle(ride)}{'\u00a0'}<Text style={styles.rideTitlePencil} accessibilityElementsHidden importantForAccessibility="no">✎</Text></Text>
+            </Pressable>
+          )}
+          <Text style={styles.rowDetail}>
+            {new Date(ride.startedAt ?? ride.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+          </Text>
+        </View>
+        <View style={{gap:5}}>
+          <View style={styles.recapEarnings} accessibilityLiveRegion="polite">
+            {Number.isFinite(ride.unlockCount) && <Text style={styles.recapRoads}>
+              +{ride.unlockCount.toLocaleString()} new road {ride.unlockCount===1?'section':'sections'}
+            </Text>}
+            {gained>0 && <Text style={styles.recapXP}>+{gained.toLocaleString()} XP</Text>}
+          </View>
+          {ride.discoveryPending ? <Text style={ui.detail}>Matching new roads…</Text>
+            : ride.unlocksIncomplete && <Text style={ui.detail}>Some roads could not be matched.</Text>}
+          <RankProgress rank={rank}/>
+        </View>
+        {lines.length ? <Pressable accessibilityRole="button" accessibilityLabel="Open ride map and replay"
+          disabled={editing} onPress={()=>setPage('map')} style={({pressed})=>({alignSelf:'center',opacity:pressed?0.75:1})}>
+          <RecapMap lines={lines} paths={paths} mapStyle={previewStyle}/>
+        </Pressable> : <Text style={ui.detail}>No connected GPS path was saved for this ride.</Text>}
+      </View></Reveal>
+      <View style={styles.recapMetrics}>
+        {metrics.map(([label, value]) => (
+          <View key={label} style={styles.recapStat}>
+            <Text style={styles.recapStatLabel}>{label}</Text>
+            <Text style={styles.recapStatValue} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
+          </View>
+        ))}
+      </View>
+      {returnGroup && <Pill label="Return to group ride" onPress={returnGroup}/>}
+      <Pill primary label="Share ride" onPress={onShare} />
+      <Pressable accessibilityRole="button" accessibilityLabel="More ride details and actions" onPress={()=>setPage('details')}
+        style={{minHeight:44,justifyContent:'center'}}>
+        <Text style={[ui.label,{color:ink.navigation}]}>Ride details &amp; options  ›</Text>
+      </Pressable>
     </ScrollView>
   );
 }
@@ -6824,19 +6842,22 @@ const styles = StyleSheet.create({
   libraryHeader: ui.header,
   libraryTitle: ui.heading,
   rideMemoryPhoto: { width: '100%', aspectRatio: 4 / 3, borderRadius: 18, backgroundColor: '#222227' },
-  recap: { padding: 16, gap: 14 },
-  recapHero: { ...ui.card, gap: 14 },
-  recapHeroHeader: { gap: 4 },
+  recap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom:16, gap: 10 },
+  recapHero: { ...ui.card, padding: 13, gap: 9, backgroundColor:'#211720', borderWidth:1, borderColor:'#463041' },
+  recapEarnings: {flexDirection:'row', alignItems:'center', justifyContent:'space-between',flexWrap:'wrap',gap:4},
+  recapXP: {color:'#FF79BB',fontWeight:'800',fontSize:16},
+  recapRoads: {color:ink.text,fontWeight:'700',fontSize:16},
+  recapHeroHeader: { gap: 1 },
   rideTitlePencil: { color: '#c6c2cc', fontSize: 16, fontWeight: '400' },
-  recapTitle: { color: '#fff', fontWeight: '800', fontSize: 30 },
-  recapMapContainer: { alignItems: 'center', gap: 6, marginTop: 6 },
+  recapTitle: { color: '#fff', fontWeight: '800', fontSize: 25 },
+  recapMapContainer: { alignItems: 'center', gap: 4 },
   recapTrace: { overflow: 'hidden', justifyContent: 'center', backgroundColor: '#211b24', borderWidth: 1, borderColor: '#655263' },
   rideOptionsOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0,0,0,0.65)' },
   rideOptionsCard: { width: '100%', maxWidth: 420, alignSelf: 'center', padding: 16, gap: 8, borderRadius: 20, borderWidth: 1, borderColor: '#66505f', backgroundColor: '#211b24' },
   recapMetrics: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 9 },
-  recapStat: { ...ui.card, width: '48.5%', gap: 4 },
+  recapStat: { ...ui.card, width: '48.5%', paddingHorizontal:12, paddingVertical:10, gap: 2 },
   recapStatLabel: { ...ui.detail, fontSize: 13, fontWeight: '600' },
-  recapStatValue: { color: '#fff', fontSize: 27, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  recapStatValue: { color: '#fff', fontSize: 23, fontWeight: '800', fontVariant: ['tabular-nums'] },
   recapUnlock: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, borderRadius: 15, backgroundColor: '#142c23' },
   recapUnlockValue: { color: '#77F2AE', fontWeight: '800', fontSize: 32 },
   recapUnlockLabel: { flex: 1, gap: 4 },
