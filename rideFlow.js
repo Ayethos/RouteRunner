@@ -1,0 +1,37 @@
+// A host departure is durable. A missed presence heartbeat must not veto it.
+export function launchMode({started, armed, distance, speed, accuracy, age}) {
+  if (started) return 'departed';
+  if (armed && age >= 0 && age <= 5000 && distance > 55 && distance <= 350 &&
+      speed >= 3 && accuracy > 0 && accuracy <= 25) return 'moving';
+  return null;
+}
+
+// Keep the finish even on a loop. Approach points are private navigation inputs.
+export function resumeStops(stops, progress, locate, pointAt) {
+  const ahead = stops.slice(1,-1).map(point => ({point, at:locate(point).meters}))
+    .filter(stop => stop.at > progress.meters + 20);
+  const anchor = progress.meters + 80;
+  const join = progress.distance > 60 && (!ahead.length || ahead[0].at > anchor + 30)
+    ? pointAt(anchor) : null;
+  return [...(join ? [join] : []), ...ahead.map(stop => stop.point), stops.at(-1)];
+}
+
+export const centreCrop = {zoom:1, x:0, y:0};
+const limit = (n, max) => Math.max(-max, Math.min(n, max));
+
+export function photoFrame(aspect, width, height, crop = centreCrop) {
+  const w = Math.max(width, height * aspect) * crop.zoom;
+  const h = w / aspect;
+  return {width:w, height:h, left:(width-w)/2 + limit(crop.x*width,(w-width)/2),
+    top:(height-h)/2 + limit(crop.y*height,(h-height)/2)};
+}
+
+// Positions relative to the crop centre, in points. Store fractions for export.
+export function moveCrop(base, from, to, aspect, width, height) {
+  const zoom = Math.max(1, Math.min(5, base.zoom * (from.span ? to.span/from.span : 1)));
+  const ratio = zoom/base.zoom;
+  const frame = photoFrame(aspect,width,height,{...centreCrop,zoom});
+  return {zoom,
+    x:limit((base.x*width-from.x)*ratio + to.x,(frame.width-width)/2)/width,
+    y:limit((base.y*height-from.y)*ratio + to.y,(frame.height-height)/2)/height};
+}
