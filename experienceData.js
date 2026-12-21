@@ -64,28 +64,6 @@ export function nextTargets(rows, origin, dist, limit = 6) {
   }
   return targets;
 }
-export function challenges(rides, areas, xp, now = new Date()) {
-  const monday = new Date(now);
-  monday.setHours(0, 0, 0, 0);
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const sum = (rs) => rs.reduce((n, r) => n + (r.unlockCount || 0), 0);
-  const date = (r) => new Date(r.startedAt ?? r.date);
-  const weekly = rides.filter((r) => date(r) >= monday && date(r) <= now);
-  return [
-    ['This week · new sections', sum(weekly), 30],
-    ['This week · rides', weekly.length, 3],
-    ['Weekend Warrior · weekend rides', rides.filter((r) => [0, 6].includes(date(r).getDay())).length, 3],
-    ['Local Legend · suburbs completed', areas.filter((a) => a.total && a.count === a.total).length, 1],
-    ['The Long Way Home · commute unlocks', sum(rides.filter((r) => r.commute)), 50],
-    ['Road Collector · sections', xp, 1000],
-    [
-      'Social Butterfly · group rides',
-      rides.filter((r) => r.sessions?.length || r.groupRides?.length).length,
-      5,
-    ],
-    ['Beyond Familiar · suburbs explored', areas.filter((a) => a.count > 0).length, 5],
-  ];
-}
 export function pauseSample(state, loc, dist) {
   const {
     timestamp: t,

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 const source = await readFile(new URL('../experienceData.js', import.meta.url));
-const { areaEnvelope, areaFeature, contains, middle, nextTargets, challenges, pauseSample, reminderTimes } =
+const { areaEnvelope, areaFeature, contains, middle, nextTargets, pauseSample, reminderTimes } =
   await import('data:text/javascript;base64,' + source.toString('base64'));
 const dist = ([x, y], [a, b]) => Math.hypot(x - a, y - b);
 test('coarse boundary search never passes the precise coordinates', () => {
@@ -98,24 +98,6 @@ test('joined rides schedule only future alerts, respect mutes, and rekey edits',
   assert.equal(reminderTimes([ride], now + 60 * 60000).size, 0);
   const change = { ...ride, time: '2026-12-17T09:05:00Z' };
   for (const key of reminderTimes([change], now).keys()) assert(!reminderTimes([ride], now).has(key));
-});
-test('Monday challenge reset keeps lifetime, commute, group and suburb totals', () => {
-  const rows = challenges(
-    [
-      { startedAt: new Date(2026, 11, 13), commute: true, unlockCount: 51 },
-      { startedAt: new Date(2026, 11, 14), sessions: [{}], unlockCount: 7 },
-    ],
-    [
-      { count: 4, total: 4 },
-      { count: 2, total: 3 },
-    ],
-    101,
-    new Date(2026, 11, 15),
-  );
-  assert.deepEqual(
-    rows.map((r) => r[1]),
-    [7, 1, 1, 1, 51, 101, 1, 2],
-  );
 });
 test('traverse at least 90 percent of a straight section starting at the nearest end', async () => {
   const { traversal } = await import('data:text/javascript;base64,' + source.toString('base64'));
