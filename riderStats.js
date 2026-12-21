@@ -34,7 +34,7 @@ export function summary(rides, owner, legacy, now = new Date()) {
       bucket.count++;
       for (const key of Object.keys(metrics)) bucket[key] += metrics[key];
     }
-    for (const [key, number] of Object.entries(metrics)) {
+    for (const [key, number] of Object.entries({ ...metrics, top: value(ride.top) })) {
       if (number > (records[key]?.number ?? 0)) records[key] = { number, date };
     }
   }
@@ -158,63 +158,4 @@ export function awardDates(sorted) {
     });
   }
   return dates;
-}
-
-// Count each ride once per cell. GPS sample frequency and traffic stops should
-// not make a street look more popular. Coarsen large histories to bound map work.
-export function heatData(history, zones, hidden) {
-  if (!zones) return null;
-  let scale = 1000;
-  let cells = new Map();
-  const add = (map, x, y, count, last) => {
-    const key = x + '/' + y;
-    const old = map.get(key);
-    if (!old) map.set(key, { x, y, count, last });
-    else if (old.last !== last) {
-      old.count += count;
-      old.last = last;
-    }
-  };
-  for (const ride of history) {
-    if (!Array.isArray(ride.line)) continue;
-    for (const p of ride.line) {
-      if (hidden(zones, p)) continue;
-      add(cells, Math.floor(p[0] * scale), Math.floor(p[1] * scale), 1, ride);
-    }
-    while (cells.size > 6000) {
-      const next = new Map();
-      for (const c of cells.values()) {
-        const x = Math.floor(c.x / 2),
-          y = Math.floor(c.y / 2);
-        const key = x + '/' + y;
-        if ((next.get(key)?.count ?? 0) < c.count) next.set(key, { x, y, count: c.count });
-      }
-      cells = next;
-      scale /= 2;
-    }
-  }
-  let west = Infinity,
-    east = -Infinity,
-    south = Infinity,
-    north = -Infinity;
-  const features = [];
-  for (const { x, y, count } of cells.values()) {
-    const lon = (x + 0.5) / scale,
-      lat = (y + 0.5) / scale;
-    if (hidden(zones, [lon, lat])) continue;
-    west = Math.min(west, lon);
-    east = Math.max(east, lon);
-    south = Math.min(south, lat);
-    north = Math.max(north, lat);
-    features.push({
-      type: 'Feature',
-      properties: { weight: Math.min(1, 0.25 + 0.15 * (count - 1)) },
-      geometry: { type: 'Point', coordinates: [lon, lat] },
-    });
-  }
-  if (!features.length) return null;
-  return {
-    shape: { type: 'FeatureCollection', features },
-    bounds: { ne: [east + 0.001, north + 0.001], sw: [west - 0.001, south - 0.001] },
-  };
 }
