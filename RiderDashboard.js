@@ -5,7 +5,6 @@ import {
   AccessibilityInfo,
   Alert,
   Animated,
-  InteractionManager,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,11 +13,9 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import MapLibreGL from '@maplibre/maplibre-react-native';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { ink, ui, feedback, StateCard, useNestedBack } from './Design';
-import { summary, monthDate, heatData } from './riderStats';
-import { hidden } from './privacyGeometry';
+import { summary, monthDate } from './riderStats';
 
 const km = (metres) => (metres / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' km';
 const duration = (seconds) => {
@@ -239,93 +236,6 @@ function Month({ stats }) {
   );
 }
 
-function Heat({ history, zones, mapStyle }) {
-  const [result, setResult] = useState(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, retry] = useState(0);
-  useEffect(() => {
-    if (!zones) return;
-    const job = InteractionManager.runAfterInteractions(() =>
-      setResult({ history, zones, data: heatData(history, zones, hidden) }),
-    );
-    return () => job.cancel();
-  }, [history, zones]);
-  if (!zones) return <StateCard title="Heatmap hidden" detail="Check Settings → Privacy & zones." />;
-  if (result?.history !== history || result?.zones !== zones)
-    return <StateCard title="Mapping your rides…" loading />;
-  if (!result.data)
-    return (
-      <StateCard
-        title="Exploration heatmap"
-        detail="Recorded rides outside your privacy zones will appear here."
-      />
-    );
-  if (failed)
-    return (
-      <StateCard
-        title="Map unavailable"
-        retry={() => {
-          setFailed(false);
-          retry((n) => n + 1);
-        }}
-      />
-    );
-  return (
-    <View style={ui.card}>
-      <Text style={ui.title}>Exploration heatmap</Text>
-      <View style={{ height: 200, borderRadius: 14, overflow: 'hidden' }} pointerEvents="none">
-        <MapLibreGL.MapView
-          key={attempt}
-          style={s.grow}
-          mapStyle={mapStyle}
-          onDidFailLoadingMap={() => setFailed(true)}
-          scrollEnabled={false}
-          rotateEnabled={false}
-          zoomEnabled={false}
-          pitchEnabled={false}
-        >
-          <MapLibreGL.Camera
-            defaultSettings={{
-              bounds: result.data.bounds,
-              padding: { paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 20 },
-            }}
-          />
-          <MapLibreGL.ShapeSource id="ride-density" shape={result.data.shape}>
-            <MapLibreGL.HeatmapLayer
-              id="ride-heat"
-              style={{
-                heatmapWeight: ['get', 'weight'],
-                heatmapRadius: 15,
-                heatmapColor: [
-                  'interpolate',
-                  ['linear'],
-                  ['heatmap-density'],
-                  0,
-                  'rgba(112,220,255,0)',
-                  0.1,
-                  ink.navigation,
-                  0.5,
-                  '#B48AFF',
-                  1,
-                  ink.primary,
-                ],
-              }}
-            />
-          </MapLibreGL.ShapeSource>
-        </MapLibreGL.MapView>
-      </View>
-      <View style={s.row}>
-        <Text style={s.small}>Less ridden</Text>
-        {[ink.navigation, '#B48AFF', ink.primary].map((backgroundColor) => (
-          <View key={backgroundColor} style={{ backgroundColor, height: 5, flex: 1, borderRadius: 3 }} />
-        ))}
-        <Text style={s.small}>More ridden</Text>
-      </View>
-      <Text style={s.small}>Only you can see this. Privacy zones are hidden.</Text>
-    </View>
-  );
-}
-
 function Collection({ rank }) {
   const [filter, choose] = useState('All');
   const list = rank.list;
@@ -519,7 +429,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
   onEdit,
   onRanks,
   onRoute,
-  mapStyle,
+  formatSpeed,
   zones,
   backRef,
 }) {
@@ -593,9 +503,11 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
         />
       ) : (
         <>
-          <InsightsPanel stats={stats} rank={rank} shelf={shelf} zones={zones} request={request} collection={tab==='Awards'}/>
           {tab === 'Awards' ? (
-            <Collection rank={rank} />
+            <>
+              <InsightsPanel stats={stats} rank={rank} request={request} collection />
+              <Collection rank={rank} />
+            </>
           ) : (
             <>
               <View style={s.grid}>
@@ -613,6 +525,25 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
                   </View>
                 ))}
               </View>
+              <View style={ui.card}>
+                <Text style={ui.title}>Personal records</Text>
+                {[
+                  ['metres', 'Longest distance', km],
+                  ['seconds', 'Longest time', duration],
+                  ['top', 'Top speed', formatSpeed],
+                ].map(([key, title, format]) => {
+                  const record = records[key];
+                  return (
+                    <View style={[s.row, s.divider]} key={key}>
+                      <View style={s.grow}>
+                        <Text style={ui.detail}>{title}</Text>
+                        {record && <Text style={s.small}>{shortDate(record.date)}</Text>}
+                      </View>
+                      <Text style={s.value}>{record ? format(record.number) : '—'}</Text>
+                    </View>
+                  );
+                })}
+              </View>
               {stats.older > 0 && (
                 <Pressable
                   accessibilityRole="switch"
@@ -628,27 +559,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
                   <Text style={s.link}>{data.legacy ? 'On' : 'Off'}</Text>
                 </Pressable>
               )}
-              <Month stats={stats} />
-              <Heat history={stats.history} zones={zones} mapStyle={mapStyle} />
-              <View style={ui.card}>
-                <Text style={ui.title}>Personal records</Text>
-                {[
-                  ['metres', 'Longest distance', km],
-                  ['seconds', 'Longest time', duration],
-                  ['unlocks', 'Most new sections', String],
-                ].map(([key, title, format]) => {
-                  const record = records[key];
-                  return (
-                    <View style={[s.row, s.divider]} key={key}>
-                      <View style={s.grow}>
-                        <Text style={ui.detail}>{title}</Text>
-                        {record && <Text style={s.small}>{shortDate(record.date)}</Text>}
-                      </View>
-                      <Text style={s.value}>{record ? format(record.number) : '—'}</Text>
-                    </View>
-                  );
-                })}
-              </View>
+              <InsightsPanel stats={stats} rank={rank} zones={zones} />
               <View style={ui.card}>
                 <View style={s.row}>
                   <Text style={[ui.title, s.grow]}>Favourite routes</Text>
@@ -680,6 +591,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
                   </View>
                 ))}
               </View>
+              <Month stats={stats} />
             </>
           )}
           <Text style={s.small}>
