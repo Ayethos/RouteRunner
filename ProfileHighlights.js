@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useState} from 'react';
-import {View,Text,Pressable,TextInput,Alert,Image} from 'react-native';
+import {View,Text,Pressable,Alert,Image} from 'react-native';
 import * as Location from 'expo-location';
 import {ui,ink} from './Design';
 import {hidden} from './privacyGeometry';
@@ -28,11 +28,10 @@ export function Bike({bike}){
  {bike.photo&&<Image source={{uri:'data:image/jpeg;base64,'+bike.photo}} style={{width:68,height:58,borderRadius:12}}/>}
  <View style={{flex:1}}><Text style={ui.detail}>Current motorcycle</Text><Text style={ui.title}>{bike.name||bike.model}</Text></View></View>
 }
-export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
+export function InsightsPanel({stats,rank,zones,request,collection}){
  const data=useMemo(()=>trends(stats,rank.roads,undefined,rank.ids),[stats,rank.roads,rank.ids]);
  const {weeks,periods,streak,list,next}=data;
  const [picking,togglePicker]=useState(false);
- const [goal,setGoal]=useState(String(shelf.data.goal||''));
  const [prefs,set]=useState(null),[busy,lock]=useState(false);
  const [place,result]=useState('');
  useEffect(()=>{if(!request)return;let alive=true;request('extras:profile',{}).then(v=>{if(alive)set(v)}).catch(()=>{});return()=>{alive=false}},[request]);
@@ -75,9 +74,7 @@ export function InsightsPanel({stats,rank,shelf,zones,request,collection}){
  <Button label="Clear shared highlights" disabled={busy} onPress={()=>publish({awards:[]})}/></>}
  </View>
  return <View style={ui.card}>
- <Text style={ui.title}>Monthly goal</Text>
- <View style={{flexDirection:'row',gap:8}}><TextInput style={[ui.action,{color:ink.text,flex:1}]} placeholder="Distance in km" placeholderTextColor={ink.muted} value={goal} onChangeText={v=>setGoal(v.replace(/\D/g,''))} maxLength={5} keyboardType="number-pad"/><Button label="Save" onPress={()=>shelf.save({goal:Number(goal)})}/></View>
- {shelf.data.goal>0&&<Text style={{color:ink.live}}>{periods[0].toFixed(1)} / {shelf.data.goal} km · {Math.floor(periods[0]*100/shelf.data.goal)}%</Text>}
+ <Text style={ui.title}>Riding trends</Text>
  <Text style={ui.detail}>Last 7 days · {weeks[0].toFixed(1)} km vs {weeks[1].toFixed(1)} prior</Text>
  <Text style={ui.detail}>This month · {periods[0].toFixed(1)} km vs {periods[1].toFixed(1)} last month</Text>
  <Text style={ui.detail}>Longest discovery streak · {streak} days</Text>
