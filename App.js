@@ -1,7 +1,7 @@
 import { acceptedFriends, roadXP, creditVerified } from './riderStats';
 import { underway, launchDelay, passedStop, resumeScore, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
-import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience,ChallengesButton} from './Experience';
+import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} from './Experience';
 import {pauseSample} from './experienceData';
 import {useLocalExplore,Suburbs} from './LocalExplore';
 import {Composer,useReminders} from './Activity';
@@ -4809,7 +4809,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RankLadder rank={rank} />
           ) : accountId && ['profile','profileEdit','profileRanks'].includes(libraryView) ? (
             <>
-              {libraryView==='profile' && profileTab==='Awards' && <ChallengesButton rides={rides} owner={trailKey} legacy={shelf.data?.legacy} areas={prefs.areas} xp={rankRoads} request={requestSocial}/>}
               {libraryView === 'profile' && <RiderDashboard initialTab={profileTab} onTab={setProfileTab} request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
                 avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
