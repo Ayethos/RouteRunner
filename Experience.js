@@ -5,13 +5,10 @@ import {
   ScrollView,
   Pressable,
   Alert,
-  Modal,
-  SafeAreaView,
   AccessibilityInfo,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, Reveal, feedback } from './Design';
-import { challenges } from './experienceData';
 import { progression, rideRewards, summary } from './riderStats';
 import { Composer } from './Activity';
 
@@ -173,78 +170,6 @@ export function Favourites({ prefs, star, go }) {
       ))}
     </ScrollView>
   ) : null;
-}
-export function ChallengesButton({ rides, owner, legacy, ...other }) {
-  const [open, show] = useState(false);
-  return (
-    <>
-      <Pressable style={ui.action} onPress={() => show(true)}>
-        <Text style={[ui.label, { color: ink.navigation }]}>Weekly & lifetime challenges ›</Text>
-      </Pressable>
-      {open && (
-        <Modal onRequestClose={() => show(false)} animationType="slide">
-          <SafeAreaView style={{ flex: 1, backgroundColor: ink.canvas }}>
-            <Pressable style={ui.action} onPress={() => show(false)}>
-              <Text style={ui.label}>‹ Back to achievements</Text>
-            </Pressable>
-            <ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={ui.list}>
-              <ChallengeList {...other} rides={summary(rides, owner, legacy).history} />
-            </ScrollView>
-          </SafeAreaView>
-        </Modal>
-      )}
-    </>
-  );
-}
-export function ChallengeList({ rides, areas, xp, request }) {
-  const [expanded, show] = useState(true);
-  return (
-    <View style={ui.card}>
-      <Pressable accessibilityRole="button" onPress={() => show(!expanded)}>
-        <Text style={ui.title}>Riding challenges {expanded ? '−' : '+'}</Text>
-      </Pressable>
-      {challenges(rides, areas, xp)
-        .slice(0, expanded ? 8 : 2)
-        .map(([name, n, goal]) => (
-          <View key={name} style={{ gap: 5 }}>
-            <Text style={ui.detail}>
-              {n >= goal ? '★ ' : ''}
-              {name} · {Math.min(n, goal)}/{goal}
-            </Text>
-            <View style={{ height: 5, borderRadius: 4, backgroundColor: ink.line }}>
-              <View
-                style={{
-                  height: 5,
-                  borderRadius: 4,
-                  width: Math.min(100, (100 * n) / goal) + '%',
-                  backgroundColor: n >= goal ? ink.live : ink.primary,
-                }}
-              />
-            </View>
-          </View>
-        ))}
-      {expanded && (
-        <>
-          <Text style={ui.detail}>
-            Weeks start Monday. Use Home or Work for commute credit. Suburbs count when scanned in Explore.
-          </Text>
-          {areas.map((a) => (
-            <View key={a.id}>
-              <Text style={ui.label}>
-                {a.name} · {Math.floor((100 * a.count) / a.total)}%
-              </Text>
-              {a.completed && request && (
-                <Composer
-                  request={request}
-                  initial={'Completed ' + a.name + ' · ' + a.total + ' road sections'}
-                />
-              )}
-            </View>
-          ))}
-        </>
-      )}
-    </View>
-  );
 }
 function Counter({ value }) {
   const [n, set] = useState(value);
