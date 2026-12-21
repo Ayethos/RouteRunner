@@ -4814,7 +4814,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
                 avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
                 onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
-                onRoute={openFavourite} mapStyle={basemapStyle} zones={zones} backRef={nestedBack} />}
+                onRoute={openFavourite} formatSpeed={formatSpeed} zones={zones} backRef={nestedBack} />}
               {(libraryView === 'profileEdit' || (libraryView === 'profileRanks' && rankReturn === 'profileEdit')) &&
                 <View style={{ flex: 1, display: libraryView === 'profileEdit' ? 'flex' : 'none' }}>
                   <RiderProfile key={accountId} profile={profile} rank={rank} roads={rankRoads} onSave={saveProfile}
