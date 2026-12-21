@@ -40,4 +40,4 @@ jobs:
           name: australia-junction-tiles
           path: australia-tiles/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
