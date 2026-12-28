@@ -398,6 +398,8 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
 
   const syncRoads = async (mode) => {
     if (writing.current || !session || !backupActions.current) return;
+    const store = backupActions.current;
+    if (!session.user?.id || store.owner !== session.user.id) return;
     writing.current = true;
     setBusy(true);
     setMessage('');
@@ -405,36 +407,33 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
       const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
       if (!refresh) throw new Error('Session unavailable');
       const refreshed = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
+      if (refreshed.user?.id !== store.owner || backupActions.current !== store) throw Error('Account changed');
       await SecureStore.setItemAsync(SESSION_KEY, refreshed.refresh_token, secureOptions);
       setSession(refreshed);
-      if (mode === 'backup') {
-        const local = await backupActions.current.read();
-        const lines = [...new Map(local.lines.map((line) => {
+      let uploaded=false;
+      if (mode === 'sync') {
+        const local = await store.read();
+        const lines = [...new Map(local.lines.map(line => {
           const forward = JSON.stringify(line);
           const reverse = JSON.stringify([...line].reverse());
           return forward < reverse ? [forward, line] : [reverse, [...line].reverse()];
         })).values()];
-        if (!lines.length && !local.roadIds.length) {
-          setMessage('There are no unlocked roads on this phone to back up yet.');
-          return;
+        if (lines.length || local.roadIds.length) {
+          await roadBackupRequest('rpc/merge_road_backup', refreshed.access_token, {
+            in_lines: lines, in_road_ids: [...new Set(local.roadIds)],
+          });
+          uploaded=true;
         }
-        await roadBackupRequest('rpc/merge_road_backup', refreshed.access_token, {
-          in_lines: lines, in_road_ids: local.roadIds,
-        });
-        setMessage('Unlocked roads backed up to your account.');
-      } else {
-        const rows = await roadBackupRequest('road_backups?select=lines,road_ids&limit=1', refreshed.access_token);
-        const backup = rows?.[0];
-        if (!backup) {
-          setMessage('This account has no road backup yet.');
-          return;
-        }
-        if (!isRoadBackup(backup)) throw new Error('Invalid backup');
-        await backupActions.current.restore(backup);
-        setMessage('Unlocked roads restored and merged with this phone’s map.');
       }
-    } catch {
-      setMessage('Could not access your road backup. Check your connection and sign-in, then try again.');
+      const rows = await roadBackupRequest('road_backups?select=lines,road_ids&limit=1', refreshed.access_token);
+      const backup = rows?.[0];
+      if (!backup && !uploaded) return setMessage('This account has no road backup yet.');
+      if (!backup || !isRoadBackup(backup) || backupActions.current !== store) throw Error('Invalid backup');
+      await store.restore(backup);
+      setMessage(mode==='sync' ? 'Unlocked roads synced with your account.' : 'Unlocked roads restored and merged with this phone’s map.');
+    } catch (error) {
+      setMessage(error.message==='Finish recording first' ? 'Finish recording before syncing your roads.' :
+        'Could not finish syncing. Check your connection and retry. Your local roads are kept.');
     } finally {
       writing.current = false;
       setBusy(false);
@@ -539,8 +538,8 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
           {session ? (
             <>
               <Text style={styles.detail}>{session.user?.email ?? 'Signed in'}</Text>
-              <Text style={styles.detail}>Back up the roads you’ve unlocked to your account. Restore merges them into this phone’s map.</Text>
-              <Action primary label="Back up unlocked roads" disabled={busy} onPress={() => syncRoads('backup')} />
+              <Text style={styles.detail}>Sync merges unlocked road shapes and IDs with your account. Sync on each phone to get the latest map. Ride history stays on this phone.</Text>
+              <Action primary label="Sync unlocked roads" disabled={busy} onPress={() => syncRoads('sync')} />
               <Action label="Restore unlocked roads" disabled={busy} onPress={() => syncRoads('restore')} />
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
               <Text style={styles.detail}>Use Friends and Routes to connect with riders and share plans.</Text>

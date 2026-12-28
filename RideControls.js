@@ -355,10 +355,13 @@ export function useGuidance(nav, fix, reroute, owner) {
   const zoom=left<Math.max(110,speed*7)?17:left<Math.max(360,speed*18)?16:speed>25?14:speed>15?14.75:15.5;
   const [level, adjust] = useState(15);
   useEffect(() => {
-    if (!nav || lost) return;
-    const timer = setTimeout(() => adjust(zoom), 600);
+    if (!nav || lost || level===zoom) return;
+    // Ramp zoom changes while MapLibre continues to follow the native course.
+    const timer = setTimeout(() => {
+      adjust(value => value + Math.sign(zoom-value)*Math.min(.5,Math.abs(zoom-value)));
+    }, 350);
     return () => clearTimeout(timer);
-  }, [zoom, nav?.lines, lost]);
+  }, [zoom, nav?.lines, lost, level]);
   return {
     zoom: nav ? level : 15,
     lost,

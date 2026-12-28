@@ -78,7 +78,7 @@ function groupUpdate(ride, fix, now, etaSeconds) {
   return payload;
 }
 
-export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
+export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, channel) {
   const eta = useRef(null);
   eta.current = etaSeconds;
   // Serialize shutdown across foreground changes, rapid sharing toggles and handoffs.
@@ -107,18 +107,34 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
             : request('room:stop', key)).catch(() => {});
       }
     };
-    const sync = async () => {
+    let sentAt = 0;
+    const sync = async (backgroundFix = undefined) => {
+      const background = backgroundFix !== undefined;
       const generation = version;
       await shutdown.current;
       if (!alive || generation !== version) return;
-      if (pending || AppState.currentState !== 'active') return;
+      if (pending || currentRide.current !== activeRide ||
+          (background ? AppState.currentState !== 'background' : AppState.currentState !== 'active')) return;
       const ticket = version;
       const sent = Date.now();
-      const fix = fixRef.current;
+      const blocked = background ? backgroundFix && fixRef.hides(backgroundFix) : fixRef.blocked;
+      const fix = background ? (blocked ? null : backgroundFix) : fixRef.current;
+      if (background && fix && (sent - sentAt < 3000 || sent - fix.timestamp >= 5000 ||
+          fix.timestamp <= (lastFix ?? 0))) return;
+      sentAt = sent;
       const payload = { ...key };
       if (!activeRide.viewOnly) {
         Object.assign(payload, groupUpdate(activeRide, fix, sent, eta.current));
-        if (fixRef.blocked) { payload.private = true; delete payload.eta; }
+        if (blocked) {
+          payload.private = true;
+          delete payload.eta;
+          delete payload.lon;
+          delete payload.lat;
+          delete payload.bearing;
+          delete payload.moving;
+          delete payload.near_meetup;
+        }
+        if (background) delete payload.lobby;
         if (fix && fix.timestamp === lastFix) {
           delete payload.lon;
           delete payload.lat;
@@ -126,7 +142,12 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
         }
       }
       pending = request('room:sync', payload).then(result => {
-        if (!alive || ticket !== version || AppState.currentState !== 'active') return;
+        if (!alive || ticket !== version) return;
+        if (background || AppState.currentState !== 'active') {
+          if (result.closed) unsubscribe?.();
+          if (payload.lon != null) lastFix = fix.timestamp;
+          return;
+        }
         if (result.closed) { publish('closed'); return; }
         if (payload.lon != null) lastFix = fix.timestamp;
         // Age pins using server lifetime minus network time, even when the next poll hangs.
@@ -134,32 +155,45 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds) {
           if (!alive || ticket !== version) return;
           const elapsed = Date.now() - sent;
           if (elapsed >= 12000) { publish('offline'); return; }
-          const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed);
+          const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed)
+            .map(pin => ({...pin,ttl:pin.ttl-elapsed/1000,stale:pin.ttl*1000-elapsed<=8000}));
           const visible = Boolean(!fixRef.blocked && activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
           const lobby = result.lobby && { ...result.lobby, attendance: result.lobby.attendance.map(row => ({
             ...row, active: row.active && row.ttl * 1000 > elapsed,
           })) };
           publish('ready', pins, visible, lobby);
-          const deadline = Math.min(12000, visible ? result.own_ttl * 1000 : Infinity, ...pins.map(pin => pin.ttl * 1000));
+          const deadline = Math.min(12000, visible ? result.own_ttl * 1000 : Infinity, ...pins.map(pin => elapsed + pin.ttl * 1000 - (pin.stale ? 0 : 8000)));
           expiry = setTimeout(expire, deadline - elapsed + 1);
         };
         expire();
-      }).catch(err => { if (alive && ticket === version) publish(err.message==='Group membership required'?'closed':'offline'); }).finally(() => { pending = null; });
+      }).catch(err => { if (!background && alive && ticket === version) publish(err.message==='Group membership required'?'closed':'offline'); }).finally(() => { pending = null; });
+      await pending;
     };
-    const listener = AppState.addEventListener('change', state => state === 'active' ? sync() : stop(true));
+    const unsubscribe = channel && activeRide.share && !activeRide.viewOnly
+      ? channel.subscribe(sync) : null;
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void sync();
+      else if (!unsubscribe) stop(true);
+      else {
+        // iOS reports inactive before background. Keep the pin until a new fix or server expiry.
+        version++;
+        clearTimeout(expiry);
+        publish('checking');
+      }
+    });
     sync();
     const timer = setInterval(sync, 3000);
-    return () => { alive = false; clearInterval(timer); listener.remove();
+    return () => { alive = false; unsubscribe?.(); clearInterval(timer); listener.remove();
       const next=currentRide.current;
       stop(next !== activeRide && next?.id===activeRide.id && next.revision===activeRide.revision);
      };
-  }, [request, activeRide, riding, fixRef]);
+  }, [request, activeRide, riding, fixRef, channel]);
   return riding && activeRide && snapshot?.ride === activeRide ? snapshot : { pins: [], state: 'checking', visible: false };
 }
 
 export function riderPhase(row) {
   if (!row) return 'No response';
-  if(row.gps==='lost')return 'Signal paused';
+  if(row.active && row.gps==='lost')return 'GPS unavailable';
   if(row.status==='riding' && !row.active)return 'Offline · last riding';
   if(row.active && row.gps==='hidden' && row.status==='riding')return 'Riding · Pin hidden';
   if (row.status === 'arrived') return row.active ? 'Ready' : 'Last seen at meetup';
@@ -453,7 +487,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const moving = viewerPins.filter(pin => !pin.stale && pin.moving === true).length;
   const targets=viewerPins.filter(pin=>!pin.stale && attendance.some(r=>!r.self && r.handle===pin.handle && r.status==='riding' && r.active));
   const confirmTarget=pin=>Alert.alert('Catch up to @'+pin.handle+'?',
-    'Directions go to a fixed spot. Their pin keeps updating. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
+    'Directions update towards the rider along the shared route. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
     {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>act(null,null,()=>rideTools.catchUp(roomId,details,share,pin))}]);
   const start = async (viaMeetup = false) => {
     if (writing.current) return;
@@ -600,7 +634,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               <Text style={[styles.text, styles.fill]}>Share live location</Text>
               <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
-            <Text style={styles.note}>{share ? 'Your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode.'
+            <Text style={styles.note}>{share ? 'Group pin within 500 m of meetup and during the ride, including catch-up. Works with the screen locked when permitted, even in Ghost Mode. Privacy zones still apply.'
               : 'Only your status and approximate ETA are shared.'}</Text>
               <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>
               {underway && targets.length>0 && <Action label={'Catch up to @'+targets[0].handle} disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}

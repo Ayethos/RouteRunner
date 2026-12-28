@@ -5,7 +5,7 @@ import {
   ScrollView,
   Pressable,
   Alert,
-  AccessibilityInfo,
+  AccessibilityInfo, AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, Reveal, feedback } from './Design';
@@ -78,8 +78,11 @@ export function useProgression({owner, rides, legacy, roads, prefs, friendCount,
   const online = Boolean(request);
   useEffect(()=>{
     if (!loaded || !online) return;
-    let alive=true, timer, delay=15000;
+    let alive=true, timer, delay=15000, pending=false;
     async function sync() {
+      if (!alive || pending || AppState.currentState !== 'active') return;
+      pending=true;
+      clearTimeout(timer);
       try {
         const ids=await current.current.request('extras:achievements',{ids:current.current.ids});
         if (!alive || !Array.isArray(ids)) return;
@@ -90,10 +93,11 @@ export function useProgression({owner, rides, legacy, roads, prefs, friendCount,
           timer=setTimeout(sync,delay);
           delay=Math.min(300000,delay*2);
         }
-      }
+      } finally { pending=false; }
     }
     sync();
-    return ()=>{alive=false;clearTimeout(timer)};
+    const listener=AppState.addEventListener('change',state=>{ if(state==='active') void sync(); });
+    return ()=>{alive=false;clearTimeout(timer);listener.remove();};
   },[owner,loaded,online,key]);
   return progress;
 }
