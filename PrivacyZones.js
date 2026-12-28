@@ -65,6 +65,11 @@ export function useZones(accountId, gps) {
     } finally { saving.current = false; }
   };
   const social = useMemo(() => ({
+    hides(fix) {
+      if (!current.current || !fix) return true;
+      const rounded = fix.point.map(n => Number(n.toFixed(4)));
+      return hidden(current.current, fix.point, rounded, fix.accuracy);
+    },
     get reason() {
       if (!current.current) return 'loading';
       const fix = gps.current;
@@ -74,7 +79,7 @@ export function useZones(accountId, gps) {
     get blocked() {
       const fix = gps.current;
       return !current.current || Boolean(current.current.length && (!fix || !Number.isFinite(fix.accuracy) ||
-        fix.accuracy <= 0 || fix.accuracy > 35 || hidden(current.current, fix.point, fix.point, fix.accuracy)));
+        fix.accuracy <= 0 || fix.accuracy > 35 || this.hides(fix)));
     },
     get current() { return this.blocked ? null : gps.current; },
   }), [gps]);
