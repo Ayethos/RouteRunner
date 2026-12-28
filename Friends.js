@@ -678,6 +678,7 @@ const blue = StyleSheet.create({
 });
 
 function ReportInbox({ requestSocial, onBack }) {
+  const [item,setItem] = useState(null);
   const [reports, setReports] = useState([]);
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
@@ -685,16 +686,22 @@ function ReportInbox({ requestSocial, onBack }) {
   const request = useRef(requestSocial);
   request.current = requestSocial;
 
-  const refresh = useCallback(async (reportId) => {
+  const refresh = useCallback(async (reportId,action='resolve') => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setMessage('');
     try {
       if (reportId) {
-        const resolved = await request.current('reportReview:resolve', { report_id: reportId });
+        const resolved = await request.current('reportReview:'+action, { report_id: reportId });
+        setItem(null);
+        if (action==='inspect') {
+          if(resolved?.body) setItem({id:reportId,...resolved});
+          else setMessage('The reported item is no longer available.');
+          return;
+        }
         setReports((current) => current.filter(({ id }) => id !== reportId));
-        setMessage(resolved ? 'Report marked resolved.' : 'This report was already resolved.');
+        setMessage(resolved ? (action==='remove'?'Content removed.':'Report marked resolved.') : 'Item no longer available.');
       }
       setReports(await request.current('reportReview:queue'));
     } catch (error) {
@@ -717,6 +724,15 @@ function ReportInbox({ requestSocial, onBack }) {
           <Text style={styles.name}>@{report.reported_handle}</Text>
           <Text style={styles.detail}>{labels[report.reason] ?? report.reason} · {new Date(report.created_at).toLocaleString()}</Text>
           {report.details ? <Text selectable style={styles.detail}>{report.details}</Text> : null}
+          {report.item_kind && (item?.id===report.id ? <>
+            <Text selectable style={styles.detail}>{item.body}</Text>
+            {item.photo && <Image accessibilityLabel="Reported attachment" resizeMode="contain"
+              source={{uri:'data:image/jpeg;base64,'+item.photo}} style={{height:240,width:'100%'}}/>}
+            <FriendAction label="Remove content" disabled={busy} onPress={()=>Alert.alert('Remove reported content?',
+              report.item_kind==='post'?'This also removes replies to the post.':'This removes the item for everyone.',[
+              {text:'Cancel',style:'cancel'},{text:'Remove',style:'destructive',onPress:()=>refresh(report.id,'remove')}])}/>
+            <FriendAction label="Close preview" onPress={()=>setItem(null)}/>
+          </> : <FriendAction label="Review content" disabled={busy} onPress={()=>refresh(report.id,'inspect')}/>)}
           <FriendAction label="Mark resolved" disabled={busy} onPress={() => refresh(report.id)} />
         </View>
       ))}

@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 const read=name=>readFile(new URL('../'+name+'.js',import.meta.url),'utf8');
 const load=async name=>import('data:text/javascript;base64,'+Buffer.from(await read(name)).toString('base64'));
 const {groupChannel,paceFactor,interceptMeters,routeEvidence,speedSample,arrivalConfirmed}=await load('rideReliability');
+const {permittedFix}=await load('riderPrivacy');
 const groups=await read('RidingGroups');
 const session={owner:'a',startedAt:123};
 const fix=(longitude=153,age=0)=>({timestamp:Date.now()-age,coords:{accuracy:6,speed:9,heading:180,longitude,latitude:-27}});
@@ -159,7 +160,7 @@ test('GPS batches cannot double count a timestamp or join across a tunnel',()=>{
   const ref=current=>({current});
   const ctx={useCallback:f=>f,ridingRef:ref(true),rideStartedAt:ref(1),lastRecordedTime:ref(0),
     lastPtRef:ref(null),speedWindow:ref({}),statsRef:ref({meters:0,top:0}),rideLineRef:ref([]),
-    discoveryBreaks:ref([]),discoveryAllowed:ref(true),GEOAPIFY_TEST_KEY:null,telemetry:ref({}),
+    discoveryBreaks:ref([]),permittedFix,discoveryStart:ref(1),discoveryAllowed:ref(true),GEOAPIFY_TEST_KEY:null,telemetry:ref({}),
     rest:ref({enabled:false}),sample(){},flushSamples(){},speedSample,
     distM:(a,b)=>Math.abs(a[0]-b[0])*100000};
   const onLocation=Function(...Object.keys(ctx),extract(app,'  const onLocation =','  const roadFrame=')+'return onLocation;')(...Object.values(ctx));

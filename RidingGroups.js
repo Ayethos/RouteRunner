@@ -280,7 +280,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     load();const t=setInterval(load,30000);return()=>{alive=false;clearInterval(t)};
   },[roomId,revision,section,details?.started_at,request]);
   const share = rideTools.pinEnabled(revision);
-  const canViewMap = Boolean(roomId && revision && details?.route && section === 'Ride');
+  const canViewMap = Boolean(roomId && revision && details?.route && details.joined === true && section === 'Ride');
   const watchedRide = useMemo(() => canViewMap
     ? { id: roomId, revision, share: false, viewOnly: true } : null, [canViewMap, revision, roomId]);
   const live = useRoomRide(request, watchedRide, canViewMap, emptyFix);
@@ -435,7 +435,9 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
   const updateRide = (action, args = {}) => act(action, { room: roomId, revision, ...args }, () => {
     cancelEdit();
     refreshReminders();
-    if (action !== 'status' && action !== 'withdraw') setDetails(null);
+    if (action === 'withdraw' || action === 'status') {
+      setDetails(old=>old?.revision===revision ? {...old, joined:action==='status', my_status:args.status??null} : old);
+    } else setDetails(null);
     setRefresh(n => n + 1);
   });
   const review = () => act(null, null, async () => {
@@ -480,7 +482,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     <View style={styles.fill}><Action primary label="Plan ride" onPress={() => chooseSection('Ride')} /></View>
   </View>);
   const planRoute = draft || route;
-  const liveLabel = live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
+  const liveLabel = !details?.joined ? 'Join this ride to see live pins' : live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
 
   const availableFriends = friends.filter(friend => !details?.members?.some(member => member.handle === friend.handle));
@@ -634,7 +636,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               <Text style={[styles.text, styles.fill]}>Share live location</Text>
               <Switch accessibilityLabel="Share live location" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
             </View>
-            <Text style={styles.note}>{share ? 'Group pin within 500 m of meetup and during the ride, including catch-up. Works with the screen locked when permitted, even in Ghost Mode. Privacy zones still apply.'
+            <Text style={styles.note}>{share ? 'Only riders who join this ride can see your pin within 500 m of the meetup and during the ride, including catch-up. Works with the screen locked when permitted, even in Ghost Mode. Privacy zones still apply.'
               : 'Only your status and approximate ETA are shared.'}</Text>
               <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>
               {underway && targets.length>0 && <Action label={'Catch up to @'+targets[0].handle} disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
@@ -669,10 +671,10 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
               </Pressable>;
             })}
             </>}
-            {!underway && !rideTools.inRide && <View style={styles.row}>
-              <Text style={[styles.note,styles.fill]}>RSVP for later</Text>
-              <Action label={details.my_status ? 'Going ✓' : 'I’m going'} disabled={busy || rideTools.inRide}
-                onPress={() => details.my_status ? Alert.alert('Withdraw from this ride?', 'You’ll stay in the group.', [
+            {!rideTools.inRide && <View style={styles.row}>
+              <Text style={[styles.note,styles.fill]}>{details.joined ? 'Joined this ride' : underway ? 'See live pins first' : 'RSVP for later'}</Text>
+              <Action label={details.joined ? 'Leave ride' : underway ? 'Join to catch up' : 'Join ride'} disabled={busy || rideTools.inRide}
+                onPress={() => details.joined ? Alert.alert('Withdraw from this ride?', 'You’ll stay in the group.', [
                   { text: 'Cancel' }, { text: 'Withdraw', onPress: () => updateRide('withdraw') },
                 ]) : updateRide('status', { status: 'going' })} />
             </View>}
@@ -867,6 +869,12 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
       setOutbox((items) => items.filter((entry) => entry.client_id !== item.client_id));
     } catch (e) {
       if (direct && e.friendUnavailable) return unavailable.current?.();
+      if (/abusive language|photo cannot be shared/.test(e.message)) {
+        setOutbox(rows=>rows.filter(row=>row.client_id!==item.client_id));
+        setDraft(current=>current || item.body);
+        Alert.alert('Message not sent',e.message);
+        return;
+      }
       setOutbox((items) => items.map((entry) => entry.client_id === item.client_id ? { ...entry, failed: true } : entry));
     } finally { sending.current.delete(item.client_id); }
   };

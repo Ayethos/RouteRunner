@@ -1,3 +1,5 @@
+import { localKeys, ownedRides, migrateRides, consentSince, permittedFix, rideBatches } from './riderPrivacy';
+import PrivacyLink from './PrivacyLink';
 import { groupChannel, speedSample, routeEvidence, arrivalConfirmed, paceFactor, interceptMeters } from './rideReliability';
 import { acceptedFriends, roadXP, creditVerified } from './riderStats';
 import { underway, launchDelay, passedStop, resumeScore, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
@@ -166,8 +168,6 @@ async function friendAvatarThumbnail(uri) {
   }
 }
 
-const LEGACY_TRAIL_KEY = 'trail:matched:v1';
-const LEGACY_TRAIL_CLAIM_KEY = 'trail:legacy-claim:v1';
 const discoveryWrites = { current: Promise.resolve() };
 
 function readDiscovery(raw) {
@@ -177,50 +177,11 @@ function readDiscovery(raw) {
     : { lines: data.lines ?? [], roadIds: data.roadIds ?? [], pending: data.pending ?? [] };
 }
 
-async function loadDiscovery(key, accountId, active) {
+async function loadDiscovery(key) {
   await discoveryWrites.current;
-  const current = readDiscovery(await AsyncStorage.getItem(key));
-  if (!accountId || !active()) return current;
-
-  const rawClaim = await AsyncStorage.getItem(LEGACY_TRAIL_CLAIM_KEY);
-  const claim = rawClaim ? JSON.parse(rawClaim) : null;
-  if (claim && (claim.accountId !== accountId || claim.complete)) return current;
-  const legacy = readDiscovery(await AsyncStorage.getItem(LEGACY_TRAIL_KEY));
-  if (!active() || ![legacy.lines, legacy.roadIds, legacy.pending].some((items) => items.length)) return current;
-
-  if (!claim) {
-    const approved = await new Promise((resolve) => Alert.alert(
-      'Keep your existing discoveries?',
-      'Import the discoveries saved by the old version into this account. You can claim them for one account on this phone.',
-      [
-        { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
-        { text: 'Claim discoveries', onPress: () => resolve(true) },
-      ],
-      { cancelable: false },
-    ));
-    if (!approved || !active()) return current;
-  }
-
-  const write = discoveryWrites.current.then(async () => {
-    if (!active()) return current;
-    const latestClaim = await AsyncStorage.getItem(LEGACY_TRAIL_CLAIM_KEY);
-    const ownership = latestClaim ? JSON.parse(latestClaim) : null;
-    if (ownership && (ownership.accountId !== accountId || ownership.complete)) {
-      return readDiscovery(await AsyncStorage.getItem(key));
-    }
-    await AsyncStorage.setItem(LEGACY_TRAIL_CLAIM_KEY, JSON.stringify({ accountId }));
-    const saved = readDiscovery(await AsyncStorage.getItem(key));
-    const merged = {
-      lines: [...new Map([...saved.lines, ...legacy.lines].map((line) => [JSON.stringify(line), line])).values()],
-      roadIds: [...new Set([...saved.roadIds, ...legacy.roadIds])],
-      pending: [...new Map([...legacy.pending, ...saved.pending].map((batch) => [batch.id, batch])).values()],
-    };
-    await AsyncStorage.setItem(key, JSON.stringify(merged));
-    await AsyncStorage.setItem(LEGACY_TRAIL_CLAIM_KEY, JSON.stringify({ accountId, complete: true }));
-    return merged;
-  });
-  discoveryWrites.current = write.catch(() => {});
-  return write;
+  const data = readDiscovery(await AsyncStorage.getItem(key));
+  // Old 'free' batches were sampled with the map open outside a recording.
+  return {...data, pending:rideBatches(data.pending)};
 }
 const MATCH_INTERVAL_MS = 30_000;
 const LIVE_SPEED_MAX_AGE_MS = 3000;
@@ -253,10 +214,6 @@ function liveSpeedSample(location, rideStart, now) {
   return { speed, timestamp: location.timestamp };
 }
 const GEOAPIFY_TEST_KEY = process.env.EXPO_PUBLIC_GEOAPIFY_TEST_KEY?.trim();
-const ROUTES_KEY = 'routes:v1';
-const DISCOVERY_PERMISSION_KEY = 'discovery-permission:v1';
-const QUICK_PLACES_KEY = 'quick-places:v1';
-const RIDES_KEY = 'rides:v1';
 const BACKGROUND_TASK = 'route-runner-ride-location';
 const ACTIVE_RIDE_KEY = 'active-ride:v1';
 const PENDING_RIDE_SAVE_KEY = 'pending-ride-save:v1';
@@ -270,8 +227,10 @@ TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
     const raw = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
     if (!raw) return;
     const session = JSON.parse(raw);
+    if (!session.owner) return;
+    const since = consentSince(await AsyncStorage.getItem(localKeys(session.owner).DISCOVERY_PERMISSION_KEY).catch(()=>null));
     const locations = data.locations.filter(location => location?.coords && Number.isFinite(location.timestamp) &&
-      location.timestamp >= session.startedAt && location.timestamp <= Date.now()+1000);
+      location.timestamp >= session.startedAt && location.timestamp <= Date.now()+1000).map(fix=>({...fix,discoveryEnabled:permittedFix(fix,since,session.startedAt)}));
     if (!locations.length) return;
     const first = locations[0].timestamp;
     const last = locations.at(-1).timestamp;
@@ -916,6 +875,9 @@ function DetachedRider({fix, mapHeading}) {
 
 function JoyRyde({ openAccount, accountId, backupActions, requestHandle, requestSocial }) {
   const trailKey = accountId ? `trail:account:v1:${accountId}` : 'trail:guest:v1';
+  const { RIDES_KEY, ROUTES_KEY, QUICK_PLACES_KEY, DISCOVERY_PERMISSION_KEY } = localKeys(trailKey);
+  const discoveryStart = useRef(null);
+  const consentWriting = useRef(false);
   const cameraRef = useRef(null);
   const mapViewRef = useRef(null);
   const [mapViewport, setMapViewport] = useState(null);
@@ -1810,8 +1772,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const savingRouteRef = useRef(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(RIDES_KEY).then((saved) => {
-      const list = saved ? JSON.parse(saved) : [];
+    migrateRides(AsyncStorage,trailKey).then(()=>AsyncStorage.getItem(RIDES_KEY)).then((saved) => {
+      const list = ownedRides(saved,trailKey);
       if (!Array.isArray(list)) throw Error();
       recentRides.current=list;
       setRides(list);
@@ -1828,7 +1790,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     let active = true;
     (async () => {
-      const data = await loadDiscovery(trailKey, accountId, () => active);
+      const data = await loadDiscovery(trailKey);
       if (!active) return;
       trailRef.current = data.lines;
       knownRoads.current = new Set(data.roadIds);
@@ -1999,8 +1961,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const updateRides = useCallback((change) => {
     const write = rideWrites.current.then(async () => {
+      await migrateRides(AsyncStorage,trailKey);
       const raw = await AsyncStorage.getItem(RIDES_KEY);
-      const next = change(raw ? JSON.parse(raw) : []);
+      const next = change(ownedRides(raw,trailKey));
+      if (next.some(ride=>ride.owner!==trailKey)) throw Error('Wrong rider');
       await AsyncStorage.setItem(RIDES_KEY, JSON.stringify(next));
       recentRides.current=next;
       setRides(next);
@@ -2011,8 +1975,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }, []);
 
   const saveDiscoveryChoice = useCallback(async (allowed) => {
+    if (consentWriting.current) return;
+    consentWriting.current=true;
     discoveryRevision.current += 1;
-    discoveryAllowed.current = allowed;
+    const since = allowed ? Date.now() : null;
+    discoveryStart.current = null;
+    discoveryAllowed.current = false;
     if (!allowed) {
       if (ridingRef.current) discoveryBreaks.current.push(rideLineRef.current.length);
       pendingSamples.current = [];
@@ -2022,22 +1990,27 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     setDiscoveryChoice(allowed);
     try {
-      await AsyncStorage.setItem(DISCOVERY_PERMISSION_KEY, allowed ? 'allow' : 'deny');
+      await AsyncStorage.setItem(DISCOVERY_PERMISSION_KEY, allowed ? String(since) : 'deny');
+      discoveryStart.current = since;
+      discoveryAllowed.current = allowed;
     } catch {
       if (allowed) {
         discoveryAllowed.current = false;
         pendingSamples.current = [];
         setDiscoveryChoice(false);
       }
-      Alert.alert('Could not save your choice', 'You can try again in Privacy.');
-    }
+      if (!allowed) await AsyncStorage.removeItem(DISCOVERY_PERMISSION_KEY).catch(()=>{});
+      Alert.alert('Could not save your choice', 'Discovery is paused. Check your settings before the next ride.');
+    } finally { consentWriting.current=false; }
   }, []);
 
   useEffect(() => {
     let active = true;
     AsyncStorage.getItem(DISCOVERY_PERMISSION_KEY).then((saved) => {
       if (!active) return;
-      const choice = saved === 'allow' ? true : saved === 'deny' ? false : null;
+      const since = consentSince(saved);
+      discoveryStart.current = since;
+      const choice = since ? true : saved === 'deny' ? false : null;
       discoveryAllowed.current = choice === true;
       setDiscoveryChoice(choice);
     }).catch(() => { if (active) setDiscoveryChoice(null); });
@@ -2046,7 +2019,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
   const askDiscoveryPermission = useCallback(() => new Promise((resolve) => {
     const choose = (allow) => { void saveDiscoveryChoice(allow).finally(resolve); };
-    Alert.alert('Unlock roads as you ride?', 'JOYRYDE sends GPS points to Geoapify to match roads and colour them in on your map. Road matching can also run while the map is open.', [
+    Alert.alert('Unlock roads as you ride?', 'JOYRYDE sends GPS points to Geoapify to match roads and colour them in on your map. Only points recorded during rides are collected. Offline points can be matched later.', [
       { text: 'Not now', style: 'cancel', onPress: () => choose(false) },
       { text: 'Allow road discovery', onPress: () => choose(true) },
     ], { cancelable: false });
@@ -2210,10 +2183,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         flushSamples();
         lastPtRef.current = null;
       }
-      if ((!loc.alreadyProcessed || (recovering.current && loc.discoveryEnabled)) &&
-          GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
+      const eligible = recording && discoveryAllowed.current && permittedFix(loc,discoveryStart.current,rideStartedAt.current);
+      if (eligible && GEOAPIFY_TEST_KEY && (!loc.alreadyProcessed || (recovering.current && loc.discoveryEnabled))) {
         const seconds = Math.floor(loc.timestamp / 1000);
-        const rideId = recording ? rideStartedAt.current : null;
+        const rideId = rideStartedAt.current;
         const last = pendingSamples.current.at(-1);
         if (last && (last.rideId !== rideId || seconds - last.seconds > 30)) flushSamples();
         const firstNew = pendingSamples.current.find(sample => !sample.context);
@@ -2241,7 +2214,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!prev || distM(prev, pt) >= 10) {
         if (ridingRef.current) {
           if (prev && distM(prev, pt) <= 200) statsRef.current.meters += distM(prev, pt);
-          if (!prev || !discoveryAllowed.current) discoveryBreaks.current.push(rideLineRef.current.length);
+          if (!prev || !eligible) discoveryBreaks.current.push(rideLineRef.current.length);
           rideLineRef.current.push(pt);
         }
         lastPtRef.current = pt;
@@ -2409,7 +2382,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const entries = await AsyncStorage.multiGet(keys);
     if (startedAt !== rideStartedAt.current || !ridingRef.current) return;
     const batch = readBatches(entries, readLocationBatches.current);
-    batch.locations.forEach(onLocation);
+    batch.locations.forEach(fix=>onLocation({...fix, discoveryEnabled:fix.discoveryEnabled===true}));
     batch.keys.forEach(key => readLocationBatches.current.add(key));
     if (batch.partial) {
       rideMatchingFailed.current = true;
@@ -2417,8 +2390,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   }, [onLocation]);
 
+  const consentReady = discoveryChoice !== undefined;
   useEffect(() => {
-    if (!trailLoaded) return;
+    if (!trailLoaded || !consentReady) return;
     let alive = true;
     recovering.current = true;
     setRecoveryFailed(false);
@@ -2426,10 +2400,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const [raw, draft] = await Promise.all([AsyncStorage.getItem(ACTIVE_RIDE_KEY), AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY)]);
       if (!alive) return;
       const session = raw ? JSON.parse(raw) : null;
-      if (session?.owner && session.owner !== trailKey) return;
+      if (session && session.owner !== trailKey) return;
       if (draft) {
         const saved = JSON.parse(draft);
-        if (!saved.owner || saved.owner === trailKey) setPendingRideSave(saved);
+        if (saved.owner === trailKey) setPendingRideSave(saved);
         return;
       }
       if (!session || ridingRef.current || finishingRideRef.current) return;
@@ -2477,7 +2451,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (alive) { ridingRef.current = false; setRecoveryFailed(true); }
     });
     return () => { alive = false; };
-  }, [trailLoaded, drainBackground, trailKey, recoveryRetry]);
+  }, [trailLoaded, consentReady, drainBackground, trailKey, recoveryRetry]);
 
   useEffect(() => {
     if (!riding) return;
@@ -4519,7 +4493,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               ? (social.blocked ? 'Hidden · Stop sharing' : roomSync.visible ? 'Pin live · Stop sharing' : roomSync.state === 'offline' ? 'Offline · Stop sharing' : 'Waiting for GPS · Stop sharing')
               : 'Pin off · Share with group'} onPress={() => {
               if (!roomRide.share) {
-                Alert.alert('Share your live pin?', 'Group members can see your location outside privacy zones during this ride, even in Ghost Mode or with your screen locked when permitted.', [
+                Alert.alert('Share your live pin?', 'Riders who joined this ride can see your location outside privacy zones during this ride, even in Ghost Mode or with your screen locked when permitted.', [
                   { text: 'Cancel' }, { text: 'Share', onPress: () => {
                     rememberPinChoice(roomRide.revision, true);
                     setRoomRide(current => current === roomRide ? { ...current, share: true } : current);
@@ -5054,16 +5028,17 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
               </>
             ) : libraryView === 'privacy' ? (<>
+              <PrivacyLink />
               <ZoneEditor privacy={privacy} shortcuts={quickPlaces} near={searchNear} cache={placeSearchCache}
                 Search={PlaceSearch} Button={Pill} backRef={nestedBack} />
               <View style={styles.libraryRow}>
                 <Text style={styles.rowTitle}>Road discovery</Text>
-                <Text style={styles.rowDetail}>When enabled, GPS points are sent to Geoapify to match the roads you travel. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. Signed-in accounts sync earned badge IDs with Supabase. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
+                <Text style={styles.rowDetail}>When enabled, only GPS points collected during recorded rides are sent to Geoapify for road matching. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. Signed-in accounts sync earned badge IDs with Supabase. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Suburb scans send a coarse search area to the ABS ArcGIS service. Road discovery also downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching stays on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Leaving the ride or ending navigation stops updates. Recovery starts with sharing off. Separate friend sharing still follows your friend settings.</Text>
+                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. Only riders who join this ride can see your live pin. With sharing on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Leaving the ride or ending navigation stops updates. Recovery starts with sharing off. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}

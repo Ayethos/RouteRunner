@@ -1,3 +1,5 @@
+import PrivacyLink from './PrivacyLink';
+import {purgeRider} from './riderPrivacy';
 import { SignatureLaunch, StaticLaunch } from './SignatureLaunch';
 import {watchInbox} from './Inbox';
 import { ink, ui, BackSurface, BackButton } from './Design';
@@ -13,6 +15,11 @@ const AUTH_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() || "sb
 const configured = Boolean(AUTH_URL?.startsWith('https://') && AUTH_KEY?.startsWith('sb_publishable_'));
 const GUEST_KEY = 'welcome-guest:v1';
 const SESSION_KEY = 'routerunner.refresh.v1';
+const purgePrefix = 'joyryde.pendingPurge:';
+async function finishPurge(id) {
+  await purgeRider(AsyncStorage,SecureStore,FileSystem,id);
+  await AsyncStorage.removeItem(purgePrefix+id);
+}
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
 async function authRequest(path, payload, token, method = 'POST') {
@@ -105,6 +112,11 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
+      const keys=await AsyncStorage.getAllKeys().catch(()=>[]);
+      for (const key of keys.filter(k=>k.startsWith(purgePrefix))) {
+        const id=key.slice(purgePrefix.length);
+        if (/^[a-f0-9-]{36}$/i.test(id)) await finishPurge(id).catch(()=>{});
+      }
       const entered = await AsyncStorage.getItem(GUEST_KEY).catch(() => null);
       if (mounted) setGuest(entered === 'yes');
       if (!configured) return;
@@ -184,6 +196,7 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
       const result = await accountData('rpc/friend_chat', 'POST', { op: action.slice(3), a: args });
       if (!result.ok) {
         const denied = result.data?.message === 'Friendship unavailable';
+        if (/abusive language|photo cannot be shared/.test(result.data?.message)) throw new Error(result.data.message);
         const error = new Error(denied ? 'You can only message current friends.' : 'Could not sync messages. Please retry.');
         error.friendUnavailable = denied;
         throw error;
@@ -465,7 +478,7 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
 
   const confirmDelete = () => {
     Alert.alert('Delete your JOYRYDE account?',
-      'This permanently deletes your account and its cloud road backup. Your ride history stays on this phone. Discoveries linked to this account won’t appear in Guest mode.', [
+      'This permanently removes your account, messages, activity and cloud backup. Your rides, saved places, routes, photos and discoveries for this account will also be removed from this phone. Guest data stays separate.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: deleteAccount },
       ]);
@@ -478,9 +491,15 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 18000);
     try {
+      const active = await AsyncStorage.multiGet(['active-ride:v1','pending-ride-save:v1']);
+      if (active.some(([,raw])=>raw && JSON.parse(raw).owner==='trail:account:v1:'+session.user.id)) {
+        setMessage('Finish and save your ride before deleting your account.');
+        return;
+      }
       const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
       if (!refresh) throw new Error('Session unavailable');
       const refreshed = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
+      if (refreshed.user?.id !== session.user.id) throw Error('Account changed');
       await SecureStore.setItemAsync(SESSION_KEY, refreshed.refresh_token, secureOptions);
       setSession(refreshed);
       const response = await fetch(`${AUTH_URL}/functions/v1/delete-account`, {
@@ -489,16 +508,14 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
         signal: controller.signal,
       });
       if (!response.ok) throw new Error('Deletion request failed');
+      const id = session.user.id;
+      await AsyncStorage.setItem(purgePrefix+id,'1').catch(()=>{});
       setSession(null);
       await SecureStore.deleteItemAsync(SESSION_KEY, secureOptions).catch(() => {});
-      const key = `rider-profile:v1:${session.user.id}`;
-      const record = await AsyncStorage.getItem(key).then(JSON.parse).catch(() => null);
-      await AsyncStorage.removeItem(key).catch(() => {});
-      if (FileSystem.documentDirectory && /^rider-avatar-\d+\.(jpg|png|webp|heic)$/.test(record?.photo ?? '')) {
-        await FileSystem.deleteAsync(FileSystem.documentDirectory + record.photo, { idempotent: true }).catch(() => {});
-      }
+      const complete = await finishPurge(id).then(()=>true,()=>false);
       await enterGuestAfterSignOut();
-      Alert.alert('Account deleted', 'Your local rides and discoveries are still on this phone.');
+      Alert.alert('Account deleted', complete ? 'Your account and its local riding data have been removed.'
+        : 'Your account was deleted. Some local files could not be removed. They remain separate from Guest. Contact support for help.');
     } catch {
       setMessage('Could not confirm account deletion. Try again or sign back in to check your account.');
     } finally {
@@ -509,6 +526,7 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   };
 
   const enterGuestAfterSignOut = async () => {
+    setEmail(''); setPassword(''); setRecoveryCode(''); setNeedsConfirmation(false);
     setGuest(true);
     setMode(null);
     setAccountOpen(false);
@@ -595,6 +613,7 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
               {!accountOpen && mode && <Action disabled={busy} label="Try JOYRYDE as a guest" onPress={enterAsGuest} />}
             </>
           )}
+          <PrivacyLink />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
