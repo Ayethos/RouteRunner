@@ -1,11 +1,17 @@
 name: Publish Australia junction tiles
 on:
-  push:
-    branches:
-      - test/combined-onboarding
-    paths:
-      - .github/workflows/publish-australia-junction-tiles.yml
   workflow_dispatch:
+    inputs:
+      generator_run:
+        description: Successful tile generator run ID
+        required: true
+        type: string
+
+env:
+  SOURCE_RUN: ${{ inputs.generator_run }}
+  TILE_ORIGIN: ${{ vars.JOYRYDE_TILE_ORIGIN }}
+  DESTINATION: s3://routerunner-junction-au/au-${{ inputs.generator_run }}
+  PUBLIC_BASE: ${{ vars.JOYRYDE_TILE_ORIGIN }}/au-${{ inputs.generator_run }}
 
 permissions:
   actions: read
@@ -21,11 +27,21 @@ jobs:
     timeout-minutes: 120
     env:
       R2_ENDPOINT: https://52828b4c49866f44f76ca188c60d3b61.r2.cloudflarestorage.com
-      PUBLIC_BASE: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
-      DESTINATION: s3://routerunner-junction-au/au-2026-11
       AWS_DEFAULT_REGION: auto
       AWS_EC2_METADATA_DISABLED: 'true'
     steps:
+      - uses: actions/checkout@v4
+      - name: Require a successful trusted generator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]+$ ]]
+          [[ "$TILE_ORIGIN" =~ ^https://[a-z0-9.-]+$ && "$TILE_ORIGIN" != *.r2.dev ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg branch "$GITHUB_REF_NAME" '
+            .path == ".github/workflows/australia-junction-tiles.yml" and
+            .event == "workflow_dispatch" and .head_branch == $branch and
+            .conclusion == "success" and .head_repository.id == .repository.id'
       - name: Check upload credentials
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -40,8 +56,10 @@ jobs:
         with:
           name: australia-junction-tiles
           path: australia-tiles
-          run-id: 46326595803
+          run-id: ${{ inputs.generator_run }}
           github-token: ${{ github.token }}
+      - name: Verify complete source inventory
+        run: python scripts/verify-release.py australia-tiles
       - name: Upload Australian tiles
         shell: bash
         env:
@@ -58,6 +76,7 @@ jobs:
                  END { print count+0 " objects uploaded this run" }'
       - name: Verify public tiles and attribution
         run: |
+          curl -fsSL --retry 3 "$PUBLIC_BASE/coverage-v1.json" | cmp - australia-tiles/coverage-v1.json
           for tile in 1250/6660 1122/6624 1043/6499 1160/5917; do
             curl --fail --silent --show-error --retry 3 "$PUBLIC_BASE/v1/$tile.json" |
               jq -e '.version == 1 and (.sections | length > 0)' >/dev/null

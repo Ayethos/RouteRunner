@@ -1,3 +1,6 @@
+import {AccessibilityInfo, useWindowDimensions} from 'react-native';
+import {visiblePoll} from './polling';
+import {display} from './display';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {threadKey,cacheItem,readCache,loadThread,mergeRows,readThrough} from './chatState';
 import {underway as rideUnderway} from './rideFlow';
@@ -48,7 +51,7 @@ function Timeline({route,meetup,departure,started}) {
 }
 function routeSummary(route) {
   return [
-    route.meters > 0 && (route.meters / 1000).toFixed(1) + ' km',
+    route.meters > 0 && display.distance(route.meters),
     route.seconds > 0 && '~' + Math.ceil(route.seconds / 60) + ' min',
     route.avoidTolls ? 'Avoid tolls' : 'Tolls allowed',
   ].filter(Boolean).join(' · ');
@@ -216,6 +219,7 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
   const [name, setName] = useState('');
+  const {fontScale:lobbyScale,width:lobbyWidth}=useWindowDimensions();
   const [section, setSection] = useState(selection?.draftRoute || selection?.openRide ? 'Ride' : 'Chat');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -342,16 +346,13 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
           setDetails(null); onRoomChange(null); setGroups(null); return;
         }
         if (alive && before === changeId.current) { setFresh(false); setError(roomId ? 'Unable to refresh ride. Retrying…' : err.message); }
+        return false;
       } finally { reading = false; }
     };
-    void refresh();
-    const timer = setInterval(refresh, roomId ? 3000 : 12000);
-    const listener = AppState.addEventListener('change', state => {
-      if (state === 'active') void refresh();
-      else setFresh(false);
-    });
-    return () => { alive = false; clearInterval(timer); listener.remove(); };
-  }, [onRoomChange, request, roomId, refreshId]);
+    const poll=visiblePoll(AppState,refresh,()=>!roomId?18000:section==='Ride'?3000:7000);
+    const listener=AppState.addEventListener('change',state=>{if(state!=='active')setFresh(false)});
+    return ()=>{alive=false;poll.stop();listener.remove()};
+  }, [onRoomChange, request, roomId, refreshId, section]);
 
   const act = async (action, args, done) => {
     if (writing.current) return;
@@ -589,11 +590,11 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   </ScrollView>;
 
   return <View style={styles.fill}>
-    <View accessibilityRole="tablist" style={styles.sectionTabs}>
+    <View accessibilityRole="tablist" style={[styles.sectionTabs,(lobbyScale>1.3||lobbyWidth<350)&&{flexWrap:'wrap'}]}>
       {['Chat', 'Ride', 'Members'].map((item) => (
         <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }}
           onPress={() => chooseSection(item)}
-          style={[styles.sectionTab, section === item && styles.selectedTab]}>
+          style={[styles.sectionTab,(lobbyScale>1.3||lobbyWidth<350)&&{minWidth:120,paddingVertical:6}, section === item && styles.selectedTab]}>
           <Text style={section === item ? styles.selectedText : styles.author}>{item}</Text>
         </Pressable>
       ))}
@@ -628,8 +629,8 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
           <Action label="Cancel" disabled={busy} onPress={cancelEdit} />
         </View> : !route || picker === 'route' ? chooseRoute : <>
           <View style={styles.pinnedRide}>
-            <Text style={styles.eyebrow}>{headline.toUpperCase()}</Text>
-            <Text style={styles.hero} numberOfLines={2}>{route.name}</Text>
+            <Text accessibilityLiveRegion="polite" style={styles.eyebrow}>{headline.toUpperCase()}</Text>
+            <Text style={styles.hero} numberOfLines={lobbyScale>1.3?0:2}>{route.name}</Text>
             <Text style={styles.text}>{when(details.departure_at)}</Text>
             <Text style={styles.note}>Meet at {meetupName}</Text>
             <Text style={styles.live}>{readyCount} ready · {active.filter(row=>row.status==='riding').length} riding · {attendance.length} joined</Text>
@@ -755,6 +756,14 @@ function MemberAvatar({ member }) {
 }
 
 export function RoomChat({ accountId, profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
+  const motionOff=useRef(true);
+  useEffect(()=>{
+    let mounted=true;
+    const apply=v=>{if(mounted)motionOff.current=v};
+    AccessibilityInfo.isReduceMotionEnabled().then(apply).catch(()=>{});
+    const sub=AccessibilityInfo.addEventListener('reduceMotionChanged',apply);
+    return ()=>{mounted=false;sub.remove()};
+  },[]);
   const [messages, setMessages] = useState([]);
   const [outbox, setOutbox] = useState([]);
   const [draft, setDraft] = useState('');
@@ -890,21 +899,18 @@ export function RoomChat({ accountId, profiles, onProfile, roomId, request, acti
         if (mounted && direct && err.friendUnavailable) {
           setMessages([]);setOutbox([]);info({});unavailable.current?.();
         } else if (mounted) setError(err.message || 'Could not refresh chat.');
+        return false;
       } finally { reading = false; }
     };
-    void refresh();
     let online=false,stop;
-    request('watchInbox',{refresh,connected:value=>{online=value}}).then(unsubscribe=>{if(mounted)stop=unsubscribe;else unsubscribe?.()}).catch(()=>{});
-    let ticks=0;
-    const timer=setInterval(()=>{if(!online||++ticks%4===0)void refresh()},1000);
-    const appState = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
+    const poll=visiblePoll(AppState,refresh,()=>online?12000:2500);
+    request('watchInbox',{refresh:poll.refresh,connected:value=>{online=value}}).then(unsubscribe=>{if(mounted)stop=unsubscribe;else unsubscribe?.()}).catch(()=>{});
     const notifications = Notifications.addNotificationReceivedListener(({ request: notice }) => {
-      if (notice.content.data?.owner===accountId && (direct ? notice.content.data?.peer : notice.content.data?.roomId) === roomId) void refresh();
+      if (notice.content.data?.owner===accountId && (direct ? notice.content.data?.peer : notice.content.data?.roomId) === roomId) void poll.refresh();
     });
     return () => {
       mounted = false;stop?.();
-      clearInterval(timer);
-      appState.remove();
+      poll.stop();
       notifications.remove();
     };
   }, [active, request, roomId,restored]);
@@ -954,7 +960,7 @@ export function RoomChat({ accountId, profiles, onProfile, roomId, request, acti
     if (!body) return;
     dirty.current=undefined;setDraft('');quote(null);attach(null);
     void send({ own: true, body, reply:reply?.id,quote:reply?.body,photo, sent_at: new Date().toISOString(), client_id: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
-    list.current?.scrollToOffset({ offset: 0, animated: true });
+    list.current?.scrollToOffset({ offset: 0, animated: !motionOff.current });
   };
   const moderate = (entry) => {
     Alert.alert(entry.handle ? `@${entry.handle}` : 'Message options', 'Manage this chat message.', [

@@ -1,3 +1,4 @@
+import {visiblePoll} from './polling';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Activity} from './Activity';
 import { friendPin } from './friendPin';
@@ -225,20 +226,6 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
-  useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      if (AppState.currentState !== 'active') return;
-      const version = unreadWrite.current;
-      try {
-        const counts = await requestSocial('room:unread');
-        if (active && version === unreadWrite.current) setGroupUnread(counts);
-      } catch {}
-    };
-    void refresh();
-    const timer = setInterval(refresh, 10000);
-    return () => { active = false; clearInterval(timer); };
-  }, [requestSocial]);
   const markGroupRead = useCallback(async (room, message) => {
     const version = ++unreadWrite.current;
     const counts = await requestSocial('room:unread', { room_id: room, through_message: message });
@@ -273,20 +260,18 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
     try{
       const next=await requestSocial('dm:inbox');
       if(version===syncVersion.current)setInbox(next);
-    }catch{}
+    }catch{return false}
   },[requestSocial]);
   const directCount=Object.values(inbox).reduce((n,v)=>n+v.unread,0);
   useEffect(()=>{onDirectCount?.(directCount)},[directCount,onDirectCount]);
   useEffect(()=>{
     if(peer||tab==='Groups')return;
     let alive=true,stop;
-    void refreshDirect();
-    requestSocial('watchInbox',{refresh:refreshDirect,connected:()=>{}}).then(fn=>{
+    const poll=visiblePoll(AppState,refreshDirect,()=>30000);
+    requestSocial('watchInbox',{refresh:poll.refresh,connected:()=>{}}).then(fn=>{
       if(alive)stop=fn;else fn?.()
     }).catch(()=>{});
-    const t=setInterval(refreshDirect,15000);
-    const sub=AppState.addEventListener('change',state=>{if(state==='active')void refreshDirect()});
-    return()=>{alive=false;syncVersion.current++;clearInterval(t);stop?.();sub.remove()};
+    return()=>{alive=false;syncVersion.current++;poll.stop();stop?.()};
   },[refreshDirect,peer,requestSocial,tab]);
   const markDirectRead=useCallback(async(id,message)=>{
     await requestSocial('dm:read',{peer:id,message});
@@ -294,6 +279,21 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
   },[requestSocial,refreshDirect]);
   const [page, setPage] = useState(null);
   const [viewId,viewFriend]=useState(null);
+  useEffect(() => {
+    if(peer||viewId||openingRoom)return;
+    let active = true;
+    const refresh = async () => {
+      if (AppState.currentState !== 'active') return;
+      const version = unreadWrite.current;
+      try {
+        const counts = await requestSocial('room:unread');
+        if (active && version === unreadWrite.current) setGroupUnread(counts);
+      } catch {return false}
+    };
+    const poll=visiblePoll(AppState,refresh,()=>20000);
+    return () => {active=false;poll.stop()};
+  }, [requestSocial,peer,viewId,openingRoom]);
+
   const [menu, setMenu] = useState(null);
   const [canReviewPhotos, setCanReviewPhotos] = useState(false);
   const [showPhotoQueue, setShowPhotoQueue] = useState(false);

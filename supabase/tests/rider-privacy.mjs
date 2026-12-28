@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 // Run at the repository root with @electric-sql/pglite. Local data only.
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
@@ -24,9 +25,43 @@ create table deliveries(payload jsonb);create schema net;create schema extension
         'create extension if not exists pg_net with schema extensions;',
         '',
       );
+    const upgrade=step.endsWith('_quality_and_awards.sql') && process.argv.includes('--upgrade');
+    const old='10000000-0000-4000-b000-000000000001';
+    if(upgrade)await sql(`insert into auth.users values('${old}');insert into joyryde_private.rider_awards(rider,ids) values('${old}',array[0,4,17,32]);`);
     await sql(s);
+    if(upgrade){
+      assert.deepEqual(await query('select ids,verified from joyryde_private.rider_awards where rider=$1',[old]),[{ids:[0,4,17,32],verified:[]}]);
+      await sql(`delete from auth.users where id='${old}'`);
+    }
   }
   console.log('loaded road schema +', files.length, 'migrations');
+  // Capture every final application routine after replaying migrations. This
+  // catches silent no-op edits in historical function-body patch migrations.
+  const functions=await query(`select n.nspname||'.'||p.proname||'('||oidvectortypes(p.proargtypes)||')' signature,
+    pg_get_functiondef(p.oid) body, p.prosecdef privileged,
+    has_function_privilege('anon',p.oid,'execute') guest,
+    has_function_privilege('authenticated',p.oid,'execute') member
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname in ('public','joyryde_private') and p.prokind='f'
+    order by 1`);
+  const snapshot='supabase/schema/routines.manifest.json';
+  const content=JSON.stringify(functions.map(({body,...permissions})=>({
+    ...permissions,sha256:createHash('sha256').update(body.trim()).digest('hex')
+  })),null,2)+'\n';
+  if(process.argv.includes('--print-routines'))console.log(functions.map(f=>f.body.trim()+';').join('\n'));
+  if(process.argv.includes('--refresh-routines'))fs.writeFileSync(snapshot,content);
+  if(fs.readFileSync(snapshot,'utf8')!==content) throw Error('Routine drift. Review the generated diff before accepting it.');
+  for (const f of functions.filter(f=>f.privileged && f.signature.startsWith('public.'))) {
+    if(f.signature==='public.retire_push_registration(uuid)'){
+      assert(f.guest && f.body.includes('removal_receipt=receipt'));
+    } else {
+      assert(!f.guest,f.signature);
+      if(f.member)assert.match(f.body,/auth\.uid\(\)/,f.signature);
+    }
+  }
+  assert.deepEqual(await query(`select relname from pg_class where relnamespace='joyryde_private'::regnamespace
+    and relkind='r' and (not relrowsecurity or has_table_privilege('anon',oid,'select,insert,update,delete')
+    or has_table_privilege('authenticated',oid,'select,insert,update,delete'))`),[]);
   step = 'scenario';
   const ids = ['01', '02', '03'].map(
     (k) => '00000000-0000-4000-b000-0000000000' + k,
@@ -45,8 +80,45 @@ create table deliveries(payload jsonb);create schema net;create schema extension
     )[0].v;
   const room = (op, args) => call('rider_rooms', op, args);
   await me(0);
+  step='permission boundaries, legacy clients and offline awards';
+  await me(0);
+  await sql("grant usage on schema auth to authenticated; set role authenticated");
+  const extras=(op,ids)=>call('rider_extras',op,{ids});
+  assert.deepEqual(await extras('achievements',[0,0,17,32,34,77]),[0,17]);
+  assert.deepEqual(await extras('award_status',[0]),{ids:[0,17],verified:[]});
+  await sql("reset role");
+  await sql(`insert into auth.users select ('00000000-0000-4000-b000-'||lpad(n::text,12,'0'))::uuid from generate_series(101,125)n;
+    insert into joyryde_private.friendships(sender,recipient,accepted)
+    select auth.uid(),id,true from auth.users where id::text like '00000000-0000-4000-b000-0000000001%'`);
+  assert.deepEqual((await extras('award_status',[])).verified,[32,33,34]);
+  await sql("delete from joyryde_private.friendships where sender=auth.uid()");
+  assert.deepEqual(await extras('achievements',[0]),[0,17,32,33,34]);
+  assert.deepEqual((await extras('award_status',[])).verified,[32,33,34]);
+  await call('rider_extras','publish',{awards:[17,32,31]});
+  assert.deepEqual((await call('rider_extras','profile')).verified,[32]);
+  await sql("set role authenticated");
+  await sql("select public.merge_road_backup('[]',(select jsonb_agg(x::text) from generate_series(1,161)x))");
+  const page=async n=>(await query("select public.road_backup_page($1) p",[n]))[0].p;
+  assert.equal((await page(0)).road_ids.length,160);
+  assert.equal((await page(160)).more,false);
+  await me(1);
+  assert.equal(await page(0),null);
+  await assert.rejects(call('rider_extras','profile',{id:ids[0]}),/Friends only/);
+  await sql('reset role');
+  const leaked=await query(`select proname from pg_proc where pronamespace='public'::regnamespace
+    and prosecdef and has_function_privilege('anon',oid,'execute') and proname<>'retire_push_registration'`);
+  assert.deepEqual(leaked,[]);
+  await me(0);
   const g = await room('create', { name: 'Sunday' });
 
+  step = 'non-member access';
+  await me(2);
+  await sql('set role authenticated');
+  await assert.rejects(query('select public.rider_room_chat($1)',[g]));
+  await assert.rejects(room('dashboard',{room:g}));
+  await assert.rejects(call('rider_extras','past',{room:g}));
+  await sql('reset role');
+  await me(0);
   step = 'live audience';
   const key = { room: g };
   const token = await room('plus:link', key);

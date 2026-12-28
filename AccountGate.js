@@ -1,3 +1,4 @@
+import {backupChanges,readBackup} from './rideStorage';
 import {releasePush,retryRemovals} from './pushRegistration';
 import {sweepChat} from './chatState';
 import PrivacyLink from './PrivacyLink';
@@ -450,26 +451,24 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
       if (refreshed.user?.id !== store.owner || backupActions.current !== store) throw Error('Account changed');
       await SecureStore.setItemAsync(SESSION_KEY, refreshed.refresh_token, secureOptions);
       setSession(refreshed);
+      const backup=await readBackup(offset=>{
+        if(backupActions.current!==store)throw Error('Account changed');
+        return roadBackupRequest('rpc/road_backup_page?start_at='+offset,refreshed.access_token);
+      });
+      const remote=backup??{lines:[],road_ids:[]};
+      if(!isRoadBackup(remote))throw Error('Invalid backup');
       let uploaded=false;
-      if (mode === 'sync') {
-        const local = await store.read();
-        const lines = [...new Map(local.lines.map(line => {
-          const forward = JSON.stringify(line);
-          const reverse = JSON.stringify([...line].reverse());
-          return forward < reverse ? [forward, line] : [reverse, [...line].reverse()];
-        })).values()];
-        if (lines.length || local.roadIds.length) {
-          await roadBackupRequest('rpc/merge_road_backup', refreshed.access_token, {
-            in_lines: lines, in_road_ids: [...new Set(local.roadIds)],
-          });
+      if(mode==='sync'){
+        const local=await store.read();
+        for(const delta of backupChanges(local,remote)){
+          if(backupActions.current!==store)throw Error('Account changed');
+          await roadBackupRequest('rpc/merge_road_backup',refreshed.access_token,delta);
           uploaded=true;
         }
       }
-      const rows = await roadBackupRequest('road_backups?select=lines,road_ids&limit=1', refreshed.access_token);
-      const backup = rows?.[0];
       if (!backup && !uploaded) return setMessage('This account has no road backup yet.');
-      if (!backup || !isRoadBackup(backup) || backupActions.current !== store) throw Error('Invalid backup');
-      await store.restore(backup);
+      if(backupActions.current!==store)throw Error('Account changed');
+      await store.restore(remote);
       setMessage(mode==='sync' ? 'Unlocked roads synced with your account.' : 'Unlocked roads restored and merged with this phone’s map.');
     } catch (error) {
       setMessage(error.message==='Finish recording first' ? 'Finish recording before syncing your roads.' :

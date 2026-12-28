@@ -213,7 +213,7 @@ test('rejoin uses ordered public shaping ahead, required stops and toll preferen
     'planRoadRoute',
     'buildDirections',
     slice(app, 'const toRad =', 'const LIVE_DISCOVERY_MAX_POINTS') +
-      slice(app, 'function routeOffsets(', 'function locateOnRoute(') +
+      slice(app, 'function routeOffsets(', 'async function planRoadRoute(') +
       slice(
         app,
         'async function courseDirections(',

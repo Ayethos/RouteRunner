@@ -11,7 +11,7 @@ function part(a,b) {
 }
 const code = [flow, part('const toRad =','const LIVE_DISCOVERY_MAX_POINTS'),
   part('function routeOffsets(', 'async function planRoadRoute('),
-  'export {routeOffsets, locateOnRoute, remainingRouteLines};'].join('\n');
+  'export {routeOffsets, remainingRouteLines};'].join('\n');
 const {launchMode,resumeStops,routeOffsets,locateOnRoute,remainingRouteLines,moveCrop,centreCrop,photoFrame} =
   await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 

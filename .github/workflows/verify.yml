@@ -1,0 +1,18 @@
+name: Verify JOYRYDE before a manual build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - run: npm install -g npm@11.21.3
+      - run: npm ci
+      - run: npm run preflight
+      - run: python3 scripts/release-check.py

@@ -1,3 +1,4 @@
+import {display} from './display';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View,
@@ -84,10 +85,10 @@ export function useProgression({owner, rides, legacy, roads, prefs, friendCount,
       pending=true;
       clearTimeout(timer);
       try {
-        const ids=await current.current.request('extras:achievements',{ids:current.current.ids});
+        const {ids,verified}=await current.current.request('extras:award_status',{ids:current.current.ids});
         if (!alive || !Array.isArray(ids)) return;
         const merged=[...new Set([...current.current.ids,...ids])].sort((a,b)=>a-b);
-        if (merged.length>current.current.ids.length) current.current.save({badges:merged});
+        if (merged.length>current.current.ids.length || verified.join(',')!==(prefs.verified||[]).join(',')) current.current.save({badges:merged,verified});
       } catch {
         if (alive) {
           timer=setTimeout(sync,delay);
@@ -99,7 +100,7 @@ export function useProgression({owner, rides, legacy, roads, prefs, friendCount,
     const listener=AppState.addEventListener('change',state=>{ if(state==='active') void sync(); });
     return ()=>{alive=false;clearTimeout(timer);listener.remove();};
   },[owner,loaded,online,key]);
-  return progress;
+  return {...progress,verified:prefs.verified||[]};
 }
 
 export function Extras({ prefs, save, riding }) {
@@ -244,7 +245,7 @@ export function Rewards({ info, ride, request, next, areas }) {
       {request && (
         <Composer
           request={request}
-          initial={['Ride complete · ' + ((ride.meters || 0) / 1000).toFixed(1) + ' km', ...highlights].join(
+          initial={['Ride complete · ' + display.distance(ride.meters||0), ...highlights].join(
             ' · ',
           )}
         />

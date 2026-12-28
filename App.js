@@ -1,10 +1,14 @@
+import {makeLoopSearch} from './loopSearch';
+import {display} from './display';
+import {garageEnabled} from './drawerData';
+import {rideArchive,batchJournal} from './rideStorage';
 import {coveredPoint,supportedCell,coverageStatus,coverageMessage} from './roadCoverage';
 import {registerPush,currentNotice} from './pushRegistration';
 import { localKeys, ownedRides, migrateRides, consentSince, permittedFix, rideBatches } from './riderPrivacy';
 import PrivacyLink from './PrivacyLink';
 import { groupChannel, speedSample, routeEvidence, arrivalConfirmed, paceFactor, interceptMeters } from './rideReliability';
 import { acceptedFriends, roadXP, creditVerified, rideRoads } from './riderStats';
-import { underway, launchDelay, passedStop, resumeScore, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
+import { underway, launchDelay, passedStop, locateOnRoute, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
 import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} from './Experience';
 import {pauseSample} from './experienceData';
@@ -221,6 +225,7 @@ const ACTIVE_RIDE_KEY = 'active-ride:v1';
 const PENDING_RIDE_SAVE_KEY = 'pending-ride-save:v1';
 const rideLocationKey = (startedAt) => `${ACTIVE_RIDE_KEY}:${startedAt}`;
 
+const journal=batchJournal(AsyncStorage);
 let backgroundWrites = Promise.resolve();
 let activeChannel;
 TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
@@ -237,7 +242,7 @@ TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
     const first = locations[0].timestamp;
     const last = locations.at(-1).timestamp;
     const key = `${rideLocationKey(session.startedAt)}:batch:${first}:${last}:${locations.length}`;
-    await AsyncStorage.setItem(key, JSON.stringify(locations));
+    await journal.append(rideLocationKey(session.startedAt),key,locations);
     return {session, locations};
   });
   backgroundWrites = write.catch(() => {});
@@ -311,20 +316,8 @@ const fmtTime = (s) => {
   const m = Math.floor(s / 60);
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 };
-const settings = NativeModules.SettingsManager?.settings;
-const locale = settings?.AppleLocale ?? settings?.AppleLanguages?.[0] ??
-  Intl.DateTimeFormat().resolvedOptions().locale;
-const region = locale.split(/[-_@]/).slice(1).find((part) => /^[A-Z]{2}$/.test(part));
-const useMiles = region === 'US' || region === 'GB';
-const distanceUnit = useMiles ? 'mi' : 'km';
-const speedUnit = useMiles ? 'mph' : 'km/h';
-const formatDistance = (meters) => `${(meters / (useMiles ? 1609.344 : 1000)).toFixed(2)} ${distanceUnit}`;
-function formatTurnDistance(meters) {
-  const distance = Math.max(0, meters);
-  if (useMiles && distance < 160.9344) return `${Math.round(distance / 9.144) * 10} yd`;
-  if (!useMiles && distance < 1000) return `${Math.round(distance / 10) * 10} m`;
-  return `${(distance / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
-}
+const {formatSpeed,formatTurnDistance,formatDistance,distanceUnit,speedUnit,useMiles}=display;
+
 
 function friendEdgePosition(point, viewport, topInset, bottomInset) {
   const [x, y] = point;
@@ -365,7 +358,6 @@ function maneuverArrow(type) {
   return type === 'Straight' || type === 'StartAt' || type === 'Merge' ? '↑' : '•';
 }
 
-const formatSpeed = (metersPerSecond) => `${Math.max(0, Math.round((metersPerSecond || 0) * (useMiles ? 2.236936 : 3.6)))} ${speedUnit}`;
 const averageSpeed = ({ meters, seconds }) => seconds > 0 ? meters / seconds : 0;
 
 async function matchRoads(samples) {
@@ -437,44 +429,16 @@ function remainingRouteLines(lines, offsets, progress) {
   });
 }
 
-function locateOnRoute(point, lines, offsets, previous, windowMeters = 180, course) {
-  const lonScale = 111_195 * Math.cos(toRad(point[1]));
-  const project = ([lon, lat]) => [
-    (((lon - point[0] + 540) % 360) - 180) * lonScale,
-    (lat - point[1]) * 111_195,
-  ];
-  let nearest = { distance: Infinity, meters: previous };
-  for (const [lineIndex, line] of lines.entries()) {
-    let [ax, ay] = project(line[0]);
-    for (let index = 1; index < line.length; index += 1) {
-      const vertex = line[index];
-      const [bx, by] = project(vertex);
-      const dx = bx - ax;
-      const dy = by - ay;
-      const lengthSquared = dx * dx + dy * dy;
-      const ratio = lengthSquared ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSquared)) : 0;
-      const distance = Math.hypot(ax + ratio * dx, ay + ratio * dy);
-      const [start, end] = [offsets[lineIndex][index - 1], offsets[lineIndex][index]];
-      const meters = start + ratio * (end - start);
-      if (course && Math.abs(meters - previous) <= windowMeters) {
-        const score = resumeScore(distance,meters,previous,dx,dy,course);
-        if (score < (nearest.score ?? Infinity)) nearest = { distance, meters, score, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
-      } else if (!course && Math.abs(meters - previous) <= windowMeters && (distance < nearest.distance - 5 ||
-          (distance <= nearest.distance + 5 && Math.abs(meters - previous) < Math.abs(nearest.meters - previous)))) {
-        nearest = { distance, meters, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
-      }
-      [ax, ay] = [bx, by];
-    }
-  }
-  return nearest;
-}
-
 async function planRoadRoute(points, includeSurfaces = false, throughStops = false, avoidTolls = false, recovery) {
   // The Routing API takes latitude first. The response uses GeoJSON order.
   const waypoints = points.map(([lon, lat]) => `${lat},${lon}`).join('|');
   const intermediate = recovery?.shapeOnly ? 'pass_through' : 'through_stop';
   const query = `waypoints=${encodeURIComponent(waypoints)}&mode=drive${recovery?.simpler ? '&type=less_maneuvers' : ''}&traffic=approximated&format=geojson&details=instruction_details${includeSurfaces ? ',route_details' : ''}${throughStops && points.length > 2 ? '&intermediate_waypoint_mode=' + intermediate : ''}${avoidTolls ? '&avoid=tolls%3A1' : ''}&apiKey=${encodeURIComponent(GEOAPIFY_TEST_KEY)}`;
   const controller = new AbortController();
+  const parent=recovery?.signal;
+  const cancel=()=>controller.abort();
+  if(parent?.aborted)cancel();
+  parent?.addEventListener('abort',cancel);
   const timeout = setTimeout(() => controller.abort(), recovery?.simpler ? 3500 : 8000);
   try {
     const response = await fetch(`https://api.geoapify.com/v1/routing?${query}`, {
@@ -504,6 +468,7 @@ async function planRoadRoute(points, includeSurfaces = false, throughStops = fal
     return { lines: geometry.coordinates.filter((line) => line.length > 1), steps, seconds: feature.properties?.time, unsealed, legs };
   } finally {
     clearTimeout(timeout);
+    parent?.removeEventListener('abort',cancel);
   }
 }
 
@@ -774,107 +739,7 @@ function loopBacktracking({ lines, legs, steps }) {
   return { reverses, repeatRatio: distance ? repeated / distance : 1 };
 }
 
-async function findExploreLoop(here, minutes, unlocked, rotation, accepts, avoidTolls, search) {
-  const radius = minutes * 190;
-  const evaluate = async (heading, scale, spread) => {
-    const reach = radius * scale;
-    const waypoints = [here, offsetPoint(here, heading, reach), offsetPoint(here, heading + spread, minutes === 30 && spread > 100 ? reach * 0.65 : reach), here];
-    let route;
-    try {
-      route = await planRoadRoute(waypoints, true, true, avoidTolls);
-    } catch (error) {
-      search.failed = true;
-      if ([401, 403, 429].includes(error.status)) search.stopped = true;
-      return null;
-    }
-    if (!route.lines.length || !route.steps.length || !(route.seconds > 0)) return null;
-    const { reverses, repeatRatio } = loopBacktracking(route);
-    if (reverses || repeatRatio > 0.35) return null;
-    const cells = trailCells(route.lines);
-    if (cells.size < 4) return null;
-    const novel = [...cells].filter((cell) => !unlocked.has(cell)).length / cells.size;
-    const minutesOff = Math.abs(route.seconds / 60 - minutes) / minutes;
-    const sealedPenalty = Math.min(2, route.unsealed / 1000);
-    const meters = routeOffsets(route.lines).at(-1).at(-1);
-    return { route, waypoints, novel, cells, minutesOff, sealedPenalty, meters, repeatRatio, scale };
-  };
-  const collect = async (headings, scales, spreads) => {
-    if (search.stopped||search.cancelled()) return [];
-    const attempts = await Promise.all(headings.map((heading, index) =>
-      evaluate(heading + rotation, scales[index], spreads[index])));
-    const valid = attempts.filter(Boolean);
-    search.pool.push(...valid);
-    return valid;
-  };
-  const minMinutes = minutes === 90 ? 79 : minutes * 0.7;
-  const maxMinutes = minutes * 1.3;
-  const withinRange = (candidates) => candidates.filter(({ route }) => {
-    const duration = route.seconds / 60;
-    return duration >= minMinutes && duration <= maxMinutes;
-  });
-  const adjustedScales = (candidates, defaults) => {
-    if (!candidates.length) return defaults;
-    const estimates = candidates.map(({ route, scale }) => scale * minutes * 60 / route.seconds).sort((a, b) => a - b);
-    const typical = estimates[Math.floor(estimates.length / 2)];
-    const scale = Math.min(1.6, Math.max(0.25, typical));
-    return [scale * 0.85, scale, scale * 0.85, scale];
-  };
-
-  const first = await collect([0, 90, 180, 270], [0.85, 1.25, 0.85, 1.25], [65, 65, 65, 65]);
-  const firstInRange = withinRange(first).filter(accepts);
-  if (firstInRange.length) return firstInRange;
-  const alternatives = await collect([45, 135, 225, 315],
-    adjustedScales(first, [0.68, 0.95, 0.68, 0.95]), [80, 100, 80, 100]);
-  const alternativesInRange = withinRange(alternatives).filter(accepts);
-  if (alternativesInRange.length) return alternativesInRange;
-  // Narrow wedges keep both stops on the same side of a river or coastline.
-  const nearby = await collect([20, 110, 200, 290],
-    adjustedScales([...first, ...alternatives], [0.75, 0.75, 0.75, 0.75]),
-    [45, 45, 45, 45]);
-  const nearbyInRange = withinRange(nearby).filter(accepts);
-  if (nearbyInRange.length || minutes !== 30) return nearbyInRange;
-  const local = await collect([65, 155, 245, 335], [0.35, 0.5, 0.65, 0.8], [110, 145, 110, 145]);
-  return withinRange(local).filter(accepts);
-}
-
-function similarExploreLoops(a, b) {
-  const overlap = [...a].filter((cell) => b.has(cell)).length;
-  return overlap / Math.max(a.size, b.size) > 0.85;
-}
-
-async function findExploreOverview(here, unlockedLines, previous, rotation, avoidTolls,modes,publish,cancelled) {
-  const unlocked = trailCells(unlockedLines);
-  const options = [];
-  const search = { pool: [], failed: false, stopped: false,cancelled };
-  const distinct = ({ cells }) =>
-    ![...previous, ...options].some((option) => similarExploreLoops(cells, option.cells));
-  const score = ({ novel, minutesOff, sealedPenalty, repeatRatio }) =>
-    novel * 2 - minutesOff * 1.5 - sealedPenalty - repeatRatio * 5;
-  for (const mode of modes) {
-    if(cancelled())break;
-    const candidates = await findExploreLoop(here, mode.minutes, unlocked, rotation, distinct, avoidTolls, search);
-    const best = candidates.sort((a, b) => score(b) - score(a))[0];
-    if (best){options.push({ ...mode, ...best });publish(options)}
-  }
-
-  // A detour can turn a short search into a good medium ride (and vice versa).
-  for (const mode of modes) {
-    if(cancelled())break;
-    if (options.some((option) => option.minutes === mode.minutes)) continue;
-    const fallback = search.pool.filter(({ route }) => {
-      const duration = route.seconds / 60;
-      if (![30,60,90].includes(mode.minutes))return Math.abs(duration-mode.minutes)<=mode.minutes*.35;
-      if (mode.minutes === 30) return duration >= 19 && duration <= 45;
-      if (mode.minutes === 60) return duration > 45 && duration < 75;
-      return duration >= 75 && duration <= 120;
-    }).filter(distinct).map((candidate) => ({
-      ...candidate, minutesOff: Math.abs(candidate.route.seconds / 60 - mode.minutes) / mode.minutes,
-    })).sort((a, b) => score(b) - score(a))[0];
-    const option = fallback ? { ...mode, ...fallback } : previous.find(({ minutes }) => minutes === mode.minutes);
-    if (option) options.push(option);
-  }
-  return { options: options.sort((a, b) => a.minutes - b.minutes), failed: search.failed };
-}
+const findExploreOverview=makeLoopSearch({planRoadRoute,distM,trailCells,offsetPoint,routeOffsets,loopBacktracking});
 
 const exploreShade = {
   type: 'FeatureCollection',
@@ -1063,10 +928,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [shareRide, setShareRide] = useState(null);
   const [explore, setExploreVisible] = useState(false);
   const exploreOpen = useRef(false);
+  const loopController=useRef(null);
+  const loopFlight=useRef(null);
+  const cancelLoopSearch=()=>{loopController.current?.abort();loopFlight.current=null;loopTicket.current++};
+  useEffect(()=>()=>cancelLoopSearch(),[]);
   const loopTicket=useRef(0),loopOrigin=useRef(null);
   const [loopModes,setLoopModes]=useState(LOOP_MODES);
   const setExplore = (open) => {
-    if(!open){local.close();loopTicket.current++;setFindingLoops(false)}
+    if(!open){local.close();cancelLoopSearch();setFindingLoops(false)}
     exploreOpen.current = open;
     setExploreVisible(open);
   };
@@ -1115,7 +984,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!samples.length) return;
     const id = rideStartedAt.current;
     const key = rideLocationKey(id) + ':batch:fg:' + samples[0].timestamp;
-    const write = backgroundWrites.then(() => AsyncStorage.setItem(key, JSON.stringify(samples)));
+    const write = backgroundWrites.then(() => journal.append(rideLocationKey(id),key,samples));
     backgroundWrites = write.then(() => {
       if (rideStartedAt.current === id) readLocationBatches.current.add(key);
     }, () => {
@@ -1133,7 +1002,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if(!ridingRef.current || finishingRideRef.current || !safetyFixes.current.length)return;
       const tail=safetyFixes.current.slice();
       const key=rideLocationKey(rideStartedAt.current)+':batch:safety:'+tail.at(-1).timestamp;
-      backgroundWrites=backgroundWrites.then(()=>AsyncStorage.setItem(key,JSON.stringify(tail)))
+      const prefix=rideLocationKey(rideStartedAt.current);
+      backgroundWrites=backgroundWrites.then(()=>journal.append(prefix,key,tail))
         .catch(()=>setRecordingNotice('Checkpoint failed · check device storage'));
     });
     return () => { listener.remove(); persistForeground(); };
@@ -1827,14 +1697,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [savingRoute, setSavingRoute] = useState(false);
   const savingRouteRef = useRef(false);
 
+  const archive=useMemo(()=>rideArchive(AsyncStorage,RIDES_KEY,trailKey),[RIDES_KEY,trailKey]);
+  const archiveRevision=useRef(0);
   useEffect(() => {
-    migrateRides(AsyncStorage,trailKey).then(()=>AsyncStorage.getItem(RIDES_KEY)).then((saved) => {
-      const list = ownedRides(saved,trailKey);
+    const revision=archiveRevision.current;
+    let alive=true;
+    migrateRides(AsyncStorage,trailKey).then(()=>AsyncStorage.getItem(RIDES_KEY)).then(async(saved) => {
+      const list = await archive.read(ownedRides(saved,trailKey));
+      if(!alive||archiveRevision.current!==revision)return;
       if (!Array.isArray(list)) throw Error();
+      archiveRevision.current++;
       recentRides.current=list;
       setRides(list);
       setHistoryStatus('ready');
-    }).catch(() => setHistoryStatus('error'));
+    }).catch(() => {if(alive && revision===archiveRevision.current)setHistoryStatus('error')});
+    return ()=>{alive=false};
   }, [historyRetry]);
 
   useEffect(() => {
@@ -2025,9 +1902,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const write = rideWrites.current.then(async () => {
       await migrateRides(AsyncStorage,trailKey);
       const raw = await AsyncStorage.getItem(RIDES_KEY);
-      const next = change(ownedRides(raw,trailKey));
+      const previous=ownedRides(raw,trailKey);
+      const next = change(archiveRevision.current ? recentRides.current : await archive.read(previous));
       if (next.some(ride=>ride.owner!==trailKey)) throw Error('Wrong rider');
-      await AsyncStorage.setItem(RIDES_KEY, JSON.stringify(next));
+      await archive.save(next,previous);
+      archiveRevision.current++;
       recentRides.current=next;
       setRides(next);
       setHistoryStatus('ready');
@@ -2342,7 +2221,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return () => { active = false; subscription.remove(); };
   }, []);
 
-  const preciseGps = Boolean(riding || navigating || roomMeetup || drawing || addressPlanner || libraryView === 'friends');
+  const preciseGps = Boolean(riding || navigating || roomMeetup || drawing || addressPlanner);
+  const idlePanel=Boolean(libraryView);
   // location watcher
   useEffect(() => {
     if (!trailLoaded || permission !== 'granted') return;
@@ -2363,7 +2243,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           }).catch(() => {});
         sub = await Location.watchPositionAsync(
           prefs.power&&riding&&!navigating&&!roomMeetup ? {accuracy:Location.Accuracy.High,distanceInterval:prefs.pause?0:8,timeInterval:2000} : preciseGps ? { accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 0, timeInterval: 500 }
-            : { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 3000 },
+            : { accuracy: idlePanel?Location.Accuracy.Balanced:Location.Accuracy.High, distanceInterval: idlePanel?25:8, timeInterval: idlePanel?10000:4000 },
           (location) => {
             if (!active) return;
             if (!Number.isFinite(location.timestamp) || location.timestamp > Date.now()+1000 ||
@@ -2439,14 +2319,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       clearTimeout(timeout);
       sub?.remove();
     };
-  }, [onLocation, trailLoaded, permission, preciseGps, prefs.power, prefs.pause, riding, navigating, !!roomMeetup, gpsRetry, persistForeground, friends.checkPin]);
+  }, [onLocation, trailLoaded, permission, preciseGps, idlePanel, prefs.power, prefs.pause, riding, navigating, !!roomMeetup, gpsRetry, persistForeground, friends.checkPin]);
 
   const drainBackground = useCallback(async () => {
     const startedAt = rideStartedAt.current;
     const prefix = rideLocationKey(startedAt);
     await backgroundWrites;
-    const keys = (await AsyncStorage.getAllKeys()).filter((key) =>
-      (key === prefix || key.startsWith(`${prefix}:batch:`)) && !readLocationBatches.current.has(key));
+    const keys = await journal.pending(prefix,readLocationBatches.current);
     const entries = keys.length?await AsyncStorage.multiGet(keys):[];
     if (startedAt !== rideStartedAt.current || !ridingRef.current) return;
     const batch = readBatches(entries, readLocationBatches.current);
@@ -2656,7 +2535,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     appliedRideBatches.current = new Set();
     rideMatchingFailed.current = false;
     rideStartedAt.current = startedAt;
-    rideBike.current=shelf.data?.bikes[0]??null;
+    rideBike.current=garageEnabled?shelf.data?.bikes[0]??null:null;
     joinedGroups.current = new Set();
     telemetry.current=newTelemetry();
     sessions.current=[];
@@ -3113,7 +2992,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       Alert.alert('Loop planner unavailable', here ? 'This build needs a Geoapify key.' : 'Wait for a GPS fix and try again.');
       return;
     }
-    const ticket=++loopTicket.current;
+    const key=JSON.stringify([here,avoidTolls,custom,tryDifferent]);
+    if(loopFlight.current===key)return;
+    cancelLoopSearch();
+    const controller=new AbortController();
+    loopController.current=controller;
+    loopFlight.current=key;
+    const ticket=loopTicket.current;
     const cancelled=()=>loopTicket.current!==ticket||!exploreOpen.current;
     const modes=custom?[LOOP_MODES.find(m=>m.minutes===custom)??{minutes:custom,label:'Custom',color:'#ff7ccc'}]:LOOP_MODES;
     const previous=loopOrigin.current&&distM(loopOrigin.current,here)<250&&avoidTolls===avoidExploreTolls?
@@ -3130,13 +3015,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if(!framed&&merged.length){framed=true;showOnMap(merged.flatMap(o=>o.route.lines),260)}
     };
     try{
-      const {options,failed}=await findExploreOverview(here,trailRef.current,previous,loopSearchCount.current++*37,avoidTolls,modes,publish,cancelled);
+      const {options,failed}=await findExploreOverview(here,trailRef.current,previous,loopSearchCount.current++*37,avoidTolls,modes,publish,cancelled,controller.signal,
+        metrics=>{if(__DEV__)console.debug('Explore',metrics)});
       if(cancelled())return;
       publish(options);
       if(!options.length||options.every(o=>previous.includes(o)))setLoopMessage(failed?'Connection interrupted. Retry when ready.':previous.length?'Kept your previous loops.':'No match this time. Try another duration.');
+      else if(failed&&options.length<modes.length)setLoopMessage('Some routes could not load. Retry when ready.');
       if(options.length)showOnMap(options.flatMap(o=>o.route.lines),260);
     }catch{if(!cancelled())setLoopMessage('Could not refresh loops. Try again.')}
-    finally{if(!cancelled())setFindingLoops(false)}
+    finally{if(!cancelled()){loopFlight.current=null;setFindingLoops(false)}}
   };
   const openLocal=()=>{
     if(navigation){Alert.alert("End directions first");return}
@@ -3146,7 +3033,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if(!currentPoint.current||!junctionTilesEnabled||discoveryChoice!==true){
       Alert.alert('Suburb discovery',!currentPoint.current?'Wait for a GPS fix and retry.':'Road discovery needs to be enabled and indexed roads available.');return;
     }
-    loopTicket.current++;setFindingLoops(false);planning(false);setExplore(true);setSelectedRide(null);setRoutePreview(null);setRideMenu(null);
+    cancelLoopSearch();setFindingLoops(false);planning(false);setExplore(true);setSelectedRide(null);setRoutePreview(null);setRideMenu(null);
     setExploration(null);setRecapRide(null);setLibraryView(null);local.load();
   };
   useEffect(()=>{
@@ -3158,7 +3045,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const planArea=async targets=>{
     const here=currentPoint.current;
     if(!here||!targets.length||planningArea)return;
-    const ticket=++loopTicket.current;planning(true);
+    cancelLoopSearch();const ticket=loopTicket.current;planning(true);
     try{
       const stops=local.via(targets,here);
       if(!stops.length)throw Error();
@@ -3176,7 +3063,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
   const previewLoop = ({ label, color, route, waypoints, meters }) => {
     if(!currentPoint.current||distM(currentPoint.current,waypoints[0])>=250){void generateLoops();return}
-    loopTicket.current++;setFindingLoops(false);
+    cancelLoopSearch();setFindingLoops(false);
     setRoutePreview({
       name: `${label} loop`,
       lines: route.lines,
@@ -4147,7 +4034,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     : selectedRide ? returnToRideRecap : routePreview ? closePreview
     : selectedRegion ? () => setExploration('overview')
     : exploration ? () => { setExploration(null); setFollow(true); }
-    : local.open ? () => {loopTicket.current++;local.close()} : explore ? () => setExplore(false) : null;
+    : local.open ? () => {cancelLoopSearch();local.close()} : explore ? () => setExplore(false) : null;
   const pinkLayerStyle = {
     glow: { lineColor: PINK, lineWidth: 10, lineBlur: 8, lineOpacity: 0.7, lineCap: 'round', lineJoin: 'round' },
     core: { lineColor: '#FF6FB8', lineWidth: 3.5, lineCap: 'round', lineJoin: 'round' },
@@ -4195,7 +4082,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     if (page==='privacy') privacyReturn.current='menu';
     if (['garage','awards','profile'].includes(page)) {
-      setProfileTab(page==='garage'?'Garage':page==='awards'?'Awards':'Stats');
+      setProfileTab(page==='garage'&&garageEnabled?'Garage':page==='awards'?'Awards':'Stats');
       setLibraryView('profile');
       return;
     }
@@ -4740,7 +4627,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             onSelect={selectRegion} onOverview={() => setExploration('overview')} onRetry={openExploration}
             onClose={() => { setExploration(null); setFollow(true); }} />
         )}
-        {explore&&local.open&&!navigation&&!routePreview&&!rideEndPrompt&&<Suburbs local={local} close={()=>{loopTicket.current++;local.close();if(!exploreLoops.length)generateLoops()}} plan={planArea} format={formatDistance} here={currentPoint.current} dist={distM} planning={planningArea} avoid={avoidExploreTolls}/>}
+        {explore&&local.open&&!navigation&&!routePreview&&!rideEndPrompt&&<Suburbs local={local} close={()=>{cancelLoopSearch();local.close();if(!exploreLoops.length)generateLoops()}} plan={planArea} format={formatDistance} here={currentPoint.current} dist={distM} planning={planningArea} avoid={avoidExploreTolls}/>}
         {explore && !local.open && !navigation && !routePreview && !rideEndPrompt && (
           <Loops coverage={currentPoint.current&&!coveredPoint(currentPoint.current)?coverageMessage('unsupported'):'Road XP and suburb scans cover indexed areas of Australia.'} suburbs={openLocal} modes={loopModes} items={exploreLoops} pick={previewLoop} format={formatDistance} loading={findingLoops}
             message={loopMessage} refresh={generateLoops} avoid={avoidExploreTolls} close={()=>setExplore(false)} regions={openExploration}/>
@@ -5570,7 +5457,7 @@ function PlaceSearch({ star,stars,near, autoFocus = false, title, placeholder, s
       {showRecents && <Text accessibilityRole="header" style={styles.rowDetail}>Recent places</Text>}
       {(showRecents ? recentPlaces : results).map((place, index) => {
         const meters = near ? distM(near, place.point) : null;
-        const distance = meters == null ? null : `${(meters / (useMiles ? 1609.344 : 1000)).toFixed(1)} ${distanceUnit}`;
+        const distance = meters == null ? null : `${display.distance(meters)}`;
         return (
           <Pressable accessibilityRole="button"
             accessibilityLabel={[place.title, place.placeHint, place.locality, place.address, distance && `${distance} straight-line distance`].filter(Boolean).join(', ')}
@@ -6214,6 +6101,8 @@ function QuickStory({ride,zones}){
 }
 function RideRecap({ verification, coverageTick, verifying, returnGroup, next,areas,legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
   const [editing, setEditing] = useState(false);
+  const {fontScale:recapScale,width:recapWidth}=useWindowDimensions();
+  const stackStats=recapScale>1.24||recapWidth<350;
   const [page, setPage] = useState('summary');
   const rewards = useRideRewards(ride, rides, owner, legacy, rideRank);
   const gained = rewards.end - rewards.start;
@@ -6264,7 +6153,7 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, next,ar
         <View style={{flex:1}}><Pill label="Save route" onPress={()=>replan(ride,true)}/></View>
         <Pill label={ride.pinned?'★':'☆'} onPress={()=>pin(ride)}/>
       </View>
-      {ride.owner===owner&&bikes.length>0&&<View style={ui.card}><Text style={ui.title}>Motorcycle</Text>
+      {garageEnabled&&ride.owner===owner&&bikes.length>0&&<View style={ui.card}><Text style={ui.title}>Motorcycle</Text>
         <ScrollView horizontal><Choices items={bikes.map((b,i)=>(i+1)+' · '+(b.name||b.model))} current={bikes.map((b,i)=>b.id===ride.bikeId?(i+1)+' · '+(b.name||b.model):null)} choose={x=>{const bike=bikes[parseInt(x,10)-1];assign(ride,bike.id===ride.bikeId?null:bike)}}/></ScrollView>
       </View>}
       <Insights key={ride.startedAt} ride={ride} formatSpeed={formatSpeed} clock={fmtTime} zones={zones} rides={rides} owner={owner}/>
@@ -6320,9 +6209,9 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, next,ar
       </View></Reveal>
       <View style={styles.recapMetrics}>
         {metrics.map(([label, value]) => (
-          <View key={label} style={styles.recapStat}>
+          <View accessible accessibilityLabel={label+', '+value} key={label} style={[styles.recapStat,stackStats&&{width:'100%'}]}>
             <Text style={styles.recapStatLabel}>{label}</Text>
-            <Text style={styles.recapStatValue} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
+            <Text style={styles.recapStatValue} adjustsFontSizeToFit={!stackStats} numberOfLines={stackStats?0:1}>{value}</Text>
           </View>
         ))}
       </View>
@@ -7128,7 +7017,7 @@ function Pill({ label, onPress, primary, destructive, style, disabled = false })
   );
 }
 function speedometerReading(metersPerSecond) {
-  const speed = Math.max(0, (Number.isFinite(metersPerSecond) ? metersPerSecond : 0) * (useMiles ? 2.236936 : 3.6));
+  const speed = display.speedValue(Number.isFinite(metersPerSecond)?metersPerSecond:0);
   const dialMax = useMiles ? 90 : 140;
   return { speed: Math.round(speed), fill: Math.min(1, speed / dialMax) };
 }

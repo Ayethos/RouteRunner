@@ -1,3 +1,5 @@
+import {display} from './display';
+import {garageEnabled} from './drawerData';
 import {Bike,InsightsPanel} from './ProfileHighlights';
 import {pickImage} from './GroupTools';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +19,7 @@ import Svg, { Path, Circle } from 'react-native-svg';
 import { ink, ui, feedback, StateCard, useNestedBack } from './Design';
 import { summary, monthDate } from './riderStats';
 
-const km = (metres) => (metres / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' km';
+const km = metres => display.distance(metres);
 const duration = (seconds) => {
   const mins = Math.floor(seconds / 60);
   return mins >= 60
@@ -247,6 +249,7 @@ function Collection({ rank }) {
         Achievements · {list.filter(([, , v, n]) => v >= n).length} of {list.length}
       </Text>
       <Text style={ui.detail}>{rank.bonus.toLocaleString()} XP earned from achievements</Text>
+      <Text style={ui.detail}>Local awards count towards XP. Verified awards have matching group or friendship records.</Text>
       <View style={{flexDirection:'row',gap:8}}>
         {['All','Locked','Earned'].map(item=><Pressable key={item} accessibilityRole="button"
           accessibilityState={{selected:filter===item}} onPress={()=>choose(item)}
@@ -258,6 +261,7 @@ function Collection({ rank }) {
       {!shown.length && <Text style={ui.detail}>{filter==='Earned'?'Complete your first ride to earn a badge.':'All achievements earned.'}</Text>}
       {shown.map(([name, description, value, goal, reward]) => {
         const earned = value >= goal;
+        const verified=rank.verified?.includes(list.findIndex(item=>item[0]===name));
         const colour = earned ? ink.live : ink.muted;
         return (
           <View key={name} style={[s.row, s.divider]}>
@@ -277,11 +281,11 @@ function Collection({ rank }) {
             </Svg>
             <View style={s.grow}>
               <Text style={s.value}>{name}</Text>
-              <Text style={s.small}>{description}</Text>
+              <Text style={s.small}>{display.describe(description)}</Text>
             </View>
             <View style={{alignItems:'flex-end'}}>
               <Text style={[ui.label,{color:earned?ink.live:ink.navigation}]}>+{reward} XP</Text>
-              <Text style={[s.small, { color: colour }]}>{earned ? 'Earned' : value + '/' + goal}</Text>
+              <Text style={[s.small, { color: colour }]}>{earned ? (verified?'Verified':'Local') : value + '/' + goal}</Text>
             </View>
           </View>
         );
@@ -433,7 +437,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
   zones,
   backRef,
 }) {
-  const [tab, select] = useState(initialTab);
+  const [tab, select] = useState(initialTab==='Garage'&&!garageEnabled?'Stats':initialTab);
   const [manage, manageStars] = useState(false);
   const scroll = useRef(null);
   const { data, busy, save } = shelf;
@@ -470,11 +474,11 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
           style={{ gap: 8 }}
         >
           <Progress rank={rank} />
-          <Bike bike={data.bikes[0]}/>
+          {garageEnabled&&<Bike bike={data.bikes[0]}/>}
         </Pressable>
       </View>
       <View style={s.row} accessibilityRole="tablist">
-        {['Stats', 'Awards', 'Garage'].map((item) => (
+        {(garageEnabled?['Stats','Awards','Garage']:['Stats','Awards']).map((item) => (
           <Pressable
             key={item}
             accessibilityRole="tab"

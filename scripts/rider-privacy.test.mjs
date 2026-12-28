@@ -33,6 +33,7 @@ function fixtures() {
   ]);
   return {
     data,
+    getAllKeys:async()=>[...data.keys()],
     getItem: async (k) => data.get(k) ?? null,
     setItem: async (k, v) => data.set(k, v),
     multiRemove: async (keys) => keys.forEach((k) => data.delete(k)),

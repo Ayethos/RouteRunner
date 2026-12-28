@@ -77,6 +77,7 @@ export async function purgeRider(store, secure, files, id) {
     owner,
     profileKey,
     ...Object.values(keys),
+    ...(await store.getAllKeys()).filter(k=>k.startsWith(keys.RIDES_KEY+':detail:')),
     ...[
       'experience:v1:',
       'recent-places:v1:',

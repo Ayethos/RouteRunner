@@ -2,7 +2,12 @@
   "name": "joyryde",
   "version": "0.1.0",
   "main": "expo/AppEntry.js",
-  "scripts": { "start": "expo start --dev-client" },
+  "scripts": {
+    "start": "expo start --dev-client",
+    "test": "node --test scripts/*.test.mjs",
+    "test:db": "node supabase/tests/rider-privacy.mjs && node supabase/tests/rider-privacy.mjs --upgrade",
+    "preflight": "npm test && npm run test:db && node scripts/check-native.cjs"
+  },
   "dependencies": {
     "mp4-muxer": "5.2.2",
     "expo-speech": "~13.0.1",
@@ -31,5 +36,9 @@
     "react-native": "0.76.9",
     "react-native-svg": "15.8.0",
     "react-native-view-shot": "~4.0.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
   }
 }

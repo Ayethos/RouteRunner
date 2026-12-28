@@ -1,0 +1,331 @@
+[
+  {
+    "signature": "joyryde_private.activity_friend(uuid)",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "e486ce3a02da752c171d3cf91e899b99a449e3b585780f60aaf385201dabf0ac"
+  },
+  {
+    "signature": "joyryde_private.clear_encounter_fixes()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "0a97c86f8aacc3a8126fbb122b454cb9eb36a41bbfb0296d8a829c87bc066a44"
+  },
+  {
+    "signature": "joyryde_private.close_previous_ride()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "4ed11d2a6729b430279ac49e93a2418a3dd6d3dfa8924aa9fa4eb4e08e3b5d4e"
+  },
+  {
+    "signature": "joyryde_private.direct_alert()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "c85c444911d3edab38bde765119de262123c2c999c97b7f0fe970862da37746e"
+  },
+  {
+    "signature": "joyryde_private.erase_rider_content()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "f0eb86d76ab69079d95944a26e2f3a93fb07547702c8ce6b1dbcaad9fb8a4c7c"
+  },
+  {
+    "signature": "joyryde_private.finish_leaving_rider()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "bde7ec5dee2537cbf58e0b2602c58a62daea0469ff3511b2c9e34d134f5b3e56"
+  },
+  {
+    "signature": "joyryde_private.manage_group_rides(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "4e1180666b38088e14c88faaae104ed661a59df472f621d45abfecd1e0b5fb82"
+  },
+  {
+    "signature": "joyryde_private.manage_route_notices(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "0969a39564bcf052bf66895b656fd080812b63b2e0dbd67e67cc6bbcafb18128"
+  },
+  {
+    "signature": "joyryde_private.manage_route_push(text, text)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "fd6c27e7246aa7bae86e31e2e5a500dc8e11f45b2790c793a06aef1375dc61bf"
+  },
+  {
+    "signature": "joyryde_private.manage_shared_routes(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "d2ff6fb895c06dd2d1d2d7ffe3ddc771b37f598957d9adf78ad49cb29580cc0b"
+  },
+  {
+    "signature": "joyryde_private.notify_friend_request()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "b55bb36eb55424ac9ca231614f78f272a320d944a9edd1584e408a6dff2b376c"
+  },
+  {
+    "signature": "joyryde_private.notify_group_ride_change()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "650c793e12ab6e311e3ec89ac87965fb6b0ce18a5ced799ffc9cea99edfed4b1"
+  },
+  {
+    "signature": "joyryde_private.notify_room_invitation()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "6ec74a4fbd6d3f1b48a7edc8603eeb2935e74dd5bc77b6f62347026d4a79f88a"
+  },
+  {
+    "signature": "joyryde_private.notify_room_message()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "5866c61c40292ad34640f5430853bf45fbe83f8c0ced91508e448c1e39d3a23b"
+  },
+  {
+    "signature": "joyryde_private.notify_shared_route()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "ea59b5667e2cdab0eee107997eb1a36102c2599836b6114e9526f5bf60b5d299"
+  },
+  {
+    "signature": "joyryde_private.profile_name_allowed(text)",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "b07288e61478bfd8d3bc3aed3fc04467974f6c03d56523d5682ac872aad31c2a"
+  },
+  {
+    "signature": "joyryde_private.queue_friend_avatar()",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "4e94f25e1af48b1f723fdfef4526b69f06fa3bcf25b34a7c938fef79307ebb1b"
+  },
+  {
+    "signature": "joyryde_private.review_rider_reports(text, bigint)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "e282ad557928a848b1721c86a5c0740996831f28b57f1a2fdaa8230467ae1a9d"
+  },
+  {
+    "signature": "joyryde_private.room_authorship()",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "254a4384dc156faad1294bafddd89ef97e78583614868f8dcc588dc31baa6887"
+  },
+  {
+    "signature": "joyryde_private.room_tools(text, jsonb)",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "b9f3c69925e26225ee4152f6d5c33f1b6a420d7af26fb9ff663ac27ea4b6ec1e"
+  },
+  {
+    "signature": "joyryde_private.screen_profile_name()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "7f9ded9099802e3b049b6c03c340a01fc4e7cebcddde76d778d72011c7e64d21"
+  },
+  {
+    "signature": "joyryde_private.screen_social_content()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "9b4a16ca23e0c41f2fcd284fffabb6acd204f4815110911d00c60c8b768fc613"
+  },
+  {
+    "signature": "joyryde_private.signal_room_message()",
+    "privileged": true,
+    "guest": false,
+    "member": false,
+    "sha256": "130066b0d335f3d07e1a2bc23d51ca63fdad91c54cf56a05c8e3d1e8475e86ab"
+  },
+  {
+    "signature": "joyryde_private.visible_rider(uuid)",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "74a82bedb6a453a5d6a81c840df34c2a41a14e1222ced8a2af7fb3bc70ff9d31"
+  },
+  {
+    "signature": "public.check_rider_display_name(text)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "e0f623338e0e87f482155f041faabcc153c0512e3fbd24e608cdb27dc4706eb2"
+  },
+  {
+    "signature": "public.enforce_rider_handle_cooldown()",
+    "privileged": false,
+    "guest": false,
+    "member": false,
+    "sha256": "bf16d5e1a3f0d652730c5526e52ff5c9be6949e97f10f6b28cddfb046258a9a8"
+  },
+  {
+    "signature": "public.friend_chat(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "a86e6f1ef7467dcf6507d266f013ed6e1d6d79b0a94f516c17c385efd57bb753"
+  },
+  {
+    "signature": "public.merge_road_backup(jsonb, jsonb)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "4ff00c7fbe53ae6886dd6fd07374c0607c6d932e32008f2f8309da96216a14be"
+  },
+  {
+    "signature": "public.retire_push_registration(uuid)",
+    "privileged": true,
+    "guest": true,
+    "member": true,
+    "sha256": "6193b2bfe6300e8d5a4f9e885b9dfd50cf22c318d58d3a2bf333b66ece337bfb"
+  },
+  {
+    "signature": "public.ride_activity(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "aa6844612616c6a117d921beafd33eefc159e707663e4ff4281da380b44d1b34"
+  },
+  {
+    "signature": "public.rider_encounters(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "20960e72bbaf9c52b9bef1d4e8d7f004a2d8799b6547c80cf64ad2b75de99095"
+  },
+  {
+    "signature": "public.rider_extras(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "6226c19ab5bcc0c9e29ba1a1893e7ed870ede2db6602bb8792f3d3dd569b48a5"
+  },
+  {
+    "signature": "public.rider_friend_cards(jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "7aeeb0b820071e61c9a09884ee5e6bbed3253a7fe4f4e4a15e1b9f6fcd46b3c8"
+  },
+  {
+    "signature": "public.rider_group_rides(text, jsonb)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "750025af8ff336bc6df055a4c7cab4786c45e0ad31cca32cdbc67c7a466b778f"
+  },
+  {
+    "signature": "public.rider_live_group(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "8c19be13803baa69df670ac439b3832bd76d457abfdb3609db18641c08f4cc67"
+  },
+  {
+    "signature": "public.rider_photo_review(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "912bef517fb10227ce7dbb4507b06010bcf0648c66ec7c42be0049c699ab202f"
+  },
+  {
+    "signature": "public.rider_report_review(text, bigint)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "70a160587bf0099dfc5f63c4434c3b2859053e672f1595dcca542796f5826e22"
+  },
+  {
+    "signature": "public.rider_room_avatar_previews()",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "183db94f769204d575b020b2575e29e48368d837b48c9b710edd1eae52ffb6d9"
+  },
+  {
+    "signature": "public.rider_room_chat(uuid, text, text)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "4d8b726a4facff7d38221eb153b015e416498103296eec50e9ee34a3cd179dca"
+  },
+  {
+    "signature": "public.rider_room_member_profiles(uuid)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "f642a69c99e43d937ca0bb80d405de4d043f1832a5f8257d9f0861e4e7b559ff"
+  },
+  {
+    "signature": "public.rider_room_unread(uuid, bigint)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "03252ed3384a55ad21f686f4fc3210cadc8da9a89adbd1abde57d430d5fc09e8"
+  },
+  {
+    "signature": "public.rider_rooms(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "6cd8a9fc8905813a8e58c6609ee50347227f9bfa7bff56157e58b055f48d68a7"
+  },
+  {
+    "signature": "public.rider_route_notices(text, jsonb)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "cce8a58afa2036ffca6496908e04877dfdd1e588b7c98a6cc05cb4d4d6fae572"
+  },
+  {
+    "signature": "public.rider_route_push(text, text)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "a4518005b989383a0aa9c663a84f934e9c999c7c5fc2bcd130c44e51e902b347"
+  },
+  {
+    "signature": "public.rider_shared_routes(text, jsonb)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "0065c75ca2fb33a98991577ff8ffcf4e155f93a664e357c654fce39c1f427745"
+  },
+  {
+    "signature": "public.rider_social(text, jsonb)",
+    "privileged": true,
+    "guest": false,
+    "member": true,
+    "sha256": "875b55b3bb7b698ac32acbc6135b33705b70fa4b4787ff6703e631d79092056c"
+  },
+  {
+    "signature": "public.road_backup_page(integer)",
+    "privileged": false,
+    "guest": false,
+    "member": true,
+    "sha256": "2eb649772bc67dcbbda526b140d2f4724c805391fec1af52fc9dda5f945b0953"
+  }
+]

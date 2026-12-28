@@ -1,3 +1,4 @@
+import {display} from './display';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View,
@@ -311,20 +312,20 @@ export function Results({ request, session, summary, pending, recording }) {
     <View style={ui.card}>
       <Text style={ui.title}>Group recap · {new Date(start).toLocaleDateString()}</Text>
       <Text style={{ color: ink.live, fontWeight: '800', fontSize: 21 }}>
-        {(sum('metres') / 1000).toFixed(1)} km combined
+        {display.distance(sum('metres'))} combined
       </Text>
       <Text style={ui.detail}>
         {sum('roads')} rider unlocks · {reported.length}/{people.length} shared ·{' '}
         {people.every((p) => p.ended) ? 'Complete · ' + Math.ceil((end - start) / 60000) + ' min' : 'In progress'}
       </Text>
       {reported.length>=2 && (sum('metres')>=100000||sum('roads')>=100) &&
-        <Text style={{color:ink.navigation,fontWeight:'700'}}>{[sum('metres')>=100000&&'Century crew · 100 km together',sum('roads')>=100&&'Trailblazers · 100 rider unlocks'].filter(Boolean).join('\n')}</Text>}
+        <Text style={{color:ink.navigation,fontWeight:'700'}}>{[sum('metres')>=100000&&display.describe('Century crew · 100 km together'),sum('roads')>=100&&'Trailblazers · 100 rider unlocks'].filter(Boolean).join('\n')}</Text>}
       {people.map((p) => (
         <Text key={p.handle} style={ui.detail}>
           @{p.handle} ·{' '}
           {p.metres == null
             ? 'Stats pending'
-            : (p.metres / 1000).toFixed(1) + ' km · ' + p.roads + ' new sections'}
+            : display.distance(p.metres) + ' · ' + p.roads + ' new sections'}
         </Text>
       ))}
       {error && <Text style={ui.detail}>{error}</Text>}
@@ -337,8 +338,7 @@ export function Results({ request, session, summary, pending, recording }) {
             onPress={() =>
               Alert.alert(
                 'Share with this group?',
-                (session.metres / 1000).toFixed(1) +
-                  ' km and ' +
+                display.distance(session.metres) + ' and ' +
                   session.roads +
                   ' rider unlocks. ' +
                   (pending ? 'Some roads are still matching. ' : '') +

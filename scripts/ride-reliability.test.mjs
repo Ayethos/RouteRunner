@@ -135,23 +135,24 @@ test('sync merges road IDs and reversed shapes once, restores only for the same 
   const network=[], restored=[];
   const store={owner:'a',read:async()=>({roadIds:['x','x'],lines:[line,[...line].reverse()]}),
     restore:async b=>restored.push(b)};
+  const storage=await readFile(new URL('../rideStorage.js',import.meta.url),'utf8');
   const sync=Function('store','authRequest','roadBackupRequest','mode',
-    `const session={user:{id:'a'}}, writing={current:false},backupActions={current:store},
+    storage.replaceAll('export ','')+'\n'+`const session={user:{id:'a'}}, writing={current:false},backupActions={current:store},
      SecureStore={getItemAsync:async()=>true,setItemAsync:async()=>{}}, SESSION_KEY='', secureOptions={},
      setMessage=()=>{}, setSession=()=>{}, setBusy=()=>{};`+
     extract(accounts,'function isRoadBackup','\n}')+'\n}\n'+
     extract(accounts,'  const syncRoads =','  const signOut =')+'return syncRoads(mode);');
   const request=async(path,token,payload)=>{
     network.push({path,payload});
-    return payload ? null : [{lines:[line],road_ids:['x','y']}];
+    return payload ? null : {stamp:'one',lines:[],road_ids:['y']};
   };
   await sync(store,async()=>({user:{id:'b'}}),request,'sync');
   assert.equal(network.length,0);
   await sync(store,async()=>({user:{id:'a'}}),request,'sync');
   assert.equal(network.length,2);
-  assert.equal(network[0].payload.in_lines.length,1);
-  assert.deepEqual(network[0].payload.in_road_ids,['x']);
-  assert.deepEqual(restored[0].road_ids,['x','y']);
+  assert.equal(network[1].payload.in_lines.length,1);
+  assert.deepEqual(network[1].payload.in_road_ids,['x']);
+  assert.deepEqual(restored[0].road_ids,['y']);
   await sync(store,async()=>({user:{id:'a'}}),request,'restore');
   assert.equal(network.length,3);
   assert.equal(network[2].payload,undefined);

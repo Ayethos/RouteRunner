@@ -1,12 +1,6 @@
 name: Build Australia junction tiles
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - test/combined-onboarding
-    paths:
-      - scripts/build-junction-pbf.py
-      - .github/workflows/australia-junction-tiles.yml
 
 permissions:
   contents: read
@@ -35,9 +29,11 @@ jobs:
           https://opendatacommons.org/licenses/odbl/1-0/
           Source: https://download.geofabrik.de/australia-oceania/australia/
           EOF
+      - name: Check tile inventory
+        run: python scripts/verify-release.py australia-tiles
       - uses: actions/upload-artifact@v4
         with:
           name: australia-junction-tiles
           path: australia-tiles/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3

@@ -6,7 +6,7 @@ const moduleFrom = source=>import('data:text/javascript;base64,'+Buffer.from(sou
 const app=await read('App.js'), groups=await read('RidingGroups.js');
 const slice=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
 const flow=await moduleFrom(await read('rideFlow.js')+'\n'+slice('const toRad =','const LIVE_DISCOVERY_MAX_POINTS')+
-  slice('function routeOffsets(','async function planRoadRoute(')+'export {routeOffsets,locateOnRoute};');
+  slice('function routeOffsets(','async function planRoadRoute(')+'export {routeOffsets};');
 const {creditVerified,summary,rideRewards}=await moduleFrom(await read('riderStats.js'));
 
 test('second pass through an intersection does not repeat the first two stops',()=>{

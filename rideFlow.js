@@ -69,3 +69,36 @@ export function validCheckpoint(saved, owner, startedAt) {
   return Array.isArray(saved.stops) && saved.stops.length &&
     saved.stops.every(p=>Array.isArray(p) && p.length===2 && p.every(Number.isFinite)) ? saved : null;
 }
+
+export function locateOnRoute(point, lines, offsets, previous, windowMeters = 180, course) {
+  const lonScale = 111_195 * Math.cos(point[1]*Math.PI/180);
+  const project = ([lon, lat]) => [
+    (((lon - point[0] + 540) % 360) - 180) * lonScale,
+    (lat - point[1]) * 111_195,
+  ];
+  let nearest = { distance: Infinity, meters: previous };
+  for (const [lineIndex, line] of lines.entries()) {
+    let [ax, ay] = project(line[0]);
+    for (let index = 1; index < line.length; index += 1) {
+      const vertex = line[index];
+      const [bx, by] = project(vertex);
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lengthSquared = dx * dx + dy * dy;
+      const ratio = lengthSquared ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSquared)) : 0;
+      const distance = Math.hypot(ax + ratio * dx, ay + ratio * dy);
+      const [start, end] = [offsets[lineIndex][index - 1], offsets[lineIndex][index]];
+      const meters = start + ratio * (end - start);
+      if (course && Math.abs(meters - previous) <= windowMeters) {
+        const score = resumeScore(distance,meters,previous,dx,dy,course);
+        if (score < (nearest.score ?? Infinity)) nearest = { distance, meters, score, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
+      } else if (!course && Math.abs(meters - previous) <= windowMeters && (distance < nearest.distance - 5 ||
+          (distance <= nearest.distance + 5 && Math.abs(meters - previous) < Math.abs(nearest.meters - previous)))) {
+        nearest = { distance, meters, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
+      }
+      [ax, ay] = [bx, by];
+    }
+  }
+  return nearest;
+}
+

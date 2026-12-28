@@ -1,3 +1,4 @@
+export const garageEnabled=false;
 export const sections = [
   [
     null,
@@ -17,7 +18,7 @@ export const sections = [
   [
     'Personal',
     [
-      ['garage', 'Garage'],
+      ...(garageEnabled ? [['garage', 'Garage']] : []),
       ['awards', 'Achievements'],
     ],
   ],

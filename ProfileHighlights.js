@@ -1,3 +1,4 @@
+import {display} from './display';
 import React,{useEffect,useMemo,useState} from 'react';
 import {View,Text,Pressable,Alert,Image} from 'react-native';
 import * as Location from 'expo-location';
@@ -17,8 +18,8 @@ export function FriendDashboard({row,request,rank,children}){
  <View style={{height:7,backgroundColor:ink.line,borderRadius:5}}><View style={{height:7,width:Math.min(100,100*(rank.progress||0))+'%',backgroundColor:rank.color,borderRadius:5}}/></View>
  <Text style={ui.detail}>{rank.xp} XP {rank.next?' · '+(rank.next.xp-rank.xp)+' XP to '+rank.next.name:''}</Text></>}</View>
  <View style={ui.card}><Text style={ui.title}>Shared highlights</Text>
- {shared?.km!=null&&<Text style={ui.label}>{shared.km} km · {shared.rides} rides</Text>}
- {shared?.awards?.map(i=><Text key={i} style={{color:ink.live,fontWeight:'700'}}>◆ {names[i]}</Text>)}
+ {shared?.km!=null&&<Text style={ui.label}>{display.distance(shared.km*1000)} · {shared.rides} rides</Text>}
+ {shared?.awards?.map(i=><Text key={i} style={{color:ink.live,fontWeight:'700'}}>◆ {names[i]} · {shared.verified?.includes(i)?'Verified':'Local'}</Text>)}
  {!shared?.awards?.length&&shared?.km==null&&<Text style={ui.detail}>{!shared?'Loading…':shared.error?'Profile unavailable':'No shared highlights yet.'}</Text>}</View>
  </View>
 }
@@ -69,16 +70,16 @@ export function InsightsPanel({stats,rank,zones,request,collection}){
  const ids=prefs.awards||[];if(!selected&&ids.length>=3)return Alert.alert('Choose up to three');
  set({...prefs,awards:selected?ids.filter(i=>i!==x.i):[...ids,x.i]})
  }}><Text style={{color:selected?ink.navigation:ink.text}}>{selected?'★':'☆'}  {x.title}  {x.date}</Text></Pressable>})}
- <Button label={(prefs?.km!=null?'✓ ':'')+'Include total km and ride count'} disabled={!prefs||busy} onPress={()=>set({...prefs,km:prefs.km!=null?null:Math.round(stats.total.metres/1000)})}/>
+ <Button label={(prefs?.km!=null?'✓ ':'')+'Include distance and ride count'} disabled={!prefs||busy} onPress={()=>set({...prefs,km:prefs.km!=null?null:Math.round(stats.total.metres/1000)})}/>
  <Button label="Share highlights with friends" disabled={!prefs||busy} onPress={()=>publish({awards:prefs.awards||[],km:prefs.km!=null?Math.round(stats.total.metres/1000):null,rides:prefs.km!=null?stats.total.count:null})}/>
  <Button label="Clear shared highlights" disabled={busy} onPress={()=>publish({awards:[]})}/></>}
  </View>
  return <View style={ui.card}>
  <Text style={ui.title}>Riding trends</Text>
- <Text style={ui.detail}>Last 7 days · {weeks[0].toFixed(1)} km vs {weeks[1].toFixed(1)} prior</Text>
- <Text style={ui.detail}>This month · {periods[0].toFixed(1)} km vs {periods[1].toFixed(1)} last month</Text>
+ <Text style={ui.detail}>Last 7 days · {display.distance(weeks[0]*1000)} vs {display.distance(weeks[1]*1000)} prior</Text>
+ <Text style={ui.detail}>This month · {display.distance(periods[0]*1000)} vs {display.distance(periods[1]*1000)} last month</Text>
  <Text style={ui.detail}>Longest discovery streak · {streak} days</Text>
- {next&&<Text style={{color:ink.navigation}}>Next · {next.title} · {next.detail}</Text>}
+ {next&&<Text style={{color:ink.navigation}}>Next · {next.title} · {display.describe(next.detail)}</Text>}
  {place?<Text style={ui.detail}>Most explored (estimate) · {place}</Text>:<Button disabled={!zones||busy} label="Find most explored suburb" onPress={()=>Alert.alert('Estimate your top suburb?','Look up up to eight busy areas outside privacy zones using device location services.',[{text:'Cancel'},{text:'Look up',onPress:lookup}])}/>}
  </View>
 }

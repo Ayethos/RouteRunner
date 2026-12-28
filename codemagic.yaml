@@ -4,12 +4,19 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      node: 22
+      node: 22.22.0
       xcode: latest
       cocoapods: default
     scripts:
       - name: Install JS dependencies
-        script: npm install
+        script: |
+          set -e
+          npm install -g npm@11.21.3
+          npm ci
+          npm run preflight
+          if [ -n "${JUNCTION_FALLBACK_URL:-}" ]; then
+            echo "EXPO_PUBLIC_JUNCTION_TILES_URL=${JOYRYDE_TILES_URL:-$JUNCTION_FALLBACK_URL}" >> "$CM_ENV"
+          fi
       - name: Generate native iOS project
         script: npx expo prebuild --platform ios --clean --no-install
       - name: Install CocoaPods
@@ -17,7 +24,10 @@ workflows:
       - name: Patch fmt for Xcode 26
         script: |
           FMT_BASE=ios/Pods/fmt/include/fmt/base.h
+          set -e
+          grep -q "__apple_build_version__ < 14000029L" "$FMT_BASE"
           sed -i '' 's/#elif defined(__apple_build_version__) && __apple_build_version__ < 14000029L/#elif defined(__apple_build_version__)/' "$FMT_BASE"
+          grep -q "^#elif defined(__apple_build_version__)$" "$FMT_BASE"
           grep -n "FMT_USE_CONSTEVAL" "$FMT_BASE" | head
       - name: Build unsigned simulator app (Release)
         script: |
@@ -51,13 +61,20 @@ workflows:
       vars:
         BUNDLE_ID: com.artism.unlockmap
         EXPO_PUBLIC_EAS_PROJECT_ID: 2c74abc6-e76a-48f0-a700-bc7d99217efb
-        EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
-      node: 22
+        JUNCTION_FALLBACK_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
+      node: 22.22.0
       xcode: '27.2'
       cocoapods: default
     scripts:
       - name: Install JS dependencies
-        script: npm install
+        script: |
+          set -e
+          npm install -g npm@11.21.3
+          npm ci
+          npm run preflight
+          if [ -n "${JUNCTION_FALLBACK_URL:-}" ]; then
+            echo "EXPO_PUBLIC_JUNCTION_TILES_URL=${JOYRYDE_TILES_URL:-$JUNCTION_FALLBACK_URL}" >> "$CM_ENV"
+          fi
       - name: Set build number
         script: |
           node -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync('app.json'));a.expo.ios.buildNumber=process.env.BUILD_NUMBER;a.expo.ios.entitlements={...a.expo.ios.entitlements,'aps-environment':'production'};fs.writeFileSync('app.json',JSON.stringify(a,null,2));"
@@ -87,7 +104,10 @@ workflows:
       - name: Patch fmt for Xcode 26
         script: |
           FMT_BASE=ios/Pods/fmt/include/fmt/base.h
+          set -e
+          grep -q "__apple_build_version__ < 14000029L" "$FMT_BASE"
           sed -i '' 's/#elif defined(__apple_build_version__) && __apple_build_version__ < 14000029L/#elif defined(__apple_build_version__)/' "$FMT_BASE"
+          grep -q "^#elif defined(__apple_build_version__)$" "$FMT_BASE"
           grep -n "FMT_USE_CONSTEVAL" "$FMT_BASE" | head
       - name: Set up signing (Codemagic creates certificate and profile)
         script: |
@@ -121,10 +141,17 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 10
     environment:
-      node: 22
+      node: 22.22.0
     scripts:
       - name: Install JS dependencies
-        script: npm install
+        script: |
+          set -e
+          npm install -g npm@11.21.3
+          npm ci
+          npm run preflight
+          if [ -n "${JUNCTION_FALLBACK_URL:-}" ]; then
+            echo "EXPO_PUBLIC_JUNCTION_TILES_URL=${JOYRYDE_TILES_URL:-$JUNCTION_FALLBACK_URL}" >> "$CM_ENV"
+          fi
       - name: Bundle JS
         script: npx expo export:embed --platform ios --dev false --entry-file node_modules/expo/AppEntry.js --bundle-output /tmp/test.jsbundle --assets-dest /tmp/assets
 
@@ -136,15 +163,22 @@ workflows:
       groups:
         - android_preview
       vars:
-        EXPO_PUBLIC_JUNCTION_TILES_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
-      node: 22
+        JUNCTION_FALLBACK_URL: https://pub-64f877265d76401ea67bf81058ad8ad7.r2.dev/au-2026-11
+      node: 22.22.0
       java: 17
     scripts:
       - name: Check navigation configuration
         script: |
           node -e 'if (!process.env.EXPO_PUBLIC_GEOAPIFY_TEST_KEY?.trim()) { console.error("The android_preview group needs EXPO_PUBLIC_GEOAPIFY_TEST_KEY for Android routing."); process.exit(1); }'
       - name: Install JS dependencies
-        script: npm install
+        script: |
+          set -e
+          npm install -g npm@11.21.3
+          npm ci
+          npm run preflight
+          if [ -n "${JUNCTION_FALLBACK_URL:-}" ]; then
+            echo "EXPO_PUBLIC_JUNCTION_TILES_URL=${JOYRYDE_TILES_URL:-$JUNCTION_FALLBACK_URL}" >> "$CM_ENV"
+          fi
       - name: Generate Android project
         script: npx expo prebuild --platform android --clean --no-install
       - name: Build and verify standalone APK

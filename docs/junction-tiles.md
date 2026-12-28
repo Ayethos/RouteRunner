@@ -46,3 +46,22 @@ Codemagic minutes. Use an HTTPS object host for distribution. Set
 `EXPO_PUBLIC_JUNCTION_TILES_URL` in Codemagic after verifying the hosted tiles.
 Outside the published coverage, JOYRYDE retains its existing discovery
 behavior and preserves saved white trails.
+
+## Manual promotion and rollback
+
+1. Configure the public bucket's HTTPS custom domain as the GitHub variable
+   `JOYRYDE_TILE_ORIGIN`, with no trailing slash or path. The publishers reject
+   development domains. Existing TestFlight clients keep their original URL.
+2. Run **Build Australia junction tiles** manually. Take its successful numeric
+   run ID. Both manual publishers must use that same ID and branch within the
+   three-day staging window. Publish the tiles first and the Discovery regions
+   second. They validate the inventory, attribution and city samples. The second
+   publisher compares the hosted inventory before uploading its index.
+3. Check the two jobs succeeded and test a city, a regional boundary and a
+   missing tile. The versioned R2 prefix is independent of Actions retention.
+   Set `JOYRYDE_TILES_URL` in the Codemagic signing and Android preview groups to
+   the origin plus `/au-<run ID>` for the next build. Never overwrite the old
+   prefix. Roll back by selecting the previous URL and rebuilding. Without an
+   override the current TestFlight URL remains in use.
+4. Run `python3 scripts/release-check.py` locally to exercise a small region
+   and a missing file with no downloads or uploads.
