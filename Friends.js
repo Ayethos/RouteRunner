@@ -221,7 +221,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ onDirectCount, backRef, requestSocial, onFriendRows, requestHandle, friendQuest, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
+export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial, onFriendRows, requestHandle, friendQuest, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -442,7 +442,7 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onFriendRo
         </Pressable>
       </View>
       <View style={{flex:1,paddingHorizontal:14}}>
-        {directFriend?<RoomChat key={peer} direct roomId={peer} active={!viewId} request={requestSocial}
+        {directFriend?<RoomChat accountId={accountId} key={peer} direct roomId={peer} active={!viewId} request={requestSocial}
           onUnavailable={closeUnavailable} profiles={[{...card,accepted:true,handle:directFriend.handle}]}
           onProfile={()=>viewFriend(peer)} unread={inbox[peer]?.unread} onRead={markDirectRead}/>
           :<Text style={ui.detail}>{busy?'Opening messages…':message||'This friend is unavailable.'}</Text>}
@@ -473,7 +473,7 @@ export function FriendsPanel({ onDirectCount, backRef, requestSocial, onFriendRo
       ) : showGroups ? (
         <View style={{ flex: 1, paddingHorizontal: 16 }}>
           {!insideRoom && tabs}
-          <RidingGroups backRef={roomBack} request={requestSocial}
+          <RidingGroups accountId={accountId} backRef={roomBack} request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
             room={openingRoom} renderMember={renderGroupMember} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>

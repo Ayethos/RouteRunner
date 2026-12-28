@@ -160,7 +160,7 @@ test('GPS batches cannot double count a timestamp or join across a tunnel',()=>{
   const ref=current=>({current});
   const ctx={useCallback:f=>f,ridingRef:ref(true),rideStartedAt:ref(1),lastRecordedTime:ref(0),
     lastPtRef:ref(null),speedWindow:ref({}),statsRef:ref({meters:0,top:0}),rideLineRef:ref([]),
-    discoveryBreaks:ref([]),permittedFix,discoveryStart:ref(1),discoveryAllowed:ref(true),GEOAPIFY_TEST_KEY:null,telemetry:ref({}),
+    recordingBreaks:ref([]),discoveryBreaks:ref([]),permittedFix,discoveryStart:ref(1),discoveryAllowed:ref(true),GEOAPIFY_TEST_KEY:null,telemetry:ref({}),
     rest:ref({enabled:false}),sample(){},flushSamples(){},speedSample,
     distM:(a,b)=>Math.abs(a[0]-b[0])*100000};
   const onLocation=Function(...Object.keys(ctx),extract(app,'  const onLocation =','  const roadFrame=')+'return onLocation;')(...Object.values(ctx));
@@ -170,6 +170,10 @@ test('GPS batches cannot double count a timestamp or join across a tunnel',()=>{
   assert.deepEqual(ctx.discoveryBreaks.current,[0,2]);
   assert.equal(Math.round(ctx.statsRef.current.meters),40);
   assert.equal(ctx.rideLineRef.current.length,4);
+  assert.deepEqual(ctx.recordingBreaks.current,[2]);
+  onLocation({timestamp:41000,coords:{latitude:-27,longitude:153+430/100000,accuracy:5,speed:26}});
+  assert.equal(Math.round(ctx.statsRef.current.meters),300);
+  assert.deepEqual(ctx.recordingBreaks.current,[2]);
 });
 test('reopening an approach after departure rejoins the course privately',async()=>{
   const events=[];

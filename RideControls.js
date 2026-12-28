@@ -226,7 +226,7 @@ export function Preview({
     </View>
   );
 }
-export function Loops({ suburbs,items, modes, loading, message, refresh, avoid, pick, close, format, regions }) {
+export function Loops({ coverage,suburbs,items, modes, loading, message, refresh, avoid, pick, close, format, regions }) {
   const [custom, set] = useState(45);
   const [editing, edit] = useState(false);
   const best = items.reduce((a, b) => (!a || b.novel > a.novel ? b : a), null);
@@ -276,7 +276,7 @@ export function Loops({ suburbs,items, modes, loading, message, refresh, avoid, 
           {message}
         </Text>
       ) : (
-        <Text style={ui.detail}>New roads are estimated. Swipe for more loops.</Text>
+        <Text style={ui.detail}>New roads are estimated. {coverage}</Text>
       )}
       {editing && (
         <View style={strip}>

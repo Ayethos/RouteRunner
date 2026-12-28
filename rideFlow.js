@@ -48,7 +48,9 @@ export function launchDelay(failures) {
 
 export function passedStop({distance, accuracy, gap, along, offset, error, stopError}) {
   if (!(accuracy > 0 && accuracy <= 30)) return false;
-  return distance <= 35 || (gap > 0 && gap <= 10 && error <= 25 && stopError <= 50 &&
+  if (![along,offset,error,stopError,distance].every(Number.isFinite) ||
+      error>30 || stopError>50 || along<0 || offset<0) return false;
+  return (distance <= 35 && Math.abs(along-offset)<=35+accuracy) || (gap > 0 && gap <= 10 && error <= 25 && stopError <= 50 &&
     along >= offset + 15 && along - offset <= 50 * gap + 60);
 }
 

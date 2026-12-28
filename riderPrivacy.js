@@ -94,6 +94,14 @@ export async function purgeRider(store, secure, files, id) {
       'drawer:awards:',
     ].map((k) => k + id),
   ];
+  for(const key of ['active-ride:v1','pending-ride-save:v1']){
+    for(const slot of [key,key+':parked:'+owner]){
+      const entry=JSON.parse(await store.getItem(slot)??'null');
+      if(entry?.owner!==owner)continue;
+      const prefix='active-ride:v1:'+entry.startedAt;
+      remove.push(slot,...(await store.getAllKeys()).filter(k=>k===prefix||k.startsWith(prefix+':')));
+    }
+  }
   const claim = JSON.parse(
     (await store.getItem('trail:legacy-claim:v1')) || 'null',
   );

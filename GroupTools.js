@@ -264,14 +264,14 @@ export function SwipeReply({ item, children, onReply }) {
     </Animated.View>
   );
 }
-export function Results({ request, session, summary, pending }) {
+export function Results({ request, session, summary, pending, recording }) {
   const { room, revision } = session;
   const api = toolsFor(request, room);
   const [data, set] = useState(null),
     [error, fail] = useState(''),
     [busy, lock] = useState(false);
   const load = () =>
-    api('results', { revision })
+    api('results', { revision, recording })
       .then((v) => {
         set(v);
         fail('');
@@ -279,7 +279,7 @@ export function Results({ request, session, summary, pending }) {
       .catch((e) => fail(e.message));
   useEffect(() => {
     load();
-  }, [room, revision]);
+  }, [room, revision, recording]);
   const run = async (task) => {
     lock(true);
     try {
@@ -301,6 +301,12 @@ export function Results({ request, session, summary, pending }) {
   const start = Math.min(...people.map((p) => Date.parse(p.started)));
   const end = Math.max(...people.map((p) => Date.parse(p.ended || p.started)));
   const me = people.find((p) => p.own);
+  const previous = data.segment;
+  const ambiguous = data.legacy && !previous;
+  const contribute = replace => run(() => api('contribute', {
+    revision, recording, replace_legacy:replace,
+    metres:Math.round(session.metres), roads:session.roads,
+  }));
   return (
     <View style={ui.card}>
       <Text style={ui.title}>Group recap · {new Date(start).toLocaleDateString()}</Text>
@@ -309,7 +315,7 @@ export function Results({ request, session, summary, pending }) {
       </Text>
       <Text style={ui.detail}>
         {sum('roads')} rider unlocks · {reported.length}/{people.length} shared ·{' '}
-        {people.every((p) => p.ended) ? Math.ceil((end - start) / 60000) + ' min' : 'In progress'}
+        {people.every((p) => p.ended) ? 'Complete · ' + Math.ceil((end - start) / 60000) + ' min' : 'In progress'}
       </Text>
       {reported.length>=2 && (sum('metres')>=100000||sum('roads')>=100) &&
         <Text style={{color:ink.navigation,fontWeight:'700'}}>{[sum('metres')>=100000&&'Century crew · 100 km together',sum('roads')>=100&&'Trailblazers · 100 rider unlocks'].filter(Boolean).join('\n')}</Text>}
@@ -317,17 +323,17 @@ export function Results({ request, session, summary, pending }) {
         <Text key={p.handle} style={ui.detail}>
           @{p.handle} ·{' '}
           {p.metres == null
-            ? 'Participated'
+            ? 'Stats pending'
             : (p.metres / 1000).toFixed(1) + ' km · ' + p.roads + ' new sections'}
         </Text>
       ))}
       {error && <Text style={ui.detail}>{error}</Text>}
       {summary &&
         me &&
-        (me.metres == null || me.roads !== session.roads || me.metres !== Math.round(session.metres)) && (
+        recording && (!previous || previous.roads !== session.roads || previous.metres !== Math.round(session.metres)) && (
           <Button
             disabled={busy}
-            label={me.metres == null ? 'Share my group stats' : 'Update shared stats'}
+            label={previous ? 'Update shared stats' : 'Share my group stats'}
             onPress={() =>
               Alert.alert(
                 'Share with this group?',
@@ -336,20 +342,12 @@ export function Results({ request, session, summary, pending }) {
                   session.roads +
                   ' rider unlocks. ' +
                   (pending ? 'Some roads are still matching. ' : '') +
-                  'Your personal route stays private.',
+                  'Your personal route stays private.' +
+                  (ambiguous ? ' You shared stats before this update. Replace them if this is the same recording, or add this as a separate ride.' : ''),
                 [
                   { text: 'Cancel' },
-                  {
-                    text: 'Share',
-                    onPress: () =>
-                      run(() =>
-                        api('contribute', {
-                          revision,
-                          metres: Math.round(session.metres),
-                          roads: session.roads,
-                        }),
-                      ),
-                  },
+                  ...(ambiguous ? [{text:'Replace previous',onPress:()=>contribute(true)}] : []),
+                  {text:ambiguous?'Add separate ride':'Share',onPress:()=>contribute(false)},
                 ],
               )
             }

@@ -1,4 +1,4 @@
-import {awards,awardDates} from './riderStats';
+import {rideRoads,awards,awardDates} from './riderStats';
 export function trends(stats,roads,now=new Date(),saved=[]){
  const sorted=[...stats.history].sort((a,b)=>(a.startedAt??a.date)-(b.startedAt??b.date));
  const earned=awardDates(sorted),days=new Set(),counts=new Map();
@@ -12,7 +12,7 @@ export function trends(stats,roads,now=new Date(),saved=[]){
   const m=(time.getFullYear()-date.getFullYear())*12+time.getMonth()-date.getMonth();
   if(age>=0&&age<14)weeks[Math.floor(age/7)]+=km;
   if(m===0||m===1)periods[m]+=km;
-  if(r.unlockCount>0&&!days.has(day)){current=day===last+1?current+1:1;last=day;days.add(day);streak=Math.max(streak,current)}
+  if(rideRoads(r)>0&&!days.has(day)){current=day===last+1?current+1:1;last=day;days.add(day);streak=Math.max(streak,current)}
   if(r.bikeId)counts.set(r.bikeId,(counts.get(r.bikeId)||0)+km);
  }
  const list=awards(stats,roads,saved).map(([title,detail,n,t],i)=>({title,detail,n,t,i,date:earned[i]}));

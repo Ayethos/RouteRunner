@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, Reveal, feedback } from './Design';
-import { progression, rideRewards, summary } from './riderStats';
+import { rideRoads, progression, rideRewards, summary } from './riderStats';
 import { Composer } from './Activity';
 
 const defaults = { areas: [], stars: [], colour: '#ff0a87', pause: false, power: false };
@@ -209,7 +209,7 @@ export function useRideRewards(ride, rides, owner, legacy, rankOf) {
     const records = [
       ['metres', 'Longest distance', ride.meters],
       ['seconds', 'Longest ride', ride.seconds],
-      ['unlocks', 'Most new sections', ride.unlockCount],
+      ['unlocks', 'Most new sections', rideRoads(ride)],
     ]
       .filter(([k, , n]) => prior.records[k] && n > prior.records[k].number)
       .map(([, label]) => label);

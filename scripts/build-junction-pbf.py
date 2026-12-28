@@ -158,6 +158,12 @@ def write_tiles(graph, output):
                     target.write(separator + section.rstrip('\n'))
                     separator = ','
                 target.write(']}\n')
+    # Ship the exact tile inventory alongside each newly generated extract.
+    rows = {row.name: sorted(int(tile.stem) for tile in row.glob('*.json'))
+            for row in (output / 'v1').iterdir() if row.is_dir()}
+    (output / 'coverage-v1.json').write_text(json.dumps({
+        'version': 1, 'tileVersion': 1, 'cellsPerDegree': 20, 'rows': rows
+    }, separators=(',', ':')), encoding='utf-8')
     print(f'Wrote {count:,} junction sections to {output}', flush=True)
 
 

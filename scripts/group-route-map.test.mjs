@@ -13,11 +13,11 @@ const source = [
   section('const toRad =', 'const LIVE_DISCOVERY_MAX_POINTS'),
   section('function routeOffsets(', 'function remainingRouteLines('),
   section('function roomOverview(', 'function RoomEndpoint('),
-  section('function sharedRoutePayload(', 'function defaultGroupDeparture('),
-  'async function planRoadRoute(points){return {lines:[points], seconds:450}}',
-  'export {roomOverview,roomBounds,prepareGroupRoute};',
+  section('function courseTurns(', 'function defaultGroupDeparture('),
+  'async function planRoadRoute(points){return {lines:[points], steps:[{point:points[0],type:"Start",text:"Start at cafe"}], seconds:450}}',
+  'export {coursePlan,roomOverview,roomBounds,prepareGroupRoute};',
 ].join('\n');
-const { roomOverview, roomBounds, prepareGroupRoute } = await import(
+const { coursePlan,roomOverview, roomBounds, prepareGroupRoute } = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
 
@@ -60,6 +60,9 @@ test('group distance and geometry exclude the private approach and saved origin'
   );
   assert.deepEqual(route.lines, [[start, end]]);
   assert.equal(route.originLabel, 'Cafe');
+  assert.deepEqual(coursePlan(JSON.parse(JSON.stringify(route))).steps[0].point,start);
+  assert.equal(coursePlan({...route,turns:[[4,3,'Start','Invalid']]}),undefined);
+  assert(!JSON.stringify(route).includes('Home'));
   assert.equal(route.name, 'Group ride');
   assert(route.meters > 22000 && route.meters < 24000);
 });

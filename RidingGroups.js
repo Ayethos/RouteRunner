@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {threadKey,cacheItem,readCache,loadThread,mergeRows,readThrough} from './chatState';
 import {underway as rideUnderway} from './rideFlow';
 import {refreshReminders} from './Activity';
 import {useSummaries} from './Inbox';
@@ -209,7 +211,7 @@ function when(value) {
 const rideStatuses = { going: 'Going', en_route: 'On the way', arrived: 'Arrived', riding: 'Riding' };
 const emptyFix = { current: null };
 
-export function RidingGroups({ backRef, request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ accountId, backRef, request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState(null);
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
@@ -599,7 +601,7 @@ export function RidingGroups({ backRef, request, friends, routes, room: selectio
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
     {section === 'Chat' && rideSummary}
     <View style={section === 'Chat' ? styles.fill : styles.hidden}>
-      <RoomChat profiles={memberProfiles} onProfile={handle => { chooseSection('Members'); setSelectedMember(handle); }} key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
+      <RoomChat accountId={accountId} profiles={memberProfiles} onProfile={handle => { chooseSection('Members'); setSelectedMember(handle); }} key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
@@ -752,7 +754,7 @@ function MemberAvatar({ member }) {
   </View>;
 }
 
-export function RoomChat({ profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
+export function RoomChat({ accountId, profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
   const [messages, setMessages] = useState([]);
   const [outbox, setOutbox] = useState([]);
   const [draft, setDraft] = useState('');
@@ -766,15 +768,32 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
   unavailable.current=onUnavailable;
   const [older,setOlder]=useState(false);
   const [paging,page]=useState(false);
-  const paged=useRef(false);
+  const prefix=threadKey(accountId,direct,roomId);
+  const [restored,ready]=useState(false);
+  const cache=(id,value)=>cacheItem(AsyncStorage,prefix,id,value);
+  const visible=useRef(new Set());
+  const [viewport,moved]=useState(0);
+  const viewability=useRef({minimumViewTime:250,viewAreaCoveragePercentThreshold:15}).current;
+  const viewing=useRef(active);
+  viewing.current=active;
+  const viewed=useRef(({viewableItems})=>{
+    if(!viewing.current||AppState.currentState!=='active')return;
+    for(const {item} of viewableItems)if(item.id&&!item.own)visible.current.add(item.id);
+    moved(n=>n+1);
+  }).current;
+  const history=useRef([]);
+  const pendingIds=useRef(new Set());
+  const pendingDates=useRef(new Map());
   const loadOlder=async()=>{
-    if(!direct||paging||!messages.length)return;
+    if(paging||!messages.length)return;
     page(true);
     try{
       const packet=await api('thread',{before:messages[0].id});
-      paged.current=true;
+
+      version.current+=1;
       setOlder(packet.rows.length===50);
-      setMessages(current=>[...packet.rows.filter(row=>row.id<current[0]?.id),...current]);
+      history.current=mergeRows(packet.rows,history.current);
+      setMessages(current=>mergeRows(packet.rows,current));
     }catch(e){
       if(e.friendUnavailable)unavailable.current?.();else setError(e.message);
     }finally{page(false)}
@@ -784,6 +803,17 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
   const [options,select]=useState(null);
   const [divider,divide]=useState(null);
   const positioned=useRef(false);
+  const scrollRetry=useRef(null);
+  const attempts=useRef(0);
+  const missedIndex=({index,averageItemLength})=>{
+    if(!viewing.current||attempts.current++>=4)return;
+    list.current?.scrollToOffset({offset:index*averageItemLength,animated:false});
+    clearTimeout(scrollRetry.current);
+    scrollRetry.current=setTimeout(()=>{
+      if(viewing.current)list.current?.scrollToIndex({index,animated:false,viewPosition:0.7});
+    },150);
+  };
+  useEffect(()=>()=>clearTimeout(scrollRetry.current),[active]);
   const [unreadTarget,target]=useState(null);
   const typing=useRef(0);
   const [photo,attach]=useState(null);
@@ -792,8 +822,43 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
   const action=(op,args)=>{select(null);api(op,args).catch(e=>setError(e.message))};
 
 
+  useEffect(()=>{
+    let alive=true;
+    readCache(AsyncStorage,prefix).then(({draft:cached,pending})=>{
+      if(!alive)return;
+      setDraft(cached.body||'');quote(cached.reply||null);attach(cached.photo||null);
+      pendingIds.current=new Set(pending.map(item=>item.client_id));
+      pendingDates.current=new Map(pending.map(m=>[m.client_id,Date.parse(m.sent_at)]));
+      setOutbox(pending);
+    }).catch(()=>setError('Unable to restore unsent messages.')).finally(()=>{if(alive)ready(true)});
+    return ()=>{alive=false};
+  },[prefix]);
+  const dirty=useRef();
+  const flush=React.useCallback(()=>{
+    if(dirty.current===undefined)return;
+    const saved=dirty.current;
+    dirty.current=undefined;
+    void cacheItem(AsyncStorage,prefix,'draft',saved).catch(()=>setError('Could not save your draft.'));
+  },[prefix]);
+  useEffect(()=>{
+    if(!restored)return;
+    dirty.current=draft||photo||reply?{body:draft,photo,reply:reply?{body:reply.body,id:reply.id}:null}:null;
+    const timer=setTimeout(flush,250);
+    return ()=>clearTimeout(timer);
+  },[draft,reply,photo,restored,flush]);
+  useEffect(()=>{
+    const sub=AppState.addEventListener('change',state=>{if(state!=='active')flush()});
+    return ()=>{sub.remove();flush()};
+  },[flush]);
+  const discard=item=>{
+    pendingIds.current.delete(item.client_id);
+    pendingDates.current.delete(item.client_id);
+    setOutbox(items=>items.filter(e=>e.client_id!==item.client_id));
+    void cache(item.client_id,null).catch(()=>setError('Could not clear this pending item.'));
+  };
+
   useEffect(() => {
-    if (!active) return;
+    if (!active || !restored) return;
     let mounted = true;
     let reading = false;
     const refresh = async () => {
@@ -801,8 +866,11 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
       reading = true;
       const snapshot = version.current;
       try {
-        const packet=await api('thread');const rows=packet.rows;
-        if (!mounted || snapshot !== version.current) return;
+        const packet=await loadThread(args=>api('thread',args),history.current,
+          ()=>mounted&&AppState.currentState==='active'&&snapshot===version.current,
+          Math.min(...pendingDates.current.values()));
+        const rows=packet.rows;
+        if (!mounted || AppState.currentState!=='active' || snapshot !== version.current) return;
         if(!positioned.current && rows.length){
           const first=rows.find(row=>!row.own&&row.id>packet.read);
           positioned.current=true;
@@ -812,10 +880,11 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
           }
         }
         info(packet);
-        if(direct&&!paged.current)setOlder(rows.length===50);
-        setMessages(current=>direct&&rows.length ? [...current.filter(m=>m.id<rows[0].id),...rows] : rows);
+        history.current=rows;
+        setOlder(packet.older);
+        setMessages(history.current);
         const confirmed = new Set(rows.filter((row) => row.own).map((row) => row.client_id));
-        setOutbox((items) => items.filter((item) => !confirmed.has(item.client_id)));
+        for(const id of confirmed)if(pendingIds.current.has(id))discard({client_id:id});
         setError('');
       } catch (err) {
         if (mounted && direct && err.friendUnavailable) {
@@ -830,7 +899,7 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
     const timer=setInterval(()=>{if(!online||++ticks%4===0)void refresh()},1000);
     const appState = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
     const notifications = Notifications.addNotificationReceivedListener(({ request: notice }) => {
-      if ((direct ? notice.content.data?.peer : notice.content.data?.roomId) === roomId) void refresh();
+      if (notice.content.data?.owner===accountId && (direct ? notice.content.data?.peer : notice.content.data?.roomId) === roomId) void refresh();
     });
     return () => {
       mounted = false;stop?.();
@@ -838,7 +907,7 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
       appState.remove();
       notifications.remove();
     };
-  }, [active, request, roomId]);
+  }, [active, request, roomId,restored]);
 
   useEffect(()=>{
     if (!active || unreadTarget==null) return;
@@ -850,27 +919,29 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
     });
     return ()=>cancelAnimationFrame(frame);
   },[active,unreadTarget,messages,outbox.length]);
-  const latest = direct ? messages.slice().reverse().find(m=>!m.own)?.id : messages.at(-1)?.id;
-  useEffect(() => {
-    if (!active || (!direct && !unread) || (direct && meta.read>=latest) || !latest || AppState.currentState !== 'active' || marker.current === latest) return;
-    marker.current = latest;
-    void onRead(roomId, latest).catch(() => { if (marker.current === latest) marker.current = null; });
-  }, [active, latest, onRead, roomId, unread, direct, meta]);
+  useEffect(()=>{
+    if(!active||meta.read==null||AppState.currentState!=='active')return;
+    const through=readThrough(messages,meta.read,visible.current);
+    if(through<=meta.read||through<=(marker.current||0))return;
+    marker.current=through;
+    void onRead(roomId,through).catch(()=>{if(marker.current===through)marker.current=null});
+  },[active,viewport,messages,meta,onRead,roomId]);
 
   const send = async (item) => {
-    if (sending.current.has(item.client_id)) return;
+    if (!viewing.current || sending.current.has(item.client_id)) return;
     sending.current.add(item.client_id);
     setOutbox((items) => [...items.filter((entry) => entry.client_id !== item.client_id), { ...item, failed: false }]);
     try {
+      pendingIds.current.add(item.client_id);
+      await cacheItem(AsyncStorage,prefix,item.client_id,item,!item.failed);
       const confirmed = await api('send',{body:item.body,key:item.client_id,message:item.reply,photo:item.photo});
       version.current += 1;
-      setMessages((rows) => [...rows.filter((row) => row.id !== confirmed.id), confirmed]
-        .sort((a, b) => a.id - b.id).slice(direct ? 0 : -50));
-      setOutbox((items) => items.filter((entry) => entry.client_id !== item.client_id));
+      setMessages(rows=>mergeRows(rows,[confirmed]));
+      discard(item);
     } catch (e) {
       if (direct && e.friendUnavailable) return unavailable.current?.();
       if (/abusive language|photo cannot be shared/.test(e.message)) {
-        setOutbox(rows=>rows.filter(row=>row.client_id!==item.client_id));
+        discard(item);
         setDraft(current=>current || item.body);
         Alert.alert('Message not sent',e.message);
         return;
@@ -881,7 +952,7 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
   const submit = () => {
     const body = draft.trim() || (photo?'Photo':'');
     if (!body) return;
-    setDraft('');quote(null);attach(null);
+    dirty.current=undefined;setDraft('');quote(null);attach(null);
     void send({ own: true, body, reply:reply?.id,quote:reply?.body,photo, sent_at: new Date().toISOString(), client_id: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
@@ -893,6 +964,7 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
       { text: 'Block', style: 'destructive', onPress: () => void request('block', { user_id: entry.sender })
         .then(() => {
           version.current += 1;
+          history.current=history.current.filter(m=>m.sender!==entry.sender);
           setMessages((rows) => rows.filter(({ sender }) => sender !== entry.sender));
           if(direct)unavailable.current?.();
         }).catch((err) => setError(err.message)) },
@@ -905,9 +977,10 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
   return <View style={styles.fill}>
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
     {meta.pin&&<Pressable style={styles.pinnedRide} onLongPress={()=>meta.manager&&action('pin',{})}><Text style={ui.detail} numberOfLines={2}>Pinned · {meta.pin.body}</Text></Pressable>}
-    <FlatList ref={list} onScrollToIndexFailed={({index,averageItemLength})=>list.current?.scrollToOffset({offset:index*averageItemLength,animated:false})} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
+    <FlatList ref={list} onScrollToIndexFailed={missedIndex} onScrollBeginDrag={()=>clearTimeout(scrollRetry.current)} style={styles.fill} inverted keyboardShouldPersistTaps="always" keyboardDismissMode="on-drag"
       data={thread}
-      ListFooterComponent={direct&&older?<Action label={paging?'Loading…':'Earlier messages'} disabled={paging} onPress={loadOlder}/>:null}
+      viewabilityConfig={viewability} onViewableItemsChanged={viewed}
+      ListFooterComponent={older?<Action label={paging?'Loading…':'Earlier messages'} disabled={paging} onPress={loadOlder}/>:null}
       maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 48 }}
       keyExtractor={(item) => item.client_id ? `local-${item.client_id}` : `message-${item.id}`}
       contentContainerStyle={styles.thread}
@@ -932,7 +1005,7 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
           <Pressable style={[styles.bubble, item.own && styles.ownBubble]}
             accessibilityHint={item.failed ? 'Tap to retry' : !item.own && item.sender ? 'Long press for message options' : undefined}
             onPress={item.failed ? () => void send(item) : undefined}
-            onLongPress={item.id ? ()=>{Keyboard.dismiss();select(item)}:undefined}
+            onLongPress={item.failed ? ()=>Alert.alert('Discard unsent message?',undefined,[{text:'Cancel'},{text:'Discard',style:'destructive',onPress:()=>discard(item)}]) : item.id ? ()=>{Keyboard.dismiss();select(item)}:undefined}
             accessibilityActions={!item.own && item.sender ? [{ name: 'activate', label: 'Message options' }] : undefined}
             onAccessibilityAction={!item.own && item.sender ? () => moderate(item) : undefined}>
             {!item.own && !grouped && <Text style={styles.sender}>{item.handle ? `@${item.handle}` : 'Former rider'}</Text>}
@@ -963,8 +1036,8 @@ export function RoomChat({ profiles, onProfile, roomId, request, active, unread,
     <View style={styles.composer}>
       <Pressable accessibilityRole="button" accessibilityLabel="Attach photo" style={{padding:9}} onPress={()=>pickImage().then(p=>p&&attach(p)).catch(e=>setError(e.message))}><Text style={[styles.link,{fontSize:24}]}>＋</Text></Pressable>
       <TextInput accessibilityLabel={direct?'Direct message':'Group message'} placeholder="Message" placeholderTextColor="#aabacb"
-        ref={input} value={draft} onChangeText={v=>{setDraft(v);if(v&&Date.now()-typing.current>3000){typing.current=Date.now();void api('typing').catch(()=>{})}}} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
-      <Action primary label="Send" disabled={!draft.trim()&&!photo} onPress={submit} />
+        ref={input} editable={restored} value={draft} onChangeText={v=>{setDraft(v);if(v&&Date.now()-typing.current>3000){typing.current=Date.now();void api('typing').catch(()=>{})}}} multiline maxLength={1000} style={[styles.input, styles.composerInput]} />
+      <Action primary label="Send" disabled={!restored||(!draft.trim()&&!photo)} onPress={submit} />
     </View>
   </View>;
 }

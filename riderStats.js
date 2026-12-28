@@ -1,3 +1,9 @@
+// Keep the raw matcher count for retries and attribution only.
+export function rideRoads(ride){
+ if(!ride.junctionVerification)return ride.unlockCount;
+ if(!Number.isFinite(ride.roadsStart)||!Number.isFinite(ride.roadsEnd))return null;
+ return Math.max(0,ride.roadsEnd-ride.roadsStart);
+}
 const value = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 const empty = () => ({ count: 0, metres: 0, seconds: 0, unlocks: 0 });
 const monthIndex = (d) => d.getFullYear() * 12 + d.getMonth();
@@ -28,7 +34,7 @@ export function summary(rides, owner, legacy, now = new Date()) {
     const metrics = {
       metres: value(ride.meters),
       seconds: value(ride.seconds),
-      unlocks: value(ride.unlockCount),
+      unlocks: value(rideRoads(ride)),
     };
     for (const bucket of [total, months.get(index)]) {
       bucket.count++;
@@ -94,7 +100,7 @@ export function awards({total, records, months, history=[]}, roads, saved=[], fr
     hours: Math.floor(total.seconds/3600), km: Math.floor(total.metres/1000),
     longest: Math.floor(value(records.metres?.number)/1000), best:value(records.unlocks?.number),
     groups: history.filter(groupRide).length, commutes: history.filter(r=>r.commute).length,
-    days: new Set(history.filter(r=>r.unlockCount>0).map(dayOf)).size,
+    days: new Set(history.filter(r=>rideRoads(r)>0).map(dayOf)).size,
   };
   return badges.map(([name,detail,key,goal,reward],id) => [
     name, detail, saved.includes(id) ? Math.max(goal,values[key] || 0) : values[key] || 0, goal, reward,
@@ -142,14 +148,14 @@ export function awardDates(sorted) {
   for (const r of sorted) {
     const date=new Date(r.startedAt??r.date);
     months.add(monthIndex(date));
-    if (r.unlockCount>0) days.add(dayOf(r));
+    if (rideRoads(r)>0) days.add(dayOf(r));
     metres+=value(r.meters); seconds+=value(r.seconds);
     v.rides++;
     if (groupRide(r)) v.groups++;
     if (r.commute) v.commutes++;
     v.months=months.size; v.days=days.size;
     v.longest=Math.max(v.longest,value(r.meters)/1000);
-    v.best=Math.max(v.best,value(r.unlockCount));
+    v.best=Math.max(v.best,value(rideRoads(r)));
     v.km=metres/1000; v.hours=seconds/3600;
     v.roads=r.roadsEnd??r.xpEnd;
     badges.forEach(([, , key, goal],i)=>{

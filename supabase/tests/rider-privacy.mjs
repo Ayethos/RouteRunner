@@ -12,7 +12,7 @@ create function auth.uid() returns uuid language sql as $$select current_setting
 create schema realtime;create table realtime.messages(extension text,topic text);
 create function realtime.topic() returns text language sql as $$select ''::text$$;
 create function realtime.send(jsonb,text,text,boolean) returns void language sql as $$select null::void$$;
-create schema net;create schema extensions; create function net.http_post(url text,body jsonb,headers jsonb default '{}',timeout_milliseconds integer default 0) returns bigint language sql as $$select 1::bigint$$;`);
+create table deliveries(payload jsonb);create schema net;create schema extensions; create function net.http_post(url text,body jsonb,headers jsonb default '{}',timeout_milliseconds integer default 0) returns bigint language sql as $$insert into public.deliveries values(body);select 1::bigint$$;`);
   const files = fs.readdirSync('supabase/migrations').sort();
   for (step of [
     'schema/road_backups.sql',
@@ -53,6 +53,57 @@ create schema net;create schema extensions; create function net.http_post(url te
   await me(1);
   await room('plus:joinLink', { token });
   await me(0);
+  step = 'push ownership and receipt rotation';
+  const reg = async () =>
+    (
+      await query(
+        "select public.rider_route_push('register','ExpoPushToken[device12345]') v",
+      )
+    )[0].v.receipt;
+  const r1 = await reg();
+  await me(1);
+  const r2 = await reg();
+  assert.notEqual(r1, r2);
+  await query('select public.retire_push_registration($1)', [r1]);
+  assert.equal(
+    (await query('select user_id from joyryde_private.route_push_tokens'))[0]
+      .user_id,
+    ids[1],
+  );
+  await me(0);
+  step = 'chat pagination';
+  await query(
+    "insert into joyryde_private.riding_room_messages(room,sender,body,sent_at) select $1,$2,'test '||i,now()-interval '1 hour' from generate_series(1,65) i",
+    [g, ids[0]],
+  );
+  await me(1);
+  const first = (await room('plus:thread', key)).rows;
+  const notices = (await query('select payload from deliveries')).flatMap(
+    (row) => row.payload,
+  );
+  assert(
+    notices.some(
+      (n) => n.data?.kind === 'roomMessage' && n.data?.owner === ids[1],
+    ),
+  );
+  assert(notices.every((n) => !n.body.includes('test ')));
+  assert.equal(first.length, 50);
+  assert.equal(first[0].body, 'test 16');
+  const second = (await room('plus:thread', { ...key, before: first[0].id }))
+    .rows;
+  assert.equal(second.length, 15);
+  assert.equal(second[0].body, 'test 1');
+  const counts = (
+    await query('select public.rider_room_unread($1,$2) v', [g, second[2].id])
+  )[0].v;
+  assert.equal(counts[g], 62);
+  await me(0);
+  await query('select public.retire_push_registration($1)', [r2]);
+  assert.equal(
+    (await query('select user_id from joyryde_private.route_push_tokens'))
+      .length,
+    0,
+  );
   const a = [153, -27],
     b = [153.03, -27];
   async function plan() {
@@ -111,6 +162,41 @@ create schema net;create schema extensions; create function net.http_post(url te
   await room('status', { ...key, status: 'going' });
   await expectPins(1);
   const old = { ...key };
+  step = 'rejoin, repeat submission, plan replacement and closure';
+  const sharePart = (recording, metres, roads) =>
+    room('plus:contribute', { ...old, recording, metres, roads });
+  await sharePart('a', 12345, 12);
+  await room('sync', { ...key, phase: 'riding', private: true });
+  await room('stop', key);
+  await sharePart('b', 700, 1);
+  await sharePart('a', 12345, 12);
+  const recap = await room('plus:results', { ...old, recording: 'b' });
+  assert.equal(recap.people.find((p) => p.own).metres, 13045);
+  assert.equal(recap.people.find((p) => p.own).roads, 13);
+  assert.deepEqual(recap.segment, { metres: 700, roads: 1 });
+  await me(0);
+  await plan();
+  await me(1);
+  const ended = async (k) =>
+    (await room('plus:results', k)).people.every((p) => !!p.ended);
+  assert(await ended(old));
+  await sharePart('b', 705, 1);
+  assert(await ended(old));
+  assert.equal(
+    (await room('plus:results', old)).people.find((p) => p.own).metres,
+    13050,
+  );
+  const closed = { ...key };
+  await me(0);
+  await room('close', closed);
+  assert(await ended(closed));
+  await assert.rejects(room('close', closed));
+  assert.equal(
+    (await room('sync', { ...closed, phase: 'riding' })).closed,
+    true,
+  );
+  assert(await ended(closed));
+
   await me(0);
   await plan();
   await me(1);

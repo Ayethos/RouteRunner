@@ -142,7 +142,7 @@ test('idle map and paused samples never enter the road matching queue', async ()
     rideLineRef: ref([]),
     recovering: ref(false),
     pendingSamples: ref([]),
-    discoveryBreaks: ref([]),
+    recordingBreaks:ref([]),discoveryBreaks: ref([]),
     permittedFix,
     discoveryStart: ref(2),
     discoveryAllowed: ref(true),

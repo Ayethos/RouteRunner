@@ -1,7 +1,9 @@
+import {coveredPoint,supportedCell,coverageStatus,coverageMessage} from './roadCoverage';
+import {registerPush,currentNotice} from './pushRegistration';
 import { localKeys, ownedRides, migrateRides, consentSince, permittedFix, rideBatches } from './riderPrivacy';
 import PrivacyLink from './PrivacyLink';
 import { groupChannel, speedSample, routeEvidence, arrivalConfirmed, paceFactor, interceptMeters } from './rideReliability';
-import { acceptedFriends, roadXP, creditVerified } from './riderStats';
+import { acceptedFriends, roadXP, creditVerified, rideRoads } from './riderStats';
 import { underway, launchDelay, passedStop, resumeScore, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
 import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} from './Experience';
@@ -22,7 +24,7 @@ import {newTelemetry,sample,withinLeg,groupsAtFinish,exportZones,statsFor} from 
 import {ShareCard,Choices} from './ShareCard';
 import {shareReplay} from './replayGif';
 import RiderDashboard, { Star, useRiderShelf } from './RiderDashboard';
-import { pausedDuration, readBatches } from './rideRecovery';
+import { pausedDuration, readBatches, reconcileRecorder, combineFixes } from './rideRecovery';
 import { ink, ui, BackButton, BackSurface, feedback, StateCard, Reveal, useNestedBack } from './Design';
 import { useZones, ZoneEditor } from './PrivacyZones';
 import { protectedPlan, publicLines } from './privacyGeometry';
@@ -291,11 +293,14 @@ function appendLiveDiscoveryFix(trail, { coords, timestamp }, startedAt) {
   return { startedAt, lastFixAt: timestamp, lines: next, size: count };
 }
 
-function splitRecordedPath(points) {
+function splitRecordedPath(points,breaks) {
+  const recorded=Array.isArray(breaks)?new Set(breaks):null;
+  let index=0;
   const lines = [];
   let previous;
   for (const point of points ?? []) {
-    if (!previous || distM(previous, point) > 200) lines.push([]);
+    if (!previous || (recorded?recorded.has(index):distM(previous,point)>200)) lines.push([]);
+    index++;
     lines[lines.length - 1].push(point);
     previous = point;
   }
@@ -581,6 +586,40 @@ function recoveryCost(route, heading) {
   // A route starting backwards silently assumes the rider has already turned.
   const penalty = angle > 120 ? 75 : reverse ? 55 : angle > 80 ? 12 : 0;
   return (Number.isFinite(route.seconds) ? route.seconds : Infinity) + penalty;
+}
+
+// A private connector joins ahead. Shaping points never enter the list of
+// required stops, so a missed turn doesn't become a trip back to a missed hint.
+async function courseDirections(here,course,progress,required,preferences){
+  const offsets=routeOffsets(course.lines);
+  const total=offsets.at(-1).at(-1);
+  const firstLeg=course.waypoints.length-1-required.length;
+  const points=[here], realLegs=[];
+  let start=progress;
+  const spacing=Math.max(500,(total-progress)/14);
+  for(const [i,stop] of required.entries()){
+    const leg=firstLeg+i;
+    const end=i===required.length-1?total:
+      offsets.length===course.waypoints.length-1?offsets[leg]?.at(-1):
+      locateOnRoute(stop,course.lines,offsets,start,Infinity).meters;
+    if(Number.isFinite(end)&&end>start){
+      for(let at=start+(i?spacing:240);at<end-100 && points.length<24-required.length;at+=spacing){
+        const hint=remainingRouteLines(course.lines,offsets,at)[0]?.[0];
+        if(hint && distM(points.at(-1),hint)>60)points.push(hint);
+      }
+      start=end;
+    }
+    realLegs.push(points.length-1);
+    points.push(stop);
+  }
+  const plan=await planRoadRoute(points,false,true,course.avoidTolls);
+  if(!plan.lines?.length || plan.lines.length!==points.length-1)return null;
+  const bounds=routeOffsets(plan.lines);
+  const synthetic=new Set(bounds.flatMap((line,i)=>realLegs.includes(i)?[]:[line.at(-1)]));
+  plan.steps=plan.steps.filter(s=>!synthetic.has(s.meters)||!/^DestinationReached|^Start/.test(s.type));
+  const directions=await buildDirections(here,required,plan,true,preferences);
+  if(directions)directions.realLegs=realLegs;
+  return directions;
 }
 
 async function recoverDirections(fix, remaining, throughStops, preferences) {
@@ -886,6 +925,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [hasLiveLocation, setHasLiveLocation] = useState(false);
   const [locatingStartup, setLocatingStartup] = useState(false);
   const knownRoads = useRef(new Set());
+  const [coverageTick,refreshCoverage]=useState(0);
   const junctionRollout = useRef({ lines: null, tiles: new Map(), checked: new Map(), generation: 0, cursor: 0, active: false });
   const {prefs,save:savePrefs,progress:saveProgress,star}=useExperience(trailKey);
   const rest=useRef({ms:0}),commute=useRef(false);
@@ -1059,6 +1099,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const lastRecordedTime = useRef(0);
   const readLocationBatches = useRef(new Set());
   const foregroundBuffer = useRef([]);
+  const safetyFixes=useRef([]);
+  const lastBackgroundFix=useRef(0);
   const recovering = useRef(true);
   const pausedMs = useRef(0);
   const recoveredSession = useRef(null);
@@ -1083,7 +1125,17 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     });
   }, []);
   useEffect(() => {
-    const listener = AppState.addEventListener('change', state => { if (state !== 'active') persistForeground(); });
+    const listener = AppState.addEventListener('change', state => {
+      if(state==='active')return;
+      persistForeground();
+      // Checkpoint the unconsumed tail before suspension. It is replayed by
+      // timestamp, like any other batch, even if a native batch arrives later.
+      if(!ridingRef.current || finishingRideRef.current || !safetyFixes.current.length)return;
+      const tail=safetyFixes.current.slice();
+      const key=rideLocationKey(rideStartedAt.current)+':batch:safety:'+tail.at(-1).timestamp;
+      backgroundWrites=backgroundWrites.then(()=>AsyncStorage.setItem(key,JSON.stringify(tail)))
+        .catch(()=>setRecordingNotice('Checkpoint failed · check device storage'));
+    });
     return () => { listener.remove(); persistForeground(); };
   }, [persistForeground]);
   const [pendingRideSave, setPendingRideSave] = useState(null);
@@ -1109,6 +1161,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const statsRef = useRef({ seconds: 0, meters: 0, speed: 0, top: 0 });
   const rideLineRef = useRef([]);
   const discoveryBreaks = useRef([]);
+  const recordingBreaks=useRef([]);
 
   // route drawing
   const [drawing, setDrawing] = useState(false);
@@ -1437,12 +1490,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (state === 'active') void refreshRouteNotices();
     });
     return () => { clearInterval(timer); subscription.remove(); };
-  }, [accountId, refreshRouteNotices]);
+  }, [accountId, refreshRouteNotices, requestSocial]);
 
   useEffect(() => {
     if (!accountId) return;
-    const openResponse = (response) => {
+    const openResponse = async (response) => {
       const data = response?.notification.request.content.data;
+      if(!await currentNotice(data,accountId,requestSocial).catch(()=>false)||!active)return;
       if(data?.kind==='directMessage' && data.owner===accountId && typeof data.peer==='string')setPendingDirect({id:data.peer,direct:true,key:response.notification.request.identifier});
       else if(data?.kind==='rideReminder' && data.owner===accountId) setPendingRoomNotice({id:data.roomId,name:'Group',openRide:true});
       else if (data?.kind === 'friendRequest') setPendingFriendNotice(true);
@@ -1461,7 +1515,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (active) openResponse(response);
     }).catch(() => {});
     return () => { active = false; subscription.remove(); };
-  }, [accountId, refreshRouteNotices]);
+  }, [accountId, refreshRouteNotices, requestSocial]);
 
   useReminders(accountId,requestSocial,libraryView);
   const canPromptForSocialAlerts = libraryView === 'friends' || libraryView === 'shareRoute' ||
@@ -1498,8 +1552,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         if (!active || !permission.granted) return;
         const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: pushProjectId });
         if (!active) return;
-        await requestSocial('routePush:register', { token });
-        await AsyncStorage.setItem(`joyryde.route-push:${accountId}`, token);
+        await registerPush(AsyncStorage,accountId,token,requestSocial,()=>active);
       } catch {
         // Retry when the app returns to the foreground or a social screen opens.
       } finally {
@@ -1588,12 +1641,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     setAvoidExploreTolls(value);setAvoidDirectionTolls(value);
     AsyncStorage.setItem(tollKey,value?'1':'0').catch(()=>Alert.alert('Could not save toll preference'));
   };
+  const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
   const previousRoads=useRef(null);
   useEffect(()=>{
-    const n=knownRoads.current.size;
+    const n=rankRoads;
     const old=previousRoads.current;previousRoads.current=n;
     if(riding&&old!=null&&rideUnlocks.current.size&&Math.floor(n/100)>Math.floor(old/100))setRecordingNotice(Math.floor(n/100)*100+' road sections unlocked');
-  },[trail,riding]);
+  },[rankRoads,riding]);
   const navigationRevision = useRef(0);
 
   useEffect(() => {
@@ -1658,8 +1712,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const fix=navigationFix.current;
       if (!fix || fix===last || fix.accuracy>40 || Date.now()-fix.timestamp>8000) return;
       const previous=courseProgress.current.get(revision) ?? 0;
-      const span=last ? Math.max(100,(fix.timestamp-last.timestamp)*0.055) : 250;
-      const match=locateOnRoute(fix.point,sharedCourse.lines,courseOffsets,previous,last ? span : Infinity,fix);
+      const span=last ? Math.max(100,(fix.timestamp-last.timestamp)*0.055) : 400;
+      const match=locateOnRoute(fix.point,sharedCourse.lines,courseOffsets,previous,span,fix);
       if(match.distance<=55) {
         courseProgress.current.set(revision,Math.max(previous,match.meters));
         last=fix;
@@ -1688,7 +1742,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     let remaining = remainingStops;
     // Prefer the ordered leg boundary when several stops use the same junction.
     const stopPositions=remaining.slice(0,-1).map((stop,i)=>{
-      const leg=activeLines.length-remaining.length+i;
+      const leg=navigation.realLegs?.[i]??(activeLines.length-remaining.length+i);
       const edge=activeLines[leg]?.at(-1);
       return edge && distM(edge,stop)<=50 ? {meters:activeOffsets[leg].at(-1),distance:distM(edge,stop)}
         : locateOnRoute(stop,activeLines,activeOffsets,0,Infinity);
@@ -1723,7 +1777,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         setRerouteStatus('Finding a new route…');
         try {
           const requestedStops = remaining;
-          const updated = await recoverDirections(fix, requestedStops, throughStops, directionPreferences);
+          const updated = sharedCourse
+            ? await courseDirections(point,sharedCourse,courseProgress.current.get(roomRide.revision)||0,requestedStops,directionPreferences)
+            : await recoverDirections(fix, requestedStops, throughStops, directionPreferences);
           if (!active || revision !== navigationRevision.current) return;
           const latest = navigationFix.current;
           const drift = latest ? distM(latest.point,point) : Infinity;
@@ -1767,7 +1823,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       active = false;
       clearInterval(timer);
     };
-  }, [activeLines, activeOffsets, arrived, remainingStops, throughStops, directionPreferences]);
+  }, [activeLines, activeOffsets, arrived, remainingStops, throughStops, directionPreferences,sharedCourse,roomRide?.revision]);
   const [savingRoute, setSavingRoute] = useState(false);
   const savingRouteRef = useRef(false);
 
@@ -1848,7 +1904,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     let active = true;
     const processTile = async () => {
       const state = junctionRollout.current;
-      if (!active || state.active || !discoveryAllowed.current || AppState.currentState !== 'active') return;
+      if (!active || state.active || historyStatus!=='ready' || !discoveryAllowed.current || AppState.currentState !== 'active') return;
       state.active = true;
       const revision = discoveryRevision.current;
       try {
@@ -1869,15 +1925,17 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         for (let index = 0; index < keys.length; index += 1) {
           const key = keys[state.cursor % keys.length];
           state.cursor = (state.cursor + 1) % keys.length;
+          if(!supportedCell(key))continue;
           const checked = state.checked.get(key);
           if (checked?.generation === state.generation || checked?.retryAt > Date.now()) continue;
 
+          state.lastKey=key;
           let tile;
           try {
             tile = await loadJunctionTile(key);
             if (!active || !discoveryAllowed.current || revision !== discoveryRevision.current) return;
             if (!tile) {
-              state.checked.set(key, { retryAt: Date.now() + 3600_000 });
+              state.checked.set(key, { issue:'missing',retryAt: Date.now() + 3600_000 });
               return;
             }
             const {ids, repairs} = verifyJunctionTile(state.tiles, tile, riding ? null : state.traces);
@@ -1941,7 +1999,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             await write;
             state.checked.set(key, { generation: state.generation });
           } catch {
-            state.checked.set(key, { retryAt: Date.now() + 120_000 });
+            state.checked.set(key, { issue:'offline',retryAt: Date.now() + 120_000 });
           }
           return;
         }
@@ -1949,6 +2007,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         // Leave saved trails available for the next processing interval.
       } finally {
         state.active = false;
+        if(active && state.lastChange!==state.checked.get(state.lastKey)){
+          state.lastChange=state.checked.get(state.lastKey);
+          refreshCoverage(t=>t+1);
+        }
       }
     };
     void processTile();
@@ -1957,7 +2019,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       active = false;
       clearInterval(timer);
     };
-  }, [discoveryChoice, trailLoaded, verificationKey, riding, trailKey]);
+  }, [discoveryChoice, trailLoaded, verificationKey, riding, trailKey,historyStatus]);
 
   const updateRides = useCallback((change) => {
     const write = rideWrites.current.then(async () => {
@@ -2178,7 +2240,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const previousTime = lastRecordedTime.current;
       const previousPoint = lastPtRef.current;
       const separated = recording && previousPoint && (loc.timestamp-previousTime>15000 ||
-        distM(previousPoint,pt)>Math.max(200,(loc.timestamp-previousTime)*0.085+30));
+        distM(previousPoint,pt)>Math.max(65,(loc.timestamp-previousTime)*0.085+30));
       if (separated) {
         flushSamples();
         lastPtRef.current = null;
@@ -2213,7 +2275,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
 
       if (!prev || distM(prev, pt) >= 10) {
         if (ridingRef.current) {
-          if (prev && distM(prev, pt) <= 200) statsRef.current.meters += distM(prev, pt);
+          if (prev) statsRef.current.meters += distM(prev,pt);
+          else if(rideLineRef.current.length)recordingBreaks.current.push(rideLineRef.current.length);
           if (!prev || !eligible) discoveryBreaks.current.push(rideLineRef.current.length);
           rideLineRef.current.push(pt);
         }
@@ -2348,6 +2411,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 }
               }
             }
+            if(backgroundRideRef.current && ridingRef.current && !recovering.current && !finishingRideRef.current &&
+                accuracy>0 && accuracy<=30 && location.timestamp>=rideStartedAt.current && location.timestamp>lastRecordedTime.current){
+              safetyFixes.current.push({timestamp:location.timestamp,coords:location.coords,rideId:rideStartedAt.current,
+                discoveryEnabled:discoveryAllowed.current && permittedFix(location,discoveryStart.current,rideStartedAt.current)});
+              if(safetyFixes.current.length>100)safetyFixes.current.shift();
+            }
             if (!backgroundRideRef.current && !recovering.current) {
               if (ridingRef.current && location.timestamp > lastRecordedTime.current && accuracy > 0 && accuracy <= 30) {
                 foregroundBuffer.current.push({ timestamp: location.timestamp, coords: location.coords, discoveryEnabled:discoveryAllowed.current, alreadyProcessed: true });
@@ -2378,17 +2447,24 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     await backgroundWrites;
     const keys = (await AsyncStorage.getAllKeys()).filter((key) =>
       (key === prefix || key.startsWith(`${prefix}:batch:`)) && !readLocationBatches.current.has(key));
-    if (!keys.length) return;
-    const entries = await AsyncStorage.multiGet(keys);
+    const entries = keys.length?await AsyncStorage.multiGet(keys):[];
     if (startedAt !== rideStartedAt.current || !ridingRef.current) return;
     const batch = readBatches(entries, readLocationBatches.current);
-    batch.locations.forEach(fix=>onLocation({...fix, discoveryEnabled:fix.discoveryEnabled===true}));
+    const merged=combineFixes(batch.locations,safetyFixes.current,startedAt,lastRecordedTime.current,Date.now(),finishingRideRef.current);
+    for(const fix of batch.locations)if(!fix.rideId && fix.coords.accuracy>0 && fix.coords.accuracy<=30)
+      lastBackgroundFix.current=Math.max(lastBackgroundFix.current,fix.timestamp);
+    safetyFixes.current=merged.pending;
+    if(merged.journal.length){
+      foregroundBuffer.current.push(...merged.journal);
+      persistForeground();
+    }
+    merged.locations.forEach(fix=>onLocation({...fix, discoveryEnabled:fix.discoveryEnabled===true}));
     batch.keys.forEach(key => readLocationBatches.current.add(key));
     if (batch.partial) {
       rideMatchingFailed.current = true;
       Alert.alert('Partial recording', 'Some GPS samples were unreadable. The rest of the ride was retained.');
     }
-  }, [onLocation]);
+  }, [onLocation,persistForeground]);
 
   const consentReady = discoveryChoice !== undefined;
   useEffect(() => {
@@ -2397,6 +2473,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     recovering.current = true;
     setRecoveryFailed(false);
     (async () => {
+      await reconcileRecorder(AsyncStorage,trailKey,async()=>{
+        if(Platform.OS==='ios' && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)){
+          await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
+          if(alive)setRecordingNotice('Previous recording paused · saved for its rider');
+        }
+        await backgroundWrites;
+      });
+      if(!alive)return;
       const [raw, draft] = await Promise.all([AsyncStorage.getItem(ACTIVE_RIDE_KEY), AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY)]);
       if (!alive) return;
       const session = raw ? JSON.parse(raw) : null;
@@ -2467,14 +2551,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     let ticks = 0, reading = false;
     const id = setInterval(() => {
       ticks++;
-      if (!backgroundRideRef.current && ticks % 2 === 0) persistForeground();
+      if (ticks % 2 === 0 && foregroundBuffer.current.length) persistForeground();
       if (latestSpeed.current && Date.now() - latestSpeed.current.timestamp > LIVE_SPEED_MAX_AGE_MS) setLiveSpeed(null);
       if (backgroundRideRef.current && !reading && ticks % 3 === 0 && AppState.currentState === 'active') {
         reading = true;
         const startedAt=rideStartedAt.current;
         void drainBackground().then(async()=>{
           // If iOS revoked the task mid-ride, use the foreground journal immediately.
-          if (ticks%15 || Date.now()-Math.max(lastRecordedTime.current,startedAt)<12000) return;
+          if (ticks%15 || Date.now()-Math.max(lastBackgroundFix.current,startedAt)<12000) return;
           const registered=await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
           if (!registered && ridingRef.current && !finishingRideRef.current && rideStartedAt.current===startedAt) {
             backgroundRideRef.current=false;
@@ -2580,6 +2664,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     statsRef.current = { seconds: 0, meters: 0, speed: 0, top: 0 };
     rideLineRef.current = [];
     discoveryBreaks.current = [];
+    recordingBreaks.current=[];
+    safetyFixes.current=[];
+    lastBackgroundFix.current=startedAt;
     liveDiscoveryRef.current = { lines: [] };
     setLiveDiscoveryLines([]);
     lastPtRef.current = null;
@@ -2682,7 +2769,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       startedAt: rideStartedAt.current,
       date,
       seconds: Math.max(0, Math.floor((date - rideStartedAt.current - pausedMs.current - rest.current.ms) / 1000)),
-      line: rideLineRef.current, discoveryBreaks: discoveryBreaks.current,
+      line: rideLineRef.current, recordingBreaks:recordingBreaks.current, discoveryBreaks: discoveryBreaks.current,
       bikeId:rideBike.current?.id,bike:rideBike.current?.name||rideBike.current?.model,
       autoPausedMs:rest.current.ms,commute:commute.current,
       telemetry:telemetry.current, sessions:groupsAtFinish(sessions.current,statsRef.current.meters,date),
@@ -3053,6 +3140,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
   const openLocal=()=>{
     if(navigation){Alert.alert("End directions first");return}
+    if(currentPoint.current&&!coveredPoint(currentPoint.current)){
+      Alert.alert('Suburb discovery','Street-by-street scans are available in indexed Australian suburbs. You can still record rides and plan routes here.');return;
+    }
     if(!currentPoint.current||!junctionTilesEnabled||discoveryChoice!==true){
       Alert.alert('Suburb discovery',!currentPoint.current?'Wait for a GPS fix and retry.':'Road discovery needs to be enabled and indexed roads available.');return;
     }
@@ -3118,7 +3208,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const openRoomRide = (id, details, share, viaMeetup = false) => {
-    const route = sharedRoutePayload(details.route);
+    const route = sharedRoutePayload(details.route,true);
     if (!route) return Alert.alert('Route unavailable', 'Ask the organiser to repost this ride.');
     armed.current = null;
     automaticAttempt.current = null;
@@ -3142,7 +3232,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }
   const catchUpToRoomRider = async (id, details, share, pin) => {
     if (savingRouteRef.current || catchingUp.current || navigating || finishingRideRef.current) return;
-    const route = sharedRoutePayload(details.route);
+    const route = sharedRoutePayload(details.route,true);
     if (!route) return;
     automaticAttempt.current=null;
     catchingUp.current = true;
@@ -3363,7 +3453,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
     const here = activeRoom && (!navigationFix.current || Date.now()-navigationFix.current.timestamp>10000)
       ? null : activeRoom ? navigationFix.current.point : currentPoint.current;
-    const route = sharedRoutePayload(plan.route);
+    const route = sharedRoutePayload(plan.route,true);
     const meetup = groupMeetup(plan, route)?.point;
     if (!here || !meetup) {
       Alert.alert('Meetup directions unavailable', 'Wait for a GPS fix and try again.');
@@ -3542,15 +3632,16 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const planned = !route.activeRoom && route.plannedRoute?.steps?.length && route.plannedRoute.lines===route.lines && route.waypoints?.length>1 && distM(here, route.waypoints[0]) <= 50
         ? route.plannedRoute : undefined;
       const groupPreferences = route.activeRoom ? { ...preferences, mode: route.mode, avoidTolls: route.avoidTolls } : preferences;
-      const directions = await buildDirections(here, remaining, planned, Boolean(route.loop) || remaining.length > 1, groupPreferences);
+      const publicPlan=route.activeRoom && !joinPoint && matchedProgress===0 && distM(here,route.lines[0][0])<=75 && coursePlan(route);
+      const directions = route.activeRoom && !publicPlan
+        ? await courseDirections(here,route,matchedProgress,joinPoint?remaining.slice(1):remaining,groupPreferences)
+        : await buildDirections(here,remaining,publicPlan||planned,Boolean(route.loop)||remaining.length>1,groupPreferences);
       if (revision !== navigationRevision.current) return;
       if (!directions) {
         if (route.activeRoom?.automatic) throw new Error('Route unavailable');
         Alert.alert('Directions unavailable', 'No turn instructions were returned for this route.');
         return;
       }
-      // A temporary link back onto the group route is not a required stop.
-      if (joinPoint) directions.remaining = remaining.slice(1);
       if (route.activeRoom && !await checkCurrentPlan(route.activeRoom)) return;
       if (route.activeRoom?.automatic && AppState.currentState!=='active') return;
       if (route.activeRoom?.depart && revision === navigationRevision.current && !finishingRideRef.current) {
@@ -3975,7 +4066,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const openSocialAccount = () => {
-    if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
+    if (ridingRef.current || finishingRideRef.current || pendingRideSave || recovering.current || interrupted) {
       Alert.alert('Finish your ride first', 'Save your ride before signing in.');
       return;
     }
@@ -4011,7 +4102,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   };
 
   const openRide = (ride) => {
-    const lines = splitRecordedPath(ride.line);
+    const lines = splitRecordedPath(ride.line,ride.recordingBreaks);
     if (!lines.length) {
       Alert.alert('No recorded path', 'This ride has too few connected GPS points to show on the map.');
       return;
@@ -4073,7 +4164,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 14],
   };
 
-  const rankRoads = junctionTilesEnabled ? junctionCount : knownRoads.current.size - junctionCount;
+
   const progressReady = Boolean(trailLoaded && (!accountId || shelf.data) && historyStatus==='ready');
   const progressXP = useProgression({owner:trailKey,rides,legacy:shelf.data?.legacy,roads:rankRoads,
     prefs,friendCount,save:savePrefs,ready:progressReady,request:accountId ? requestSocial : null});
@@ -4094,7 +4185,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     if (page==='account') {
-      if (ridingRef.current || finishingRideRef.current || pendingRideSave) {
+      if (ridingRef.current || finishingRideRef.current || pendingRideSave || recovering.current || interrupted) {
         Alert.alert('Finish your ride first', 'Save your ride before opening Account.');
         return;
       }
@@ -4548,7 +4639,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <Text style={[styles.bannerText, { color: '#ff8ccc' }]}>
               {new Date(selectedRide.date).toLocaleDateString()} · Recorded GPS path
             </Text>
-            {selectedRide.unlockCount != null && <Text style={styles.rowDetail}>{selectedRide.unlockCount} new road sections{selectedRide.unlocksIncomplete ? ' (partial)' : ''}</Text>}
+            {selectedRide.unlockCount != null && <Text style={styles.rowDetail}>{rideRoads(selectedRide)??'–'} {selectedRide.junctionVerification?'verified':'new'} road sections{selectedRide.unlocksIncomplete ? ' (partial)' : ''}</Text>}
             <Pressable accessibilityRole="button" style={styles.retryButton} onPress={returnToRideRecap}>
               <Text style={styles.retryText}>Back to recap</Text>
             </Pressable>
@@ -4651,7 +4742,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         )}
         {explore&&local.open&&!navigation&&!routePreview&&!rideEndPrompt&&<Suburbs local={local} close={()=>{loopTicket.current++;local.close();if(!exploreLoops.length)generateLoops()}} plan={planArea} format={formatDistance} here={currentPoint.current} dist={distM} planning={planningArea} avoid={avoidExploreTolls}/>}
         {explore && !local.open && !navigation && !routePreview && !rideEndPrompt && (
-          <Loops suburbs={openLocal} modes={loopModes} items={exploreLoops} pick={previewLoop} format={formatDistance} loading={findingLoops}
+          <Loops coverage={currentPoint.current&&!coveredPoint(currentPoint.current)?coverageMessage('unsupported'):'Road XP and suburb scans cover indexed areas of Australia.'} suburbs={openLocal} modes={loopModes} items={exploreLoops} pick={previewLoop} format={formatDistance} loading={findingLoops}
             message={loopMessage} refresh={generateLoops} avoid={avoidExploreTolls} close={()=>setExplore(false)} regions={openExploration}/>
         )}
         {!riding && !rides.length && firstRideHint && !explore && !exploration && !drawing && !routePreview &&
@@ -4927,7 +5018,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RideShare backRef={nestedBack} zones={zones} ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
+            <FriendsPanel accountId={accountId} onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
               roomRideTools={{
                 pinEnabled: revision => pinChoices[accountId + '/' + revision] ?? true,
                 setPinEnabled: rememberPinChoice,
@@ -4978,8 +5069,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
-            <RideRecap returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
-              ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} next={openLocal} areas={prefs.areas} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
+            <RideRecap verification={junctionRollout.current} coverageTick={coverageTick} verifying={discoveryChoice===true} returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
+              ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} next={openLocal} areas={prefs.areas} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(rides.find(r=>rideKey(r)===rideKey(recapRide))??recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
           ) : libraryView === 'rides' && historyStatus !== 'ready' ? (
             <StateCard title={historyStatus === 'error' ? 'Couldn’t read history' : 'Loading rides…'}
               loading={historyStatus === 'loading'} retry={historyStatus === 'error' ? () => { setHistoryStatus('loading'); retryHistory(n => n+1); } : null} />
@@ -5635,8 +5726,8 @@ function rideSections(rides) {
 }
 
 function rideArtwork(ride, zones = [],includeMask=false) {
-  const lines = publicLines(zones, splitRecordedPath(ride.line));
-  if(includeMask)lines.unshift(...splitRecordedPath(ride.line));
+  const lines = publicLines(zones, splitRecordedPath(ride.line,ride.recordingBreaks));
+  if(includeMask)lines.unshift(...splitRecordedPath(ride.line,ride.recordingBreaks));
   if (!lines.length) return [];
   const [origin, latitude] = lines[0][0];
   const projected = lines.map((line) => line.map(([lon, lat]) => [
@@ -6121,11 +6212,15 @@ function QuickStory({ride,zones}){
    </View>
   </>
 }
-function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
+function RideRecap({ verification, coverageTick, verifying, returnGroup, next,areas,legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
   const [editing, setEditing] = useState(false);
   const [page, setPage] = useState('summary');
   const rewards = useRideRewards(ride, rides, owner, legacy, rideRank);
   const gained = rewards.end - rewards.start;
+  const roadCount=rideRoads(ride);
+  const evidence=useMemo(()=>ride.junctionVerification?indexJunctionTrails(ride.unlockLines??[]):null,[ride.junctionVerification,ride.unlockLines]);
+  const status=useMemo(()=>evidence?.size?coverageMessage(!verifying?'paused':coverageStatus(evidence.keys(),verification)):'',
+    [evidence,verification,coverageTick,verifying]);
   useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); }
     : page !== 'summary' ? () => setPage('summary') : null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -6144,7 +6239,7 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
     }
   };
   const paths = React.useMemo(() => rideArtwork(ride), [ride]);
-  const lines = React.useMemo(() => splitRecordedPath(ride.line), [ride.line]);
+  const lines = React.useMemo(() => splitRecordedPath(ride.line,ride.recordingBreaks), [ride.line,ride.recordingBreaks]);
   const hasDistance = Number.isFinite(ride.meters);
   const hasDuration = Number.isFinite(ride.seconds);
   const top = Number.isFinite(ride.top) ? formatSpeed(ride.top) : 'Unavailable';
@@ -6173,7 +6268,7 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
         <ScrollView horizontal><Choices items={bikes.map((b,i)=>(i+1)+' · '+(b.name||b.model))} current={bikes.map((b,i)=>b.id===ride.bikeId?(i+1)+' · '+(b.name||b.model):null)} choose={x=>{const bike=bikes[parseInt(x,10)-1];assign(ride,bike.id===ride.bikeId?null:bike)}}/></ScrollView>
       </View>}
       <Insights key={ride.startedAt} ride={ride} formatSpeed={formatSpeed} clock={fmtTime} zones={zones} rides={rides} owner={owner}/>
-      {requestSocial&&ride.owner===owner&&ride.sessions?.map(session=><Results key={session.revision} request={requestSocial} session={session} summary pending={ride.discoveryPending}/>)}
+      {requestSocial&&ride.owner===owner&&ride.sessions?.map(session=><Results key={session.revision} request={requestSocial} session={session} recording={String(ride.startedAt??ride.date)} summary pending={ride.discoveryPending}/>)}
       {requestSocial && ride.groupRides?.length > 0 && (
         <GroupRideRecap key={ride.startedAt} groups={ride.groupRides} requestSocial={requestSocial} />
       )}
@@ -6208,14 +6303,14 @@ function RideRecap({ returnGroup, next,areas,legacy,replan,pin,bikes,assign,zone
         </View>
         <View style={{gap:5}}>
           <View style={styles.recapEarnings} accessibilityLiveRegion="polite">
-            {Number.isFinite(ride.unlockCount) && <Text style={styles.recapRoads}>
-              +{ride.unlockCount.toLocaleString()} new road {ride.unlockCount===1?'section':'sections'}
+            {ride.unlockCount!=null && Number.isFinite(roadCount) && <Text style={styles.recapRoads}>
+              +{roadCount.toLocaleString()} {ride.junctionVerification?'verified':'new'} road {roadCount===1?'section':'sections'}
             </Text>}
             {gained>0 && <Text style={styles.recapXP}>+{gained.toLocaleString()} XP</Text>}
           </View>
           {ride.discoveryPending ? <Text style={ui.detail}>Matching new roads…</Text>
             : ride.unlocksIncomplete ? <Text style={ui.detail}>Some roads could not be matched.</Text>
-            : ride.junctionVerification && ride.unlockCount>0 && <Text style={ui.detail}>{Math.max(0,ride.roadsEnd-ride.roadsStart)} verified junction sections · XP updates as roads verify</Text>}
+            : status ? <Text style={ui.detail}>{status}</Text> : null}
           <RankProgress rank={rank}/>
         </View>
         {lines.length ? <Pressable accessibilityRole="button" accessibilityLabel="Open ride map and replay"
@@ -6246,7 +6341,7 @@ const HISTORY_SHARE_SIZE = 88;
 const HISTORY_SHARE_OFFSET = (HISTORY_SHARE_SIZE - RIDE_SHARE_SIZE) / 2;
 
 function HistoryRouteThumbnail({ ride, mapStyle, visible }) {
-  const lines = useMemo(() => splitRecordedPath(ride.line), [ride.line]);
+  const lines = useMemo(() => splitRecordedPath(ride.line,ride.recordingBreaks), [ride.line,ride.recordingBreaks]);
   const paths = useMemo(() => rideArtwork(ride), [ride.line]);
   const photo = ridePhotoUri(ride.photoFile);
   const [failedPhoto, setFailedPhoto] = useState(null);
@@ -6300,7 +6395,7 @@ function RideHistory({ filter,updateFilter,rides, selectedRide, onOpen, onMenu, 
               <Text style={styles.rowTitle}>{rideTitle(ride)}</Text>
               <Text style={styles.rowDetail}>{new Date(ride.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</Text>
               <Text style={styles.historyMetrics}>{formatDistance(ride.meters)}  ·  {fmtTime(ride.seconds)}</Text>
-              {ride.unlockCount != null && <Text style={styles.rowDetail}>{ride.unlockCount} new road sections{ride.unlocksIncomplete ? ' (partial)' : ''}</Text>}
+              {ride.unlockCount != null && <Text style={styles.rowDetail}>{rideRoads(ride)??'–'} {ride.junctionVerification?'verified':'new'} road sections{ride.unlocksIncomplete ? ' (partial)' : ''}</Text>}
             </View>
             <HistoryRouteThumbnail ride={ride} mapStyle={mapStyle} visible={visibleKeys.has(rideKey(ride))} />
           </Pressable>
@@ -6345,7 +6440,7 @@ function RideShareArtwork({ ride, paths, photo, size, onPhotoLoad, onPhotoError,
 }
 
 function PrivacyTrace({ride,zones,size,color}){
-  const n=splitRecordedPath(ride.line).length;
+  const n=splitRecordedPath(ride.line,ride.recordingBreaks).length;
   const all=rideArtwork(ride,exportZones(zones,ride.line),true);
   return <Svg width={size} height={size} viewBox="0 0 320 244">{all.map((points,i)=><Polyline key={i} points={points} fill="none" stroke={i<n?'#777780':color} strokeWidth={4}/>)}</Svg>
 }
@@ -6379,7 +6474,7 @@ function RideShare({ ride, onPhoto, zones, backRef }) {
   const remember=values=>{changed.current=true;AsyncStorage.setItem(templateKey,JSON.stringify({theme,format,colour,...values})).catch(()=>{})};
   const [format,setFormat]=useState('Square');
   const story=format==='Story';
-  const stats=statsFor(ride,formatDistance,formatSpeed);
+  const stats=statsFor({...ride,unlockCount:ride.unlockCount==null?null:rideRoads(ride)},formatDistance,formatSpeed);
   if(ride.bike)stats.push(['Bike',ride.bike]);
   const group=ride.sessions?.find(s=>s.name)?.name;
   if(group)stats.push(['Group',group]);
@@ -6584,7 +6679,31 @@ function PhotoCrop({size,story,aspect,initial,render,cancel,save}) {
   </Modal>;
 }
 
-function sharedRoutePayload(route) {
+// Persist only turns produced by the public meetup calculation. Turn coordinates
+// are indices into that geometry, never coordinates from a rider's approach.
+function courseTurns(lines,steps){
+  const vertices=new Map();
+  lines.forEach((line,i)=>line.forEach((p,j)=>vertices.set(p,[i,j])));
+  return steps?.flatMap(step=>{
+    const vertex=vertices.get(step.point);
+    return vertex ? [[...vertex,step.type||'',step.text]] : [];
+  });
+}
+function coursePlan(route){
+  if(!Array.isArray(route.turns)||!route.turns.length)return;
+  const offsets=routeOffsets(route.lines);
+  const steps=[];
+  for(const turn of route.turns){
+    if(!Array.isArray(turn))return;
+    const [i,j,type,text]=turn;
+    if(!Number.isInteger(i)||!Number.isInteger(j)||typeof type!=='string'||typeof text!=='string'||!text||text.length>600)return;
+    const meters=offsets[i]?.[j];
+    if(!Number.isFinite(meters)||meters<(steps.at(-1)?.meters??0))return;
+    steps.push({point:route.lines[i][j],meters,type,text});
+  }
+  return {lines:route.lines,seconds:route.seconds,steps};
+}
+function sharedRoutePayload(route,publicCourse=false) {
   if (!route || typeof route.name !== 'string' || !route.name.trim()) return null;
   const validPoint = (point) => Array.isArray(point) && point.length === 2 &&
     point.every(Number.isFinite) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 90;
@@ -6608,6 +6727,10 @@ function sharedRoutePayload(route) {
     avoidTolls: route.avoidTolls === true,
     mode: route.mode === 'explore' ? 'explore' : 'direct',
   };
+  if(publicCourse&&route.turns?.length&&coursePlan(route)){
+    shared.turns=route.turns;
+    if(JSON.stringify(shared).length>200000)delete shared.turns;
+  }
   return JSON.stringify(shared).length <= 200000 ? shared : null;
 }
 
@@ -6620,7 +6743,9 @@ async function prepareGroupRoute(source, meetup) {
   const stops = route.waypoints.slice(Math.max(0, meetupIndex) + 1);
   if (route.loop || distM(first, stops.at(-1)) < 50) stops[stops.length - 1] = meetup.point;
   const points = [meetup.point, ...stops];
-  const { lines, seconds, legs } = await planRoadRoute(points, false, stops.length > 1, route.avoidTolls);
+  const { lines, seconds, legs, steps } = route.mode==='explore' && points.length===2
+    ? await planDirectionsRoute(points[0],stops,false,{mode:'explore',avoidTolls:route.avoidTolls,unlockedLines:[]})
+    : await planRoadRoute(points, false, stops.length > 1, route.avoidTolls);
   if (!lines?.length || distM(lines[0][0], meetup.point) > 150) {
     throw new Error('Choose a meetup closer to an accessible road.');
   }
@@ -6630,8 +6755,8 @@ async function prepareGroupRoute(source, meetup) {
     waypointLabels: points.map((_,i)=>i===0?meetup.label:
       legs?.length===points.length-1 ? [...(legs[i-1].steps||[])].reverse().find(s=>s.name)?.name : null),
     originType: 'fixed', waypoints: points, lines, seconds, meters: routeOffsets(lines).at(-1).at(-1), loop: route.loop,
-    avoidTolls: route.avoidTolls, mode: 'direct',
-  });
+    avoidTolls: route.avoidTolls, mode: 'direct', turns:courseTurns(lines,steps),
+  },true);
   if (!result) throw new Error('Could not prepare this group route. Try a shorter route.');
   return result;
 }
@@ -6742,7 +6867,7 @@ function GroupRidePlan({ backRef, plan, requestSocial, onUpdate, onOpenRoute, on
   const pending = useRef(false);
   const [edit, setEdit] = useState(null);
   useNestedBack(backRef, edit ? () => setEdit(null) : null);
-  const route = sharedRoutePayload(plan.route);
+  const route = sharedRoutePayload(plan.route,true);
   const meetup = groupMeetup(plan, route);
   const departed = Date.parse(plan.departure_at) <= Date.now();
   const changePlan = async (action, args) => {

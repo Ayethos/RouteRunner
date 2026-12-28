@@ -1,10 +1,12 @@
+import {releasePush,retryRemovals} from './pushRegistration';
+import {sweepChat} from './chatState';
 import PrivacyLink from './PrivacyLink';
 import {purgeRider} from './riderPrivacy';
 import { SignatureLaunch, StaticLaunch } from './SignatureLaunch';
 import {watchInbox} from './Inbox';
 import { ink, ui, BackSurface, BackButton } from './Design';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, AccessibilityInfo, Alert, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
@@ -17,6 +19,7 @@ const GUEST_KEY = 'welcome-guest:v1';
 const SESSION_KEY = 'routerunner.refresh.v1';
 const purgePrefix = 'joyryde.pendingPurge:';
 async function finishPurge(id) {
+  await sweepChat(AsyncStorage,id,true);
   await purgeRider(AsyncStorage,SecureStore,FileSystem,id);
   await AsyncStorage.removeItem(purgePrefix+id);
 }
@@ -108,6 +111,18 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
   const [busy, setBusy] = useState(false);
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const writing = useRef(false);
+  const refreshing=useRef(null),currentSession=useRef(session);
+  currentSession.current=session;
+  const user=session?.user?.id;
+  useEffect(()=>{
+    const clean=()=>{
+      void retryRemovals(AsyncStorage,AUTH_URL,AUTH_KEY).catch(()=>{});
+      if(user)void sweepChat(AsyncStorage,user).catch(()=>{});
+    };
+    clean();
+    const listener=AppState.addEventListener('change',state=>{if(state==='active')clean()});
+    return ()=>listener.remove();
+  },[user]);
 
   useEffect(() => {
     let mounted = true;
@@ -155,23 +170,35 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
         clearTimeout(timer);
       }
     };
-    let result = await request(session.access_token);
-    if (result.status === 401 && refreshAllowed && !writing.current) {
-      writing.current = true;
-      setBusy(true);
-      try {
-        const refresh = await SecureStore.getItemAsync(SESSION_KEY, secureOptions);
-        if (!refresh) throw new Error('Sign in again to continue.');
-        const next = await authRequest('token?grant_type=refresh_token', { refresh_token: refresh });
-        if (next.user?.id !== userId) throw new Error('Your account changed.');
-        await SecureStore.setItemAsync(SESSION_KEY, next.refresh_token, secureOptions);
-        setSession(next);
-        result = await request(next.access_token);
-      } finally {
-        writing.current = false;
-        setBusy(false);
+    const check=()=>{
+      if(currentSession.current?.user?.id!==userId)throw Error('Your account changed.');
+      return currentSession.current.access_token;
+    };
+    const token=check();
+    let result=await request(token);
+    if (result.status===401 && refreshAllowed) {
+      if(check()===token && !refreshing.current && !writing.current){
+        writing.current=true;
+        setBusy(true);
+        refreshing.current=(async()=>{
+          const refresh=await SecureStore.getItemAsync(SESSION_KEY,secureOptions);
+          if(!refresh)throw Error('Sign in again to continue.');
+          check();
+          const next=await authRequest('token?grant_type=refresh_token',{refresh_token:refresh});
+          if(next.user?.id!==userId)throw Error('Your account changed.');
+          await SecureStore.setItemAsync(SESSION_KEY,next.refresh_token,secureOptions);
+          currentSession.current=next;
+          setSession(next);
+        })().finally(()=>{
+          refreshing.current=null;
+          writing.current=false;
+          setBusy(false);
+        });
       }
+      if(refreshing.current)await refreshing.current;
+      if(check()!==token)result=await request(check());
     }
+    check();
     return result;
   }, [session]);
 
@@ -458,14 +485,11 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
     writing.current = true;
     setBusy(true);
     try {
-      const pushKey = `joyryde.route-push:${session?.user?.id}`;
-      const token = await AsyncStorage.getItem(pushKey).catch(() => null);
-      if (token) {
-        await requestSocial('routePush:unregister', { token })
-          .then(() => AsyncStorage.removeItem(pushKey)).catch(() => {});
-      }
+      await releasePush(AsyncStorage,session.user.id,requestSocial);
+      void retryRemovals(AsyncStorage,AUTH_URL,AUTH_KEY).catch(()=>{});
       await SecureStore.deleteItemAsync(SESSION_KEY, secureOptions);
       if (session?.access_token) await authRequest('logout?scope=local', {}, session.access_token).catch(() => {});
+      currentSession.current=null;
       setSession(null);
       await enterGuestAfterSignOut();
     } catch {

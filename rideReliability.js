@@ -82,7 +82,9 @@ export function paceFactor(state, time, scheduled) {
 
 export function interceptMeters(pin,match,total) {
   if (!pin.moving || match.distance>55 || !Number.isFinite(match.meters) || !(total>0)) return null;
-  if (Number.isFinite(pin.bearing) && Number.isFinite(match.bearing) &&
+  if (![pin.bearing,match.bearing].every(x=>Number.isFinite(x)&&x>=0&&x<360) ||
+      !(match.distance>=0 && match.distance<=30) || match.meters<0 || match.meters>=total ||
+      !Number.isFinite(total) ||
       Math.abs((pin.bearing-match.bearing+540)%360-180)>70) return null;
   return Math.min(total,match.meters+450);
 }
