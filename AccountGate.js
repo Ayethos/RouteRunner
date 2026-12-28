@@ -636,6 +636,9 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
               {!accountOpen && mode && <Action disabled={busy} label="Try JOYRYDE as a guest" onPress={enterAsGuest} />}
             </>
           )}
+          {(!session && mode !== 'reset' && mode !== 'forgot') && (
+            <Text style={styles.detail}>By using JOYRYDE you agree to the Terms of Use.</Text>
+          )}
           <PrivacyLink />
         </ScrollView>
       </KeyboardAvoidingView>

@@ -10,10 +10,12 @@ import {
   View,
 } from 'react-native';
 import policy from './privacyPolicy.json';
+import terms from './termsOfUse.json';
 
-// Bundled mirror of the web policy so first launch and offline use work equally.
+// Both public documents are also available before sign-in and without coverage.
 export default function PrivacyLink() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(null);
+  const isTerms = open === 'terms';
   const link = {
     color: '#74D8FF',
     fontSize: 17,
@@ -26,14 +28,19 @@ export default function PrivacyLink() {
     );
   return (
     <>
-      <Pressable accessibilityRole="link" onPress={() => setOpen(true)}>
-        <Text style={link}>Privacy policy</Text>
-      </Pressable>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 24 }}>
+        <Pressable accessibilityRole="link" onPress={() => setOpen('privacy')}>
+          <Text style={link}>Privacy policy</Text>
+        </Pressable>
+        <Pressable accessibilityRole="link" onPress={() => setOpen('terms')}>
+          <Text style={link}>Terms of Use</Text>
+        </Pressable>
+      </View>
       {open && (
         <Modal
           visible
           animationType="slide"
-          onRequestClose={() => setOpen(false)}
+          onRequestClose={() => setOpen(null)}
         >
           <SafeAreaView style={{ flex: 1, backgroundColor: '#111115' }}>
             <View
@@ -52,17 +59,17 @@ export default function PrivacyLink() {
                   color: 'white',
                 }}
               >
-                Privacy policy
+                {isTerms ? 'Terms of Use' : 'Privacy policy'}
               </Text>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setOpen(false)}
+                onPress={() => setOpen(null)}
               >
                 <Text style={link}>Done</Text>
               </Pressable>
             </View>
-            <ScrollView contentContainerStyle={{ padding: 20 }}>
-              {policy.map(([type, copy], i) =>
+            <ScrollView key={open} contentContainerStyle={{ padding: 20 }}>
+              {(isTerms ? terms : policy).map(([type, copy], i) =>
                 type === 'h2' ? (
                   <Text
                     key={i}
@@ -74,7 +81,7 @@ export default function PrivacyLink() {
                       color: 'white',
                     }}
                   >
-                    {copy}
+                    {type === 'li' ? '• ' : ''}{copy}
                   </Text>
                 ) : (
                   <Text
@@ -87,10 +94,16 @@ export default function PrivacyLink() {
                       marginBottom: 14,
                     }}
                   >
-                    {copy}
+                    {type === 'li' ? '• ' : ''}{copy}
                   </Text>
                 ),
               )}
+              <Pressable
+                accessibilityRole="link"
+                onPress={() => setOpen(isTerms ? 'privacy' : 'terms')}
+              >
+                <Text style={link}>{isTerms ? 'Privacy policy' : 'Terms of Use'}</Text>
+              </Pressable>
               <Pressable accessibilityRole="link" onPress={email}>
                 <Text style={link}>Contact JOYRYDE support</Text>
               </Pressable>

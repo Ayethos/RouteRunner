@@ -1,139 +1,175 @@
 [
   [
     "p",
-    "Effective date: 29 December 2026\nOperator: Matthew Clark\nPrivacy and support contact: support@joyrydeapp.com"
+    "Effective 29 December 2026\nMatthew Clark, operator of JOYRYDE\nsupport@joyrydeapp.com"
   ],
   [
     "p",
-    "This policy explains how the operator of JOYRYDE handles information when you use the app and its account and support pages."
+    "This update explains group location sharing, chat and photos, rider encounters and what happens when you delete an account. This policy covers the JOYRYDE app and our account and support pages. You can ride as a guest. Online features such as map tiles, search and directions still send requests to service providers when you ride as a guest."
+  ],
+  [
+    "p",
+    "Before a group ride, check Share live location. The group pin switch starts on for a new plan, independently of Ghost Mode. You can switch it off before starting and still take part. Privacy zones hide live pins, but they do not stop ride recording or navigation."
   ],
   [
     "h2",
-    "Information we handle"
+    "Your account and rides"
   ],
   [
     "li",
-    "Accounts and profiles. If you register, we process your email address, account and sign-in information, and your chosen username. We sync profile display names, rank and XP. If you enable profile photo sharing, we upload a small version of the photo for review and display to friends and group members. Depending on sharing choices, your profile card and achievements can also be visible to other riders."
+    "Account and profile. We use your email, sign-in details and account ID to authenticate you, recover access and keep your data separate. We store your chosen username, profile name, rank, XP and achievement information. Other riders can use your handle to send friend requests. Friends and group members can see profile information, including a smaller version of a photo you choose to share. We review shared profile photos."
   ],
   [
     "li",
-    "Location, routes and rides. With location permission, JOYRYDE uses your position to show the map, provide directions and record an active ride. If you allow background location for recording, an active ride can continue recording with the screen locked. Ride history and related information such as route traces, timing, speed and recap photos are saved on your device. If you choose cloud backup, we store your discovered roads and road IDs with your account."
+    "Recording. With permission, we use precise GPS location to show your position, navigate and record rides. A recording can continue in the background or with the phone locked if permitted. Your phone stores routes, saved places such as Home and Work, ride traces, times, speeds, available elevation, ride summaries, recovery data and photos you add. We use these to resume interrupted rides, show your history and calculate progress."
   ],
   [
     "li",
-    "Search and discovery. When you request a search, route or Explore loop, we send the relevant search terms and location or route points to our mapping provider. If you enable road discovery, JOYRYDE sends GPS samples for road matching. In this version, new samples are collected only while recording a ride. Older versions could also collect samples with the map open. Turning discovery off pauses matching and retries. Previously authorised ride samples may be processed later when enabled. Unmatched samples may be queued on your device for retry. Discoveries and recent places may be stored locally."
+    "Road backup. If you choose to back up your map, we store discovered road coordinates and road identifiers under your account so you can restore them. They can reveal places you frequent. A backup of your roads is separate from your local ride history."
   ],
   [
     "li",
-    "Friends and safety reports. We store friend requests, accepted connections, blocks and reports. A report can contain the accounts involved, the reported handle, the reason, and timestamps. We use these records to investigate abuse and enforce our rules."
+    "Search, directions and Explore. We send search terms, relevant coordinates, stops and route preferences to Geoapify to find places and routes. Recent places can stay on your device. Map and road tile requests reveal the area you are viewing. Nearby suburb scans send a broad map area to the boundary service."
   ],
   [
     "li",
-    "Friend sharing. Ghost Mode is on by default. If you opt in during a ride, accepted friends can see a recent position. Updates pause during brief system interruptions and stop when you end the ride, go ghost, lock the phone or switch apps. JOYRYDE stores the latest shared position for this feature. Pins expire automatically, and a live session is not a history of your movements."
-  ],
-  [
-    "li",
-    "Group rides. Your group can see the shared route and your ride status. The group pin has its own switch, independent of Ghost Mode. With sharing on, members who join the current ride, including people who join late or RSVP without sharing a pin, can see a recent position within 500 metres of the meetup and during the ride or catch-up. Privacy zones suppress your pin. With background location permission the group pin can update while the screen is locked or another app is open. Turn off group sharing, leave the ride or end navigation to stop updates. Pins expire automatically. When you choose catch-up, the routing provider may receive a rider’s shared position or a point ahead on the group route as a destination."
-  ],
-  [
-    "li",
-    "Messaging and activity. Direct messages, group chats and activity can include text, photos, replies, reactions, timestamps, read status and temporary typing indicators. Recipients can see direct messages. Accepted members can see group history, the shared course, meetup, participants and shared ride summaries. Friends can see your shared posts. Avoid including private addresses in messages, images or shared routes."
-  ],
-  [
-    "li",
-    "Rider encounters. When you opt in and share your location, we use recent GPS samples and times to identify other participating riders nearby. Their profile information can appear in your recap and yours in theirs. Manage this choice in Settings. Hiding a pin does not erase an earlier encounter."
-  ],
-  [
-    "li",
-    "Privacy zones. Zones are stored on this phone. They suppress live pin updates inside the zone. A recent pin outside the zone can remain visible until it expires. Zones do not stop recording, search, navigation or authorised road matching and cannot obscure details inside photos or text."
-  ],
-  [
-    "li",
-    "Safety and moderation. We screen submissions for prohibited text and known removed images. Authorised moderators can review reported items, including the relevant photo and text, and remove content. We retain a fingerprint of removed images to help prevent identical reuploads. We do not give moderators general access to private conversations through the report inbox."
-  ],
-  [
-    "li",
-    "Notifications. If enabled, we use a device push token to deliver alerts such as invitations and message notices. Your device can display previews on the lock screen. You can change notification permissions in system settings."
-  ],
-  [
-    "li",
-    "Support and service operation. If you contact us, we handle the information you provide. Our service providers may also process technical information such as IP addresses, request timestamps, and error logs to deliver and protect their services."
+    "Road discovery. When enabled, JOYRYDE collects new road-matching samples during recording and sends GPS samples to Geoapify to identify roads. Unmatched samples can stay on your phone for retry after an interruption. Older versions could sample while the map was open. Turning discovery off pauses matching and retries. Previously authorised samples can be processed later when discovery is enabled."
   ],
   [
     "h2",
-    "How we use and share information"
-  ],
-  [
-    "p",
-    "We use this information to operate JOYRYDE, deliver navigation and recording, manage accounts and backups, show opted-in sharing, respond to support requests, prevent abuse, and maintain the service. Your username can be used to send you a friend request. Accepted friends can see your shared profile details and your live pin when you share. A guest can use the core map and recording features without creating an account."
+    "Who can see where you are"
   ],
   [
     "li",
-    "Supabase provides account authentication, database hosting, cloud backup and social features."
+    "Friends. Ghost Mode starts on. If you turn on friend sharing during a ride, accepted friends can see your recent location. Returning to Ghost Mode, ending the ride, locking your phone or switching apps stops friend updates. Skipping the confirmation prompt does not start sharing automatically."
   ],
   [
     "li",
-    "Expo and device notification services process push tokens and alert payloads for delivery."
+    "Groups. Group members can see the shared plan, meetup, attendance, ride status and, when available, approximate arrival time even if your pin is off. Members who join the current ride, including late arrivals and riders who RSVP without sharing their own pin, can see your shared pin. It can include direction of travel and whether you are moving."
   ],
   [
     "li",
-    "Australian Bureau of Statistics ArcGIS services receive a coarse search area for suburb scans."
+    "When the group pin is visible. With sharing on, it appears during the approach once you are within 500 metres of the meetup, during the group ride and during catch-up. With background permission it can update while your phone is locked or another app is open. A catch-up request can send the selected rider’s shared position or a point ahead on the route to Geoapify. Switch off group sharing, leave the ride or end group navigation to stop updates. Leaving a group ride does not change separate friend sharing."
   ],
   [
     "li",
-    "Resend helps deliver account emails such as verification and password reset messages."
+    "Older group invitations. If you accept an older invitation that asks you to join and share with active riders, that group can see your position while the app is open. Leave the live session to stop sharing."
   ],
   [
     "li",
-    "Geoapify provides place search, routing and road matching."
+    "Rider encounters. If you opt in and share with friends, we compare recent positions, accuracy and times with those of other participating riders. Your profiles can appear in each other’s recaps even if you are not friends. We save rider IDs against the ride. Your recap shows who you encountered without showing where you passed. Turning off encounters in Settings prevents new matches and does not erase earlier ones."
   ],
   [
     "li",
-    "OpenFreeMap serves the basemap, and Cloudflare hosts web pages and road tiles. Tile requests indicate the map areas being fetched."
-  ],
-  [
-    "li",
-    "When you export a ride image, you choose which app or recipient receives it. Their handling of the image is governed by their own terms and privacy practices."
-  ],
-  [
-    "p",
-    "Service providers may process data outside Australia depending on how their services are hosted. We may also disclose information where required by law or necessary to respond to a lawful request."
+    "Privacy zones. Your phone stores your zones. They suppress live pin updates and pause nearby encounters within the protected area. If sharing is enabled it can resume automatically when you leave. Hiding the zone circles on your map does not disable protection. A recent pin outside the zone can remain visible until it expires. Zones do not stop recording, route searches, authorised road matching or road backups. Check photos, labels, meetup points and routes before sharing them."
   ],
   [
     "h2",
-    "Controls and choices"
+    "Messages, photos and participation"
   ],
   [
     "li",
-    "Change location and photo permissions in your device settings. Disabling location limits map positioning, directions and recording."
+    "Friends and groups. We store requests, connections, blocks, membership, roles, notification choices and invitations. If you share a route, its recipients can see the plan and stops. Accepted members can see group history, including earlier messages. Group recaps can show participants, times, distance, road counts and shared photos. Joining or leaving does not erase other members’ copies."
   ],
   [
     "li",
-    "Turn off discovery in JOYRYDE’s Privacy settings to pause road matching and retries. Use Ghost Mode to stop friend sharing, use the group pin switch for group rides, and manage photo sharing in Profile."
+    "Conversations and posts. We store direct and group messages, photos, replies, reactions, posts, comments, timestamps and read status to deliver them and show activity. We also use short-lived typing indicators. Direct messages are available to participants while they are friends. Removing a friend can stop access without deleting the stored conversation. Friends can see your shared posts. People who receive content can copy it."
   ],
   [
     "li",
-    "Remove or block other riders in Friends. Blocking removes the connection and prevents new requests while the block is active."
+    "Notifications. If enabled, we use a push token linked to your account, alert text and routing information such as a group or invitation ID. Your device can show alerts on its lock screen. You can mute a group or disable alerts in device settings."
   ],
   [
     "li",
-    "Delete individual rides through Ride History or delete your account from Account. Deleting a ride does not remove roads you discovered on that ride."
+    "Moderation and support. We screen submissions for prohibited text and previously removed images. Reports can include account details, the reported item, reason and time. Authorised moderators can inspect the reported content and remove violations. The report inbox does not provide general access to private chats. We retain a digital fingerprint of removed images to prevent identical uploads. We use support requests and technical information to resolve problems, protect accounts and investigate abuse."
   ],
   [
     "h2",
-    "Retention and deletion"
+    "Providers and overseas processing"
   ],
   [
     "p",
-    "Your account, backup, social content and shared contributions are stored while your account is active or until removed. Chat history may remain in a group after you leave it. A group can continue after its owner deletes their account. Deleting an account removes its messages, shared photos, activity, cloud road backup, profile, ride contributions and current plans organised by that account. The group and other members’ own messages can remain."
+    "We require providers handling personal information for JOYRYDE to protect it to at least the same standard described in this policy and required by Apple’s App Review Guidelines. This includes limiting use to the agreed purpose, restricting access and protecting information against misuse. We do not sell rider data or use it for cross-app advertising."
+  ],
+  [
+    "li",
+    "Supabase handles authentication, social features, account data and optional road backups. Our current database is hosted in Japan."
+  ],
+  [
+    "li",
+    "Resend delivers verification and password recovery emails. It stores email data in the United States. Its standard retention for email and delivery logs is 30 days, subject to the service plan."
+  ],
+  [
+    "li",
+    "Expo and device notification services, including Apple Push Notification service on iOS, process tokens and notification payloads to deliver alerts. Expo temporarily queues notification contents for delivery to the device notification service."
+  ],
+  [
+    "li",
+    "Geoapify processes searches, directions and road matching in the European Union. It logs request information including the request body, IP address, headers and time for security, usage totals and troubleshooting. It normally keeps successful request details for up to 24 hours. It may keep specific requests for up to two months when investigating suspected fraud or abuse."
+  ],
+  [
+    "li",
+    "OpenFreeMap serves map tiles from Germany and Finland. Routine logs are generally cleared after seven days. Error or security logs may include your IP address and security incident logs can last up to 30 days."
+  ],
+  [
+    "li",
+    "Cloudflare hosts our web pages and road tiles. For Australian suburb scans we request Australian Bureau of Statistics boundaries through Esri’s ArcGIS service."
   ],
   [
     "p",
-    "Signing out keeps account data separate on this phone. Account deletion also removes associated local history, saved places, routes, zones and discoveries on the device used to delete it. Older unassigned records are kept separate. Guest data, copies on other devices and content already downloaded, exported or copied by others are not remotely erased. You can clear remaining device data by removing the app and its data. Contact us if removal fails or an older record needs attention."
+    "These providers may process IP addresses, request times, technical headers and error logs to deliver and protect their services. Global networks and support teams can process information outside Australia in additional countries depending on routing and service configuration. Contact us for details. We may disclose information where required by law or to respond to a lawful request."
   ],
   [
     "p",
-    "Reports and limited operational records may be retained where reasonably needed for safety, dispute handling, security or legal obligations. Copies in service provider backups or logs may persist temporarily under their own retention schedules."
+    "When you export a ride to another app or send it to someone else, you choose the recipient. The receiving service’s own terms and privacy practices apply. Check your image, title and route preview first. Removing the start and finish of a trace cannot hide clues in a photograph or address."
+  ],
+  [
+    "h2",
+    "How long information stays"
+  ],
+  [
+    "li",
+    "Live positions. We update a latest position for each sharing session. Without a fresh update, the server stops showing a friend pin after 20 seconds, a current group pin after 12 seconds and a legacy group pin after 15 seconds. Visibility expires separately from storage. A stale record can remain until it is replaced or cleared by a session update, cleanup or account deletion. We use a short window of GPS samples for encounter matching and clear old samples during subsequent matching or session cleanup."
+  ],
+  [
+    "li",
+    "Chat on this phone. We save drafts, reply details and pending messages, including attached photos, separately by account and conversation. Each save allows recovery for 24 hours. Successful sends and discards clear the pending copy. Expired items are cleared when the app next checks that account or conversation, which can be later than 24 hours. Sent messages have a separate lifetime."
+  ],
+  [
+    "li",
+    "Account data. We keep your profile, backups, social content, encounter records and shared contributions while the account is active or until removed. Chat history can remain after you leave a group. Push delivery uses registrations refreshed within the last 90 days. An inactive registration may remain stored until replaced or removed."
+  ],
+  [
+    "li",
+    "Operational records. We keep reports, abuse prevention records and support correspondence as reasonably needed for safety, security, complaints and legal obligations. Provider backups and logs can persist temporarily after deletion. Retention varies by service and may be longer for security incidents."
+  ],
+  [
+    "h2",
+    "Your controls and deletion"
+  ],
+  [
+    "li",
+    "Manage location, background access, notifications and photo permissions in device settings. Without location access, live positioning, directions and recording are limited. You can still contact support."
+  ],
+  [
+    "li",
+    "Open Settings → Privacy & zones to manage discovery and zones. Manage encounters in Settings, profile photo sharing in Profile and live sharing through the separate friend and group controls."
+  ],
+  [
+    "li",
+    "Remove or block a rider in Friends. Blocking removes the friendship and prevents new requests while active. Report abusive content separately."
+  ],
+  [
+    "li",
+    "Delete a ride in Ride history. This does not erase discoveries, earlier shared content or group contributions. Signing out leaves local data separate from other accounts and Guest."
+  ],
+  [
+    "li",
+    "Choose Delete account in Account to remove your account, synced profile, road backup, messages, shared photos, activity, contributions and current plans you organised. A group can continue with other members and their messages."
+  ],
+  [
+    "li",
+    "Deletion also removes associated ride history, saved places, routes, photos, zones, discoveries and chat cache on the device used to delete the account. Older unassigned records stay separate. Guest data, data on other devices, saved exports and other people’s copies are not remotely erased. If cleanup fails or an older record needs attention, contact us."
   ],
   [
     "h2",
@@ -141,14 +177,14 @@
   ],
   [
     "p",
-    "Contact support@joyrydeapp.com to ask for access, request corrections or deletion, or raise a privacy complaint. We may need to confirm your identity. We’ll review your request and explain the outcome. If you’re in Australia and are unhappy with our response, you can contact the Office of the Australian Information Commissioner."
+    "Email support@joyrydeapp.com to request access, correction, deletion or a copy of this policy, or to make a privacy complaint. Tell us what happened and the outcome you want. Please leave out passwords and verification codes. We may verify your identity before releasing information. We will investigate and explain the outcome and any next steps. If you are in Australia and remain dissatisfied, you can contact the Office of the Australian Information Commissioner."
   ],
   [
     "h2",
-    "Changes to this policy"
+    "Changes"
   ],
   [
     "p",
-    "We’ll post changes here and update the effective date. For material changes, we’ll provide additional notice where appropriate."
+    "We will post updates here with a new effective date and give additional notice of material changes where appropriate. Our Terms of Use explain the riding and community rules."
   ]
 ]

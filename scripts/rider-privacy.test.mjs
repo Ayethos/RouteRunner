@@ -179,17 +179,25 @@ test('idle map and paused samples never enter the road matching queue', async ()
     [7],
   );
 });
-test('bundled privacy policy and website agree', async () => {
-  const page = await read('web/auth/privacy/index.html');
-  const copy = Array.from(
-    page.matchAll(/<(h2|p|li)>(.*?)<\/(?:h2|p|li)>/g),
-    ([, type, s]) => [
-      type,
-      s
-        .replaceAll('<br>', '\n')
-        .replace(/<[^>]+>/g, '')
-        .replaceAll('&amp;', '&'),
-    ],
-  );
-  assert.deepEqual(JSON.parse(await read('privacyPolicy.json')), copy);
-});
+for (const [slug, file] of [['privacy', 'privacyPolicy.json'], ['terms', 'termsOfUse.json']]) {
+  test('bundled ' + slug + ' and website agree', async () => {
+    const page = await read('web/auth/' + slug + '/index.html');
+    const other = slug === 'terms' ? 'privacy' : 'terms';
+    assert.ok(page.includes('href="../' + other + '/"'));
+    assert.ok(page.includes('mailto:support@joyrydeapp.com'));
+    assert.ok((await read('web/auth/support/index.html')).includes('href="../' + slug + '/"'));
+    assert.ok((await read('PrivacyLink.js')).includes("'./" + file + "'"));
+    const copy = Array.from(
+      page.matchAll(/<(h2|p|li)>(.*?)<\/(?:h2|p|li)>/g),
+      ([, type, s]) => [
+        type,
+        s
+          .replaceAll('<br>', '\n')
+          .replace(/<[^>]+>/g, '')
+          .replaceAll('&amp;', '&'),
+      ],
+    );
+    assert.ok(copy.length > 10);
+    assert.deepEqual(JSON.parse(await read(file)), copy);
+  });
+}
