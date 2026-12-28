@@ -1,3 +1,4 @@
+import { groupChannel, speedSample, routeEvidence, arrivalConfirmed, paceFactor, interceptMeters } from './rideReliability';
 import { acceptedFriends, roadXP, creditVerified } from './riderStats';
 import { underway, launchDelay, passedStop, resumeScore, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
@@ -246,7 +247,7 @@ function stoppedRidePrompt(stop, reading, now, arrived, navigating) {
 
 function liveSpeedSample(location, rideStart, now) {
   const { speed, accuracy } = location.coords;
-  if (!Number.isFinite(speed) || speed < 0 || !(accuracy > 0 && accuracy <= 30) ||
+  if (!Number.isFinite(speed) || speed < 0 || speed > 115 || !(accuracy > 0 && accuracy <= 30) ||
       !Number.isFinite(location.timestamp) || location.timestamp < rideStart ||
       now - location.timestamp > LIVE_SPEED_MAX_AGE_MS) return null;
   return { speed, timestamp: location.timestamp };
@@ -262,21 +263,26 @@ const PENDING_RIDE_SAVE_KEY = 'pending-ride-save:v1';
 const rideLocationKey = (startedAt) => `${ACTIVE_RIDE_KEY}:${startedAt}`;
 
 let backgroundWrites = Promise.resolve();
+let activeChannel;
 TaskManager.defineTask(BACKGROUND_TASK, async ({ data, error }) => {
   if (error || !data?.locations?.length) return;
   const write = backgroundWrites.then(async () => {
     const raw = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
     if (!raw) return;
     const session = JSON.parse(raw);
-    const locations = data.locations.filter((location) => location.timestamp >= session.startedAt);
+    const locations = data.locations.filter(location => location?.coords && Number.isFinite(location.timestamp) &&
+      location.timestamp >= session.startedAt && location.timestamp <= Date.now()+1000);
     if (!locations.length) return;
     const first = locations[0].timestamp;
     const last = locations.at(-1).timestamp;
     const key = `${rideLocationKey(session.startedAt)}:batch:${first}:${last}:${locations.length}`;
     await AsyncStorage.setItem(key, JSON.stringify(locations));
+    return {session, locations};
   });
   backgroundWrites = write.catch(() => {});
-  await write;
+  const recorded = await write;
+  // Network latency must never hold the location journal's write lock.
+  if (recorded) await activeChannel?.deliver(recorded.session, recorded.locations).catch(() => {});
 });
 
 // ---- Helpers -------------------------------------------------------------
@@ -415,6 +421,7 @@ async function matchRoads(samples) {
     });
     if (!response.ok) {
       const error = new Error('Road matching request failed');
+      error.status = response.status;
       error.permanentBatchFailure = response.status === 400 || response.status === 422;
       throw error;
     }
@@ -485,12 +492,12 @@ function locateOnRoute(point, lines, offsets, previous, windowMeters = 180, cour
       const distance = Math.hypot(ax + ratio * dx, ay + ratio * dy);
       const [start, end] = [offsets[lineIndex][index - 1], offsets[lineIndex][index]];
       const meters = start + ratio * (end - start);
-      if (course) {
+      if (course && Math.abs(meters - previous) <= windowMeters) {
         const score = resumeScore(distance,meters,previous,dx,dy,course);
-        if (score < (nearest.score ?? Infinity)) nearest = { distance, meters, score };
-      } else if (Math.abs(meters - previous) <= windowMeters && (distance < nearest.distance - 5 ||
+        if (score < (nearest.score ?? Infinity)) nearest = { distance, meters, score, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
+      } else if (!course && Math.abs(meters - previous) <= windowMeters && (distance < nearest.distance - 5 ||
           (distance <= nearest.distance + 5 && Math.abs(meters - previous) < Math.abs(nearest.meters - previous)))) {
-        nearest = { distance, meters };
+        nearest = { distance, meters, bearing:(Math.atan2(dx,dy)*180/Math.PI+360)%360 };
       }
       [ax, ay] = [bx, by];
     }
@@ -554,7 +561,8 @@ function routeTiming(offsets, legs) {
   });
 }
 
-function remainingTravelSeconds({ timing, seconds, totalMeters, progress }) {
+function remainingTravelSeconds({ timing, seconds, totalMeters, progress, pace = 1 }) {
+  seconds *= pace;
   if (!(seconds > 0) || !(totalMeters > 0)) return null;
   const scheduled = timing?.reduce((sum, segment) => sum + segment.seconds, 0);
   if (!(scheduled > 0) || timing.some((segment) => !Number.isFinite(segment.seconds) || segment.seconds < 0)) {
@@ -612,7 +620,7 @@ function recoveryCost(route, heading) {
   const angle = departureAngle(route.lines[0], heading);
   const reverse = route.steps.some(step => step.meters < 220 && /^TurnAround/.test(step.type));
   // A route starting backwards silently assumes the rider has already turned.
-  const penalty = angle > 120 ? 45 : reverse ? 20 : 0;
+  const penalty = angle > 120 ? 75 : reverse ? 55 : angle > 80 ? 12 : 0;
   return (Number.isFinite(route.seconds) ? route.seconds : Infinity) + penalty;
 }
 
@@ -1013,6 +1021,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const appliedRideBatches = useRef(new Set());
   const unstoredBatches = useRef(new Map());
   const retryMatchingAt = useRef(0);
+  const offlineFailures = useRef(0);
   const matchingActive = useRef(false);
   const [pendingMatches, setPendingMatches] = useState(0);
   const [matchingFailed, setMatchingFailed] = useState(false);
@@ -1094,6 +1103,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const [recoveryRetry, retryRecovery] = useState(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
+  const interruptedRef = useRef(false);
+  interruptedRef.current = interrupted;
+  const [interruptedGroup,setInterruptedGroup]=useState(false);
   const persistForeground = useCallback(() => {
     const samples = foregroundBuffer.current.splice(0);
     if (!samples.length) return;
@@ -1252,7 +1264,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return { ...roomMeetup, phase: 'arrived' };
   }, [roomMeetup, Boolean(navigation), navigation?.arrived]);
   const etaSeconds = navigating && roomRide?.phase === 'en_route' ? remainingTravelSeconds(navigation) : null;
-  const roomSync = useRoomRide(requestSocial, waitingRoom ?? roomRide, Boolean(waitingRoom || roomRideActive), social, etaSeconds);
+  const channel = useMemo(() => groupChannel(trailKey, () => rideStartedAt.current,
+    () => ridingRef.current && backgroundRideRef.current && !finishingRideRef.current), [trailKey]);
+  useEffect(() => {
+    activeChannel = channel;
+    return () => { if (activeChannel === channel) activeChannel = null; };
+  }, [channel]);
+  const roomSync = useRoomRide(requestSocial, waitingRoom ?? roomRide, Boolean(waitingRoom || roomRideActive), social, etaSeconds, backgroundRideRef.current && riding ? channel : null);
   const lobby = roomSync.lobby;
   const underwayNow = underway(lobby);
   const roster = lobby?.attendance ?? [];
@@ -1271,9 +1289,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   const saveNavigation = value => {
     checkpointWrite.current = checkpointWrite.current.catch(()=>{}).then(() =>
       value ? AsyncStorage.setItem(checkpointKey,JSON.stringify(value)) : AsyncStorage.removeItem(checkpointKey)
-    ).catch(()=>setRecordingNotice('Could not save navigation recovery'));
+    ).catch(()=>{
+      lastCheckpoint.current=null;
+      setRecordingNotice('Could not save navigation recovery');
+    });
   };
   const readNavigation = async startedAt => {
+    await checkpointWrite.current;
     const raw = await AsyncStorage.getItem(checkpointKey).catch(()=>null);
     if (!raw || startedAt !== rideStartedAt.current) return;
     try {
@@ -1293,6 +1315,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     [liveGroup.pins, roomSync.pins]);
   const team=useGroupMap({room:roomRide??roomMeetup,pins:groupPins,request:requestSocial,camera:cameraRef,follow,setFollow,here:navigationFix.current?.point});
   const unavailable=roster.filter(r=>!r.self&&r.status==='riding'&&(!r.active||r.gps==='lost'));
+  const [finishedHandles,setFinishedHandles]=useState([]);
+  const missingKey=unavailable.filter(row=>!row.active).map(row=>row.handle).sort().join(',');
+  useEffect(()=>{
+    setFinishedHandles([]);
+    if (!roomRide || !missingKey || !groupOpen) return;
+    let live=true;
+    const check=()=>{
+      if (AppState.currentState==='active') requestSocial('activity:finished',{room:roomRide.id})
+        .then(rows=>{if(live && Array.isArray(rows))setFinishedHandles(rows);}).catch(()=>{});
+    };
+    check();
+    const timer=setInterval(check,30000);
+    return ()=>{live=false;clearInterval(timer);};
+  },[missingKey,roomRide?.id,roomRide?.revision,requestSocial,groupOpen]);
   const activeLeg=roomRideActive&&roomRide?.phase==='riding'?roomRide:null;
   useEffect(()=>{
     if(!activeLeg)return;
@@ -1629,7 +1665,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       return;
     }
     setRestorePlan(null);
+    const revision=navigationRevision.current;
     const write = () => {
+      if (finishingRideRef.current || !ridingRef.current || revision!==navigationRevision.current) return;
       const pending = pendingNavigationStops.current;
       const stops = pending && pending.lines === navigation?.lines ? pending.remaining : navigation?.remaining;
       const progress = room && courseProgress.current.get(room.revision);
@@ -1645,7 +1683,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     };
     write();
     const timer=setInterval(write,4000);
-    return ()=>clearInterval(timer);
+    const checkpoint=AppState.addEventListener('change',state=>{
+      if(state!=='active') write();
+    });
+    return ()=>{clearInterval(timer);checkpoint.remove();};
   },[riding,roomMeetup,roomRide,navigating,arrived,activeLines,trailKey]);
   useEffect(()=>{
     if (!sharedCourse || !courseOffsets || !navigating) return;
@@ -1676,6 +1717,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const revision = navigationRevision.current;
     let previousFix;
     let offRouteFixes = 0;
+    const evidence = {}, arrival = {}, paceHistory = {};
+    const finish = activeLines.at(-1).at(-1);
+    const loop = navigation.totalMeters > 180 && distM(activeLines[0][0], finish) <= 60;
+    const schedule = navigation;
     let lastRequest = 0;
     let rerouting = false;
     let remaining = remainingStops;
@@ -1693,22 +1738,24 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const fix = navigationFix.current;
       if (!fix || fix === previousFix || Date.now() - fix.timestamp > 10_000) return;
       const gapSeconds = previousFix ? (fix.timestamp - previousFix.timestamp) / 1000 : 0;
+      if (previousFix && gapSeconds <= 0) return;
       if (gapSeconds > 10) offRouteFixes = 0;
       const windowMeters = previousFix ? Math.max(50, Math.min(gapSeconds>10?5000:800, gapSeconds * 50 + 30)) : 180;
       previousFix = fix;
       const { point, accuracy } = fix;
-      const fixOnRoute = locateOnRoute(point, activeLines, activeOffsets, progress, windowMeters);
+      const fixOnRoute = locateOnRoute(point, activeLines, activeOffsets, progress, windowMeters, fix);
+      const decision = routeEvidence(evidence, fix, fixOnRoute, gapSeconds);
       const stop = stopPositions[0];
-      if (stop && passedStop({distance:distM(point,remaining[0]), accuracy, gap:gapSeconds,
+      if (stop && !decision.away && passedStop({distance:distM(point,remaining[0]), accuracy, gap:gapSeconds,
         along:fixOnRoute.meters,offset:stop.meters,error:fixOnRoute.distance,stopError:stop.distance})) {
         stopPositions.shift();
         remaining = remaining.slice(1);
         pendingNavigationStops.current = { lines: activeLines, remaining };
       }
 
-      const offRoute = fixOnRoute.distance > Math.max(55, accuracy * 2);
-      offRouteFixes = offRoute ? offRouteFixes + 1 : 0;
-      if (offRouteFixes >= 3 && !rerouting && Date.now() - lastRequest >= 15_000) {
+      const offRoute = decision.away;
+      offRouteFixes = evidence.count;
+      if (decision.reroute && !rerouting && Date.now() - lastRequest >= 15_000) {
         lastRequest = Date.now();
         rerouting = true;
         setRerouteStatus('Finding a new route…');
@@ -1720,9 +1767,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           const drift = latest ? distM(latest.point,point) : Infinity;
           const movedOff = drift > 45 && (!updated || !latest ||
             locateOnRoute(latest.point,updated.lines,updated.offsets,0,Math.min(180,drift+50)).distance > 35);
-          if (!offRouteFixes || remaining !== requestedStops || movedOff || drift > 160 ||
+          if (offRouteFixes < 3 || remaining !== requestedStops || movedOff || drift > 160 ||
               !latest || Date.now()-latest.timestamp>10000) {
-            lastRequest = 0;
+            lastRequest = Date.now() - 10000;
             setRerouteStatus(null);
             return;
           }
@@ -1737,19 +1784,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         }
         return;
       }
-      if (offRoute || rerouting) return;
+      if (offRoute || rerouting) { arrival.first=null; return; }
       setRerouteStatus(null);
       if (fixOnRoute.meters >= progress || progress - fixOnRoute.meters >= 9) {
         progress = fixOnRoute.meters;
       }
       const nextProgress = progress;
+      const reached = arrivalConfirmed(arrival,fix,nextProgress,schedule.totalMeters,
+        distM(point,finish),remaining.length,loop);
+      const pace = paceFactor(paceHistory,fix.timestamp,remainingTravelSeconds({...schedule,progress,pace:1}));
       setNavigation((state) => {
         if (!state || state.lines !== activeLines || state.arrived) return state;
         let index = state.index;
         while (index > 0 && nextProgress < state.steps[index - 1].meters - 20) index -= 1;
         while (index < state.steps.length - 1 && nextProgress >= state.steps[index].meters + 8) index += 1;
-        const reached = remaining.length<=1 && accuracy<=30 && nextProgress >= state.totalMeters - 30 && distM(point, state.lines.at(-1).at(-1)) <= 30;
-        return { ...state, progress: nextProgress, index, arrived: reached };
+        return { ...state, progress: nextProgress, index, pace, arrived: reached };
       });
     }, 1000);
     return () => {
@@ -1800,12 +1849,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   useEffect(() => {
     if (!trailLoaded) return;
     backupActions.current = {
+      owner: accountId,
       read: async () => {
         await matchQueue.current;
+        if (ridingRef.current || finishingRideRef.current) throw Error('Finish recording first');
         return { lines: trailRef.current, roadIds: [...knownRoads.current] };
       },
       restore: async (backup) => {
         const write = matchQueue.current.then(async () => {
+          if (ridingRef.current || finishingRideRef.current) throw Error('Finish recording first');
           const lines = [...new Map([...trailRef.current, ...backup.lines].map((line) => {
             const forward = JSON.stringify(line);
             const reverse = JSON.stringify([...line].reverse());
@@ -2001,6 +2053,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
   }), [saveDiscoveryChoice]);
 
   const processMatches = useCallback(async () => {
+    if (recovering.current) return;
     if (!discoveryAllowed.current || !GEOAPIFY_TEST_KEY || matchingActive.current || Date.now() < retryMatchingAt.current) return;
     await matchQueue.current;
     if (!discoveryAllowed.current || matchingActive.current || !offlineBatches.current.length || Date.now() < retryMatchingAt.current) return;
@@ -2048,7 +2101,13 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         const rideId = batch.samples[0].rideId;
 
         if (rideId != null) {
-          if (rideId === rideStartedAt.current) {
+          if (rideId === rideStartedAt.current && (ridingRef.current || finishingRideRef.current || interruptedRef.current)) {
+            // The queue retains the matched result until its per-ride receipt is durable.
+            // Replaying a receipt merges road IDs instead of incrementing a counter.
+            if (fresh.size || rejected) {
+              const receipt = {owner:trailKey,id:batch.id,roads:[...fresh],rejected};
+              await AsyncStorage.setItem(rideLocationKey(rideId)+':unlock:'+batch.id,JSON.stringify(receipt));
+            }
             const leg=sessions.current.find(l=>withinLeg(batch.samples,l.from,l.until??Infinity));
             if(leg&&!appliedRideBatches.current.has(batch.id))leg.roads+=fresh.size;
             for (const [id, segments] of fresh) rideUnlocks.current.set(id, segments);
@@ -2089,8 +2148,11 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       });
       matchQueue.current = write.catch(() => {});
       await write;
-    } catch {
-      retryMatchingAt.current = Date.now() + 30_000;
+      offlineFailures.current=0;
+      retryMatchingAt.current=0;
+    } catch (error) {
+      const delay = [5000,15000,30000,60000,120000][Math.min(4,offlineFailures.current++)];
+      retryMatchingAt.current = Date.now() + ([401,403,429].includes(error.status) ? Math.max(60000,delay) : delay);
       setMatchingFailed(true);
     } finally {
       matchingActive.current = false;
@@ -2107,7 +2169,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     const write = matchQueue.current.then(async () => {
       const staged = [...unstoredBatches.current.values()];
       if (!staged.length) return;
-      const existing = new Set(offlineBatches.current.map((batch) => batch.id));
+      const existing = new Set([...offlineBatches.current.map((batch) => batch.id), ...appliedRideBatches.current]);
       const pending = [...offlineBatches.current, ...staged.filter((batch) => !existing.has(batch.id))];
       await AsyncStorage.setItem(trailKey, JSON.stringify({
         lines: trailRef.current, roadIds: [...knownRoads.current], pending,
@@ -2129,14 +2191,27 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     discoveryRevision.current += 1;
   }, [flushSamples]);
 
+  const speedWindow = useRef({});
   const onLocation = useCallback(
     (loc) => {
       const { longitude, latitude, accuracy } = loc.coords;
-      if (!(accuracy > 0 && accuracy <= 30)) return;
+      if (!(accuracy > 0 && accuracy <= 30) || !Number.isFinite(loc.timestamp) ||
+          loc.timestamp > Date.now()+1000 || !Number.isFinite(longitude) || !Number.isFinite(latitude) ||
+          Math.abs(longitude)>180 || Math.abs(latitude)>90) return;
       const pt = [longitude, latitude];
       const recording = ridingRef.current && loc.timestamp >= rideStartedAt.current;
       if (recording && loc.timestamp <= lastRecordedTime.current) return;
-      if (!loc.alreadyProcessed && GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
+      if (ridingRef.current && !recording) return;
+      const previousTime = lastRecordedTime.current;
+      const previousPoint = lastPtRef.current;
+      const separated = recording && previousPoint && (loc.timestamp-previousTime>15000 ||
+        distM(previousPoint,pt)>Math.max(200,(loc.timestamp-previousTime)*0.085+30));
+      if (separated) {
+        flushSamples();
+        lastPtRef.current = null;
+      }
+      if ((!loc.alreadyProcessed || (recovering.current && loc.discoveryEnabled)) &&
+          GEOAPIFY_TEST_KEY && discoveryAllowed.current) {
         const seconds = Math.floor(loc.timestamp / 1000);
         const rideId = recording ? rideStartedAt.current : null;
         const last = pendingSamples.current.at(-1);
@@ -2152,7 +2227,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       }
 
       if (!recording || loc.timestamp <= lastRecordedTime.current) return;
-      const gap = loc.timestamp - lastRecordedTime.current;
       lastRecordedTime.current = loc.timestamp;
       if(ridingRef.current){
         sample(telemetry.current,loc);
@@ -2162,7 +2236,6 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           if(!!prevPause!==!!rest.current.paused&&!recovering.current)setRecordingNotice(rest.current.paused?'Timer paused · GPS stays on':'Timer resumed');
         }
       }
-      if (gap > 30_000) lastPtRef.current = null;
       const prev = lastPtRef.current;
 
       if (!prev || distM(prev, pt) >= 10) {
@@ -2175,11 +2248,9 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       }
 
       if (ridingRef.current) {
-        const speed = Number.isFinite(loc.coords.speed) && loc.coords.speed > 0 ? loc.coords.speed : 0;
-        statsRef.current.speed = speed;
-        if (speed > statsRef.current.top) {
-          statsRef.current.top = speed;
-        }
+        const measurement = speedSample(speedWindow.current,loc);
+        statsRef.current.speed = measurement?.speed ?? 0;
+        if (measurement) statsRef.current.top = Math.max(statsRef.current.top, measurement.confirmed);
       }
     },
     [flushSamples]
@@ -2259,6 +2330,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             : { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 3000 },
           (location) => {
             if (!active) return;
+            if (!Number.isFinite(location.timestamp) || location.timestamp > Date.now()+1000 ||
+                location.timestamp <= (navigationFix.current?.timestamp ?? 0)) return;
             const firstFix = currentPoint.current === null;
             currentPoint.current = [location.coords.longitude, location.coords.latitude];
             const feed = riderFix.current;
@@ -2304,7 +2377,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             }
             if (!backgroundRideRef.current && !recovering.current) {
               if (ridingRef.current && location.timestamp > lastRecordedTime.current && accuracy > 0 && accuracy <= 30) {
-                foregroundBuffer.current.push({ timestamp: location.timestamp, coords: location.coords, alreadyProcessed: true });
+                foregroundBuffer.current.push({ timestamp: location.timestamp, coords: location.coords, discoveryEnabled:discoveryAllowed.current, alreadyProcessed: true });
                 if (foregroundBuffer.current.length === 1 && !lastRecordedTime.current) persistForeground();
               }
               onLocation(location);
@@ -2365,6 +2438,21 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const active = Platform.OS === 'ios' && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
       if (!alive) return;
       rideStartedAt.current = startedAt;
+      const receipts = (await AsyncStorage.getAllKeys()).filter(k=>k.startsWith(rideLocationKey(startedAt)+':unlock:'));
+      if (receipts.length) {
+        const rows = await AsyncStorage.multiGet(receipts);
+        if (!alive) return;
+        for(const [,raw] of rows) {
+          try {
+            const receipt=JSON.parse(raw);
+            if(receipt.owner!==trailKey) continue;
+            for(const [id,lines] of receipt.roads) rideUnlocks.current.set(id,lines);
+            appliedRideBatches.current.add(receipt.id);
+            if(receipt.rejected)rideMatchingFailed.current=true;
+          } catch {rideMatchingFailed.current=true;}
+        }
+      }
+      if (!alive) return;
       recoveredSession.current = session;
       initialXP.current = session.initialXP ?? null;
       rest.current={ms:0,enabled:!!session.autoPause};
@@ -2375,6 +2463,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!alive) return;
       if (!active) {
         ridingRef.current = false;
+        const stored=await AsyncStorage.getItem(checkpointKey).catch(()=>null);
+        if(!alive)return;
+        try { setInterruptedGroup(Boolean(validCheckpoint(JSON.parse(stored),trailKey,startedAt)?.room)); }
+        catch { setInterruptedGroup(false); }
         setInterrupted(true);
         return;
       }
@@ -2401,11 +2493,20 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     let ticks = 0, reading = false;
     const id = setInterval(() => {
       ticks++;
-      if (!backgroundRideRef.current && ticks % 5 === 0) persistForeground();
+      if (!backgroundRideRef.current && ticks % 2 === 0) persistForeground();
       if (latestSpeed.current && Date.now() - latestSpeed.current.timestamp > LIVE_SPEED_MAX_AGE_MS) setLiveSpeed(null);
       if (backgroundRideRef.current && !reading && ticks % 3 === 0 && AppState.currentState === 'active') {
         reading = true;
-        void drainBackground().catch(() => setRecordingNotice('GPS data delayed · retrying')).finally(() => { reading = false; });
+        const startedAt=rideStartedAt.current;
+        void drainBackground().then(async()=>{
+          // If iOS revoked the task mid-ride, use the foreground journal immediately.
+          if (ticks%15 || Date.now()-Math.max(lastRecordedTime.current,startedAt)<12000) return;
+          const registered=await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK);
+          if (!registered && ridingRef.current && !finishingRideRef.current && rideStartedAt.current===startedAt) {
+            backgroundRideRef.current=false;
+            setRecordingNotice('Background recording stopped · keep JOYRYDE open');
+          }
+        }).catch(() => setRecordingNotice('GPS data delayed · retrying')).finally(() => { reading = false; });
       }
       if (!ridingRef.current) return;
       statsRef.current.seconds = Math.floor((Date.now() - rideStartedAt.current - pausedMs.current - rest.current.ms) / 1000);
@@ -2422,9 +2523,19 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }, MATCH_INTERVAL_MS);
     void processMatches();
     const retry = setInterval(() => { void processMatches(); }, 3000);
-    return () => { clearInterval(timer); clearInterval(retry); };
+    const resume=AppState.addEventListener('change',state=>{
+      if(state==='active') void processMatches();
+      else flushSamples(true);
+    });
+    return () => { clearInterval(timer); clearInterval(retry); resume.remove(); };
   }, [trailLoaded, flushSamples, processMatches]);
 
+  const locationOptions = () => ({
+    accuracy: prefs.power ? Location.Accuracy.High : Location.Accuracy.BestForNavigation,
+    distanceInterval: prefs.pause ? 0 : prefs.power ? 12 : 5,
+    activityType: Location.ActivityType.AutomotiveNavigation,
+    pausesUpdatesAutomatically: false, showsBackgroundLocationIndicator: true,
+  });
   const startRide = async () => {
     if (recovering.current || interrupted) { Alert.alert('Previous ride', 'Finish recovery before starting another ride.'); return; }
     if (!trailLoaded || ridingRef.current || finishingRideRef.current || pendingRideSave) return;
@@ -2459,11 +2570,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:prefs.pause }));
       if (granted) {
         try {
-          await Location.startLocationUpdatesAsync(BACKGROUND_TASK, {
-            accuracy: prefs.power?Location.Accuracy.High:Location.Accuracy.BestForNavigation, distanceInterval: prefs.pause?0:prefs.power?12:5,
-            activityType: Location.ActivityType.AutomotiveNavigation,
-            pausesUpdatesAutomatically: false, showsBackgroundLocationIndicator: true,
-          });
+          await Location.startLocationUpdatesAsync(BACKGROUND_TASK, locationOptions());
           backgroundEnabled = true;
         } catch { /* Foreground checkpoints remain enabled. */ }
       }
@@ -2479,6 +2586,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     hideFirstRideHint();
     setRecordingNotice(backgroundEnabled ? 'Recording · screen can lock' : 'Recording · keep JOYRYDE open');
     setSelectedRide(null);
+    speedWindow.current = {};
     lastRecordedTime.current = 0;
     readLocationBatches.current = new Set();
     latestSpeed.current = null;
@@ -2536,7 +2644,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const prefix = rideLocationKey(summary.startedAt);
       await AsyncStorage.getAllKeys().then((keys) => AsyncStorage.multiRemove([
         ACTIVE_RIDE_KEY, PENDING_RIDE_SAVE_KEY,
-        ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`)),
+        ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`) || key.startsWith(`${prefix}:unlock:`)),
       ]));
       foregroundBuffer.current = [];
       feedback(true);
@@ -2562,13 +2670,19 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     if (!ridingRef.current || finishingRideRef.current) return;
     finishingRideRef.current = true;
     try {
-      if (backgroundRideRef.current && await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
-        await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
+      if (backgroundRideRef.current) {
+        if (await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
+          await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
+        }
       }
       await drainBackground();
     } catch {
       finishingRideRef.current = false;
-      Alert.alert('Could not finish ride', 'Try ending the ride again.');
+      // Keep foreground recording available if the final read failed after a successful stop.
+      if (backgroundRideRef.current && !(await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(()=>true))) {
+        backgroundRideRef.current=false;
+      }
+      Alert.alert('Could not finish ride', 'Keep JOYRYDE open and try ending the ride again.');
       return;
     }
     persistForeground();
@@ -2626,13 +2740,26 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       const startedAt = rideStartedAt.current;
       const resumedAt = Date.now();
       const offset = pausedDuration(recoveredSession.current, lastRecordedTime.current, resumedAt);
-      if (resume) await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:rest.current.enabled, pausedMs: offset, resumedAt }));
+      if (resume) {
+        flushSamples();
+        await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:rest.current.enabled, pausedMs: offset, resumedAt }));
+        if (Platform.OS==='ios' && (await Location.getBackgroundPermissionsAsync().catch(()=>null))?.granted) {
+          try {
+            await Location.startLocationUpdatesAsync(BACKGROUND_TASK, locationOptions());
+            backgroundRideRef.current=true;
+          } catch { backgroundRideRef.current=false; }
+        }
+      }
       pausedMs.current = offset;
       lastPtRef.current = null;
       ridingRef.current = true;
       setInterrupted(false);
       setRiding(true);
-      if (resume) { setRecordingNotice('Resumed solo · keep JOYRYDE open'); void readNavigation(startedAt); }
+      if (resume) {
+        setRecordingNotice(!backgroundRideRef.current ? 'Recording resumed · keep JOYRYDE open' :
+          interruptedGroup ? 'Recording resumed · tap Rejoin group when ready' : 'Recording resumed · screen can lock');
+        void readNavigation(startedAt);
+      }
       else await endRide();
     } catch {
       Alert.alert('Couldn’t restore ride', 'Check device storage and retry.');
@@ -3031,6 +3158,14 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     return navigateToMeetup({ route, meetup: details.meetup, meetup_index:0 }, room);
   };
 
+  function catchUpPoint(route, pin) {
+    const point = [pin.lon, pin.lat];
+    const offsets = routeOffsets(route.lines);
+    const match = locateOnRoute(point, route.lines, offsets, 0, Infinity,
+      {heading:pin.bearing, speed:pin.moving ? 8 : 0, accuracy:10});
+    const at = interceptMeters(pin,match,offsets.at(-1).at(-1));
+    return at == null ? point : remainingRouteLines(route.lines,offsets,at)[0]?.[0] ?? route.lines.at(-1).at(-1);
+  }
   const catchUpToRoomRider = async (id, details, share, pin) => {
     if (savingRouteRef.current || catchingUp.current || navigating || finishingRideRef.current) return;
     const route = sharedRoutePayload(details.route);
@@ -3045,7 +3180,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         Alert.alert('Live location unavailable', 'Choose a rider whose live pin is available.');
         return;
       }
-      await navigateToMeetup({ route, meetup: { point: [current.lon, current.lat] } },
+      await navigateToMeetup({ route, meetup: { point: catchUpPoint(route,current) } },
         { id, name:details.name, revision: details.revision, share, catchUp: pin.user_id, route });
     } catch {
       Alert.alert('Could not refresh rider location', 'Check your connection and try again.');
@@ -3178,14 +3313,15 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     try {
       const requested = Date.now();
       const rows = await requestSocial('room:pins', { room: roomMeetup.id, revision: roomMeetup.revision });
-      const target = rows.find(pin => pin.user_id === targetId && pin.ttl * 1000 > Date.now() - requested);
+      const target = rows.find(pin => pin.user_id === targetId && pin.ttl * 1000 > 8000 + Date.now() - requested);
       if (navigationRevision.current !== revision) return;
-      const here = currentPoint.current;
+      const own = navigationFix.current;
+      const here = own && Date.now()-own.timestamp<5000 ? own.point : null;
       if (!target || !here) {
         Alert.alert('Location unavailable', 'Check GPS and make sure the rider is still sharing.');
         return;
       }
-      const point = [target.lon, target.lat];
+      const point = catchUpPoint(roomMeetup.route,target);
       if (distM(here, point) < 35) {
         setRecordingNotice('You’re near this rider · live pins remain on the map');
         return;
@@ -3211,12 +3347,48 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
     }
   };
 
+  // Refresh only an explicitly selected rider. Never replace newer instructions,
+  // move the goal just before arrival, or initiate a network search for a stale pin.
+  const catchRefresh = useRef(null);
+  const latestRoomPins = useRef([]);
+  latestRoomPins.current = roomSync.pins;
+  useEffect(() => {
+    const target = roomMeetup?.catchUp;
+    if (!target || !navigating) { catchRefresh.current=null; return; }
+    const now=Date.now();
+    const key=roomMeetup.revision + '/' + target;
+    if (catchRefresh.current?.key!==key) catchRefresh.current={key,next:now+30000};
+    if (now<catchRefresh.current.next || savingRouteRef.current || rerouteStatus ||
+        AppState.currentState!=='active' || libraryView || stopSearch) return;
+    const fix=navigationFix.current;
+    const pin=roomSync.pins.find(p=>p.user_id===target && !p.stale && p.ttl>8);
+    if (!pin || !fix || now-fix.timestamp>5000 || fix.accuracy>25 ||
+        navigation.totalMeters-navigation.progress<180 || distM(fix.point,[pin.lon,pin.lat])<150) return;
+    const point=catchUpPoint(roomMeetup.route,pin);
+    if (distM(point,navigation.remaining.at(-1))<250) return;
+    catchRefresh.current.next=now+45000;
+    let cancelled=false;
+    const revision=navigationRevision.current;
+    buildDirections(fix.point,[point],undefined,false,navigation.preferences).then(next=>{
+      const latest=navigationFix.current;
+      if (cancelled || !next || !latest || Date.now()-latest.timestamp>5000 ||
+          !latestRoomPins.current.some(p=>p.user_id===target && !p.stale && p.ttl>4) ||
+          distM(latest.point,fix.point)>150 || AppState.currentState!=='active' ||
+          revision!==navigationRevision.current || savingRouteRef.current || finishingRideRef.current ||
+          !ridingRef.current || Date.now()-now>5000) return;
+      setNavigation(old=>old?.lines===activeLines && !old.arrived && old.totalMeters-old.progress>180 ? next : old);
+    }).catch(()=>{}); // Keep the last route until a fresh position and directions are available.
+    return ()=>{cancelled=true;};
+  },[roomMeetup,navigating,activeLines,roomSync.state,rerouteStatus,libraryView,stopSearch,
+    Math.floor((navigation?.progress||0)/100),Math.floor((stats.seconds||0)/10)]);
+
   const navigateToMeetup = async (plan, activeRoom) => {
     if (navigating || (ridingRef.current && !activeRoom) || roomMeetup || roomRide || savingRouteRef.current) {
       Alert.alert('Finish your ride first', 'Open meetup directions when your current ride has ended.');
       return;
     }
-    const here = currentPoint.current;
+    const here = activeRoom && (!navigationFix.current || Date.now()-navigationFix.current.timestamp>10000)
+      ? null : activeRoom ? navigationFix.current.point : currentPoint.current;
     const route = sharedRoutePayload(plan.route);
     const meetup = groupMeetup(plan, route)?.point;
     if (!here || !meetup) {
@@ -3408,7 +3580,12 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (route.activeRoom && !await checkCurrentPlan(route.activeRoom)) return;
       if (route.activeRoom?.automatic && AppState.currentState!=='active') return;
       if (route.activeRoom?.depart && revision === navigationRevision.current && !finishingRideRef.current) {
-        await requestSocial('room:depart', { room: route.activeRoom.id, revision: route.activeRoom.revision });
+        await requestSocial('room:depart', { room: route.activeRoom.id, revision: route.activeRoom.revision })
+          .catch(async error => {
+            // An organiser losing their role shouldn't strand riders on a valid course.
+            const fresh = await requestSocial('room:dashboard',{room:route.activeRoom.id});
+            if (fresh.revision!==route.activeRoom.revision || (fresh.host && !underway(fresh))) throw error;
+          });
       }
       if (revision !== navigationRevision.current || finishingRideRef.current) return;
       setSelectedRide(null);
@@ -3484,7 +3661,10 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
       if (!waitingRoom && !roomMeetup.catchUp) setRecordingNotice('Group departing · join the route when ready');
     }
     if (!waitingRoom || libraryView || savingRoute || (!autoJoin && !waitingRoom.catchUp)) return;
-    if (checkedIn && !underwayNow) armed.current = key;
+    // A privately hidden pin or delayed attendance must not prevent local roll-away.
+    const nearby = navigationFix.current;
+    if (!underwayNow && (checkedIn || (nearby && Date.now()-nearby.timestamp<5000 &&
+        nearby.accuracy<=25 && distM(nearby.point,roomMeetup.route.waypoints[0])<=50))) armed.current = key;
     const fix = navigationFix.current;
     const attempt=automaticAttempt.current;
     const retry=attempt?.key===key;
@@ -3512,7 +3692,8 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
         }
         courseProgress.current.set(version,progress||0);
         rememberPinChoice(version,false);
-        await openRoomRide(id,{...latest,my_status:meetup?latest.my_status:'riding'},false,meetup);
+        const onApproach = meetup && !latest.started_at;
+        await openRoomRide(id,{...latest,my_status:onApproach?latest.my_status:'riding'},false,onApproach);
         return;
       }
       const fix=navigationFix.current;
@@ -4297,7 +4478,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               {underwayNow && catchUpPins.map(pin => (
                 <Pressable key={pin.user_id} accessibilityRole="button" disabled={savingRoute}
                   onPress={() => Alert.alert('Catch up to @' + pin.handle + '?',
-                    'Directions use their current position. ' + (roomMeetup.share ? 'Your pin stays hidden in privacy zones.' : 'Your pin stays off.'),
+                    'Directions update along the shared route. ' + (roomMeetup.share ? 'Your pin stays hidden in privacy zones.' : 'Your pin stays off.'),
                     [{ text: 'Cancel' }, { text: 'Get directions', onPress: () => void refreshCatchUp(pin.user_id) }])}>
                   <Text style={styles.lobbyAction}>Catch up to @{pin.handle} ›</Text>
                 </Pressable>
@@ -4327,7 +4508,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
             <RoundBtn label={'Group · '+(!roomRide.share?'Pin off':social.blocked?'Hidden':roomSync.visible?'Pin live':'Pin hidden')+(groupOpen?' ⌃':' ⌄')}
               onPress={()=>setGroupOpen(v=>!v)}/>
             {groupOpen && <>
-            {unavailable.length>0&&<Text style={styles.lobbyTitle} numberOfLines={1}>@{unavailable[0].handle} · {unavailable[0].active?'GPS lost':'Offline or left'}{unavailable.length>1?' +'+(unavailable.length-1):''}</Text>}
+            {unavailable.length>0&&<Text style={styles.lobbyTitle} numberOfLines={1}>@{unavailable[0].handle} · {unavailable[0].active?'GPS lost':finishedHandles.includes(unavailable[0].handle)?'Finished':'Offline'}{unavailable.length>1?' +'+(unavailable.length-1):''}</Text>}
             <View style={{flexDirection:'row',gap:6,justifyContent:'flex-end'}}>
               {(groupPins.length>0||team.fit)&&<RoundBtn label={team.fit?'Follow me':'Fit group'} onPress={team.toggle}/>}
               <RoundBtn label="Regroup" onPress={()=>Alert.alert('Regroup at the meetup?', 'Suggest returning to the agreed start in group chat. Your current location stays out of the message.',[
@@ -4338,7 +4519,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
               ? (social.blocked ? 'Hidden · Stop sharing' : roomSync.visible ? 'Pin live · Stop sharing' : roomSync.state === 'offline' ? 'Offline · Stop sharing' : 'Waiting for GPS · Stop sharing')
               : 'Pin off · Share with group'} onPress={() => {
               if (!roomRide.share) {
-                Alert.alert('Share your live pin?', 'Group members can see your location outside privacy zones while navigating with JOYRYDE open, even in Ghost Mode.', [
+                Alert.alert('Share your live pin?', 'Group members can see your location outside privacy zones during this ride, even in Ghost Mode or with your screen locked when permitted.', [
                   { text: 'Cancel' }, { text: 'Share', onPress: () => {
                     rememberPinChoice(roomRide.revision, true);
                     setRoomRide(current => current === roomRide ? { ...current, share: true } : current);
@@ -4589,7 +4770,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
           <View style={ui.card}>
             <Text style={ui.title}>Interrupted ride</Text>
             <Text style={ui.detail}>{formatDistance(statsRef.current.meters)} recovered. Sharing is off. Keep JOYRYDE open if you resume.</Text>
-            <Pill primary label="Resume solo" onPress={() => restoreRide(true)} />
+            <Pill primary label={interruptedGroup ? 'Resume recording · group saved' : 'Resume solo'} onPress={() => restoreRide(true)} />
             <Pill label="Save and finish" onPress={() => restoreRide(false)} />
           </View>
         </View>
@@ -4882,7 +5063,7 @@ function JoyRyde({ openAccount, accountId, backupActions, requestHandle, request
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
                 <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops sharing, and live pins expire automatically.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. Group pins pause when you leave the app and stop when navigation ends. Separate friend sharing still follows your friend settings.</Text>
+                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. With live location on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Leaving the ride or ending navigation stops updates. Recovery starts with sharing off. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Opt-in group locations are visible to group members during ride navigation and expire shortly after updates stop. If you enable friend alerts, Expo receives a device notification token and the alert type. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
