@@ -704,7 +704,6 @@ const LOOP_MODES = [
   { label: 'Short', minutes: 30, color: '#54FF91' },
   { label: 'Medium', minutes: 60, color: '#4BD9FF' },
   { label: 'Long', minutes: 90, color: '#FF526B' },
-  { label: 'Quick spin', minutes: 15, color: '#FFC36E' },
   { label: 'Adventure', minutes: 120, color: '#C59AFF' },
 ];
 

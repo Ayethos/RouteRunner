@@ -12,7 +12,7 @@ const { filtered } = await import(
 );
 const app = await source('App');
 const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
-const { distM, zoneOverlay, overview } = await import(
+const { distM, zoneOverlay, overview, LOOP_MODES } = await import(
   uri(
     [
       'const toRad=v=>v*Math.PI/180;',
@@ -20,6 +20,7 @@ const { distM, zoneOverlay, overview } = await import(
       section('function routeOffsets(', 'function remainingRouteLines'),
       section('function offsetPoint(', 'async function planDirectionsRoute'),
       section('const LOOP_MODES =', 'const findExploreOverview='),
+      'export {LOOP_MODES};',
       (await source('loopSearch')),
       'let planRoadRoute;export {distM,zoneOverlay};export function overview(mock,minutes,avoid,stop,progress){return makeLoopSearch({planRoadRoute:mock,distM,trailCells,offsetPoint,routeOffsets,loopBacktracking})([153,-27],[],[],0,avoid,minutes.map(minutes=>({minutes})),progress,stop)}',
     ].join('\n'),
@@ -72,6 +73,14 @@ test('Calendar, group, bike, search, range and favourite filters combine', () =>
     [r],
   );
 });
+test('Explore presets run shortest to longest from left to right', () => {
+  assert.deepEqual(LOOP_MODES.map(({label, minutes}) => [label, minutes]), [
+    ['Short', 30],
+    ['Medium', 60],
+    ['Long', 90],
+    ['Adventure', 120],
+  ]);
+});
 test('Explore forwards toll rules, publishes progressively and stops on dismissal', async () => {
   for (const avoid of [true, false]) {
     let calls = 0,
@@ -101,7 +110,7 @@ test('Explore limits retries after a rate limit', async () => {
       n++;
       throw Object.assign(Error(), { status: 429 });
     },
-    [15, 30, 60, 90, 120],
+    LOOP_MODES.map(mode => mode.minutes),
     true,
     () => false,
     () => {},
