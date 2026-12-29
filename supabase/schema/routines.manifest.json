@@ -298,7 +298,7 @@
     "privileged": true,
     "guest": false,
     "member": true,
-    "sha256": "a0841f9f771b513a949b32d936affb5978ff728670edbd1818641eb3429ac753"
+    "sha256": "1cd48157b7c568c29cfa7c3a444f48fbf61e73a69238c911800e2ac7f56eb26a"
   },
   {
     "signature": "public.rider_route_notices(text, jsonb)",

@@ -292,6 +292,8 @@ export function Results({ request, session, summary, pending, recording }) {
       lock(false);
     }
   };
+  // An individual ride can outlive access to its shared recap.
+  if (error === 'Group membership required') return null;
   const people = data?.people || [];
   if (!people.length)
     return (

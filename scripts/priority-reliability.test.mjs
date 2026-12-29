@@ -104,6 +104,16 @@ test('reopening a thread restores one pending photo with original retry ID and p
   await chat.sweepChat(store, 'A');
   assert.equal(store.data.size, 0);
 });
+test('leaving a group clears queued drafts and photos in only that account and group', async () => {
+  const store = memory();
+  const group = chat.threadKey('A', false, 'X');
+  const keep = [chat.threadKey('A', false, 'XY'), chat.threadKey('A', true, 'X'), chat.threadKey('B', false, 'X')];
+  const writes = [...keep, group].map(prefix => chat.cacheItem(store, prefix, 'draft', {body:'text'}));
+  writes.push(chat.cacheItem(store, group, 'retry', {photo:'pending'}));
+  await Promise.all([...writes, chat.clearThread(store, 'A', 'X')]);
+  assert.deepEqual(await chat.readCache(store, group), {draft:{}, pending:[]});
+  for (const prefix of keep) assert.equal((await chat.readCache(store, prefix)).draft.body, 'text');
+});
 test('recording slots survive storage full, switch and interrupted draft', async () => {
   const store = memory(),
     active = 'active-ride:v1',

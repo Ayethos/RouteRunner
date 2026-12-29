@@ -4,7 +4,7 @@ import {AccessibilityInfo, useWindowDimensions} from 'react-native';
 import {visiblePoll} from './polling';
 import {display} from './display';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {threadKey,cacheItem,readCache,loadThread,mergeRows,readThrough} from './chatState';
+import {threadKey,cacheItem,readCache,loadThread,mergeRows,readThrough,clearThread} from './chatState';
 import {groupRoutePost, underway as rideUnderway} from './rideFlow';
 import {refreshReminders} from './Activity';
 import {useSummaries} from './Inbox';
@@ -99,7 +99,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
   const [snapshot, setSnapshot] = useState(null);
   useEffect(() => {
     if (!activeRide || !riding) { setSnapshot(null); return; }
-    let alive = true, pending, lastFix, version = 0, expiry;
+    let alive = true, removed = false, pending, lastFix, version = 0, expiry;
     const photos = pinPhotos();
 
     const key = { room: activeRide.id, revision: activeRide.revision };
@@ -109,6 +109,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
       setSnapshot({ ride: activeRide, state, pins, visible, lobby });
     };
     const stop = (pause=false) => {
+      if (removed) return;
       version++;
       lastFix = null;
       clearTimeout(expiry);
@@ -125,7 +126,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
       const background = backgroundFix !== undefined;
       const generation = version;
       await shutdown.current;
-      if (!alive || generation !== version) return;
+      if (!alive || removed || generation !== version) return;
       if (pending || currentRide.current !== activeRide ||
           (background ? AppState.currentState !== 'background' : AppState.currentState !== 'active')) return;
       const ticket = version;
@@ -181,12 +182,23 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
           expiry = setTimeout(expire, deadline - elapsed + 1);
         };
         expire();
-      }).catch(err => { if (!background && alive && ticket === version) publish(err.message==='Group membership required'?'closed':'offline'); }).finally(() => { pending = null; });
+      }).catch(err => {
+        if (!alive || ticket !== version) return;
+        if (err.message === 'Group membership required') {
+          // A replacement route can be rejoined. Revoked membership cannot.
+          removed = true;
+          unsubscribe?.();
+          unsubscribe = null;
+          clearInterval(timer);
+          publish('removed');
+        } else if (!background) publish('offline');
+      }).finally(() => { pending = null; });
       await pending;
     };
-    const unsubscribe = channel && activeRide.share && !activeRide.viewOnly
+    let unsubscribe = channel && activeRide.share && !activeRide.viewOnly
       ? channel.subscribe(sync) : null;
     const listener = AppState.addEventListener('change', state => {
+      if (removed) return;
       if (state === 'active') void sync();
       else if (!unsubscribe) stop(true);
       else {
@@ -323,6 +335,34 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
   const pendingRefresh = useRef(false);
   const currentRoom = useRef(roomId);
   currentRoom.current = roomId;
+  // A native alert can outlive its screen. Bind it to this account and
+  // selection, even if the same room is opened again before confirmation.
+  const session = useMemo(() => ({ mounted: false, exited: false }), [accountId, roomId, invitation?.id]);
+  React.useLayoutEffect(() => {
+    session.mounted = true;
+    return () => { session.mounted = false; };
+  }, [session]);
+  const finishExit = id => {
+    if (session.exited) return;
+    if (roomId === id) session.exited = true;
+    void clearThread(AsyncStorage, accountId, id).catch(() => {});
+    rideTools.onGroupExit?.(id);
+    refreshReminders();
+    if (!session.mounted) return;
+    setGroups(rows => rows?.filter(group => group.id !== id) ?? null);
+    if (roomId === id || invitation?.id === id) {
+      setDetails(null);
+      setSelectedMember(null);
+      setInviting(false);
+      onRoomChange(null);
+    }
+    if (archive && !groups?.some(g => g.id !== id && g.archived)) setArchive(false);
+    void onRead?.()?.catch(() => {});
+    setRefresh(n => n + 1);
+  };
+  useEffect(() => {
+    if (roomId && live.state === 'removed') finishExit(roomId);
+  }, [roomId, live.state]);
   const groupMembership = JSON.stringify((groups ?? []).filter((group) => group.accepted).map((group) => group.id).sort());
   useEffect(() => {
     if (roomId || groupMembership === '[]') return;
@@ -367,8 +407,9 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
             ? { ...current, name: value.name } : current);
         } else setGroups(value);
       } catch (err) {
-        if (alive && roomId && err.message==='Group membership required') {
-          setDetails(null); onRoomChange(null); setGroups(null); return;
+        if (alive && roomId && before === changeId.current && err.message==='Group membership required') {
+          finishExit(roomId);
+          return;
         }
         if (alive && before === changeId.current) { setFresh(false); setError(roomId ? 'Unable to refresh ride. Retrying…' : err.message); }
         return false;
@@ -422,6 +463,53 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
     setError('');
     Keyboard.dismiss();
     onRoomChange(group);
+  };
+
+  const exitGroup = ({id, owner}, action) => {
+    if (!session.mounted || session.exited || writing.current) return;
+    const pending = action === 'decline';
+    const disband = action === 'disband';
+    if (disband && owner !== true) return;
+    const args = disband ? {room:id} : pending ? {room:id, pending:true} : {room:id, owner:owner === true};
+    return act(null, null, async () => {
+      try {
+        const ok = await request(disband ? 'room:disband' : 'room:leave', args);
+        if (!ok) throw Error('The group changed. Please try again.');
+      } catch (err) {
+        if (!session.mounted) return;
+        if (err.message === 'Group membership required') return finishExit(id);
+        setRefresh(n => n + 1);
+        Alert.alert(pending ? 'Couldn’t decline invitation' : disband ? 'Couldn’t disband group' : 'Couldn’t leave group', err.message);
+        return;
+      }
+      finishExit(id);
+    });
+  };
+  const confirmExit = (group, disband = false) => {
+    if (!session.mounted || session.exited || writing.current) return;
+    const message = disband
+      ? 'This permanently deletes the group, chat, plans and shared recaps for everyone. Personal ride history stays saved.'
+      : group.owner === true
+        ? 'An admin takes over automatically, or another member if there’s no admin. If you’re the last member, the group and its shared history are deleted.'
+        : 'You’ll lose access to this group and its chat. Other members stay in the group.';
+    const ride = rideTools.activeGroupId === group.id
+      ? '\n\nGroup sharing and directions will stop. Any recording continues solo.' : '';
+    Alert.alert((disband ? 'Disband ' : 'Leave ') + group.name + '?', message + ride, [
+      { text:'Cancel', style:'cancel' },
+      { text:disband ? 'Disband group' : 'Leave group', style:'destructive',
+        onPress:() => exitGroup(group, disband ? 'disband' : 'leave') },
+    ]);
+  };
+  const groupOptions = group => {
+    if (busy || !group.accepted) return;
+    Keyboard.dismiss();
+    feedback();
+    if (group.owner !== true) return confirmExit(group);
+    Alert.alert(group.name, 'Group options', [
+      { text:'Leave group', onPress:() => confirmExit(group) },
+      { text:'Disband group', style:'destructive', onPress:() => confirmExit(group, true) },
+      { text:'Cancel', style:'cancel' },
+    ]);
   };
 
   const chooseSection = (item) => {
@@ -516,7 +604,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
     <View style={styles.fill}><Action primary label="Plan ride" onPress={() => chooseSection('Ride')} /></View>
   </View>);
   const planRoute = draft || route;
-  const liveLabel = !details?.joined ? 'Join this ride to see live pins' : live.state === 'checking' ? 'Checking pins…' : live.state === 'closed' ? 'Plan changed'
+  const liveLabel = !details?.joined ? 'Join this ride to see live pins' : live.state === 'checking' ? 'Checking pins…' : live.state === 'removed' ? 'Group unavailable' : live.state === 'closed' ? 'Plan changed'
     : live.state === 'offline' ? 'Map offline · retrying' : viewerPins.length ? viewerPins.length + ' on map' : 'No live pins';
 
   const availableFriends = friends.filter(friend => !details?.members?.some(member => member.handle === friend.handle));
@@ -561,6 +649,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
   </>;
   const visibleGroups = (groups ?? []).filter(group => invitation ? group.id===invitation.id : Boolean(group.archived)===archive)
     .sort((a, b) => Number(a.accepted) - Number(b.accepted) || (unread[b.id] || 0) - (unread[a.id] || 0));
+  const currentGroup = room && details && {id:roomId, name:details.name || room.name, owner:details.owner};
   useNestedBack(backRef, starting ? () => joinRequest.current?.abort() : busy ? () => {} : selectedMember ? () => setSelectedMember(null)
     : section === 'Ride' && picker ? cancelEdit
     : section === 'Members' && inviting ? () => setInviting(false)
@@ -596,7 +685,10 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
         {visibleGroups.map((group) => group.accepted ? (
           <Pressable key={group.id} accessibilityRole="button"
             accessibilityLabel={unread[group.id] ? `${group.name}, ${unread[group.id]} unread` : group.name}
-            disabled={busy} onPress={() => open(group)}
+            accessibilityHint="Opens the group. Hold for group options."
+            accessibilityActions={[{name:'options', label:'Group options'}]}
+            onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'options') groupOptions(group); }}
+            disabled={busy} onPress={() => open(group)} onLongPress={() => groupOptions(group)}
             style={({ pressed }) => [styles.groupTile, pressed && styles.groupTilePressed]}>
             {group.picture&&<Image source={{uri:'data:image/jpeg;base64,'+group.picture}} style={{width:50,height:50,borderRadius:25}}/>}
             <View style={[styles.fill, styles.groupIdentity]}>
@@ -621,7 +713,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
                 else setError('This invitation is no longer available.');
               })} />
             <Action label="Decline invitation" disabled={busy}
-              onPress={() => act('leave', { room: group.id }, () => { setGroups((rows) => (rows ?? []).filter(({ id }) => id !== group.id)); onRoomChange(null); })} />
+              onPress={() => exitGroup(group, 'decline')} />
           </View>
         ))}
       </View>
@@ -644,7 +736,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
     {error ? <Text accessibilityLiveRegion="polite" style={styles.text}>{error}</Text> : null}
     {section === 'Chat' && rideSummary}
     <View style={section === 'Chat' ? styles.fill : styles.hidden}>
-      <RoomChat accountId={accountId} profiles={memberProfiles} onProfile={handle => { chooseSection('Members'); setSelectedMember(handle); }} key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
+      <RoomChat accountId={accountId} groupSession={session} profiles={memberProfiles} onProfile={handle => { chooseSection('Members'); setSelectedMember(handle); }} key={roomId} roomId={roomId} request={request} active={section === 'Chat'}
         unread={unread[roomId]} onRead={onRead} />
     </View>
     {section !== 'Chat' && <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
@@ -667,7 +759,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
             {rideTools.inRide ? <Text style={styles.note}>Return to the map to manage your ride.</Text> : <>
               {starting && rideTools.findingGps ? (
                 <Action label="Finding your location… Cancel" onPress={() => joinRequest.current?.abort()} />
-              ) : <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>}
+              ) : <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed' || live.state === 'removed'} onPress={()=>start()}/>}
               <View style={styles.row}>
                 <Text style={[styles.text, styles.fill]}>Share with riders</Text>
                 <Switch accessibilityLabel="Share live location with riders" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
@@ -755,13 +847,10 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
           ))}
         </View>
       ))}
-      {section === 'Members' && <Action label="Leave group" disabled={busy} onPress={() => Alert.alert('Leave this group?', 'The group stays open for its other members.', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => act('leave', { room: roomId }, () => {
-          setGroups((rows) => (rows ?? []).filter(({ id }) => id !== roomId));
-          onRoomChange(null);
-        }) },
-      ])} />}
+      {section === 'Members' && currentGroup && !selectedProfile && <>
+        <Action label="Leave group" disabled={busy} onPress={() => confirmExit(currentGroup)} />
+        {currentGroup.owner === true && <Action danger label="Disband group" disabled={busy} onPress={() => confirmExit(currentGroup, true)} />}
+      </>}
     </ScrollView>}
   </View>;
 }
@@ -780,7 +869,7 @@ function MemberAvatar({ member, ownLevel }) {
   return <RiderAvatar rider={member} rank={rank} size={28} label={'@' + member.handle} />;
 }
 
-export function RoomChat({ accountId, profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
+export function RoomChat({ accountId, groupSession, profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {
   const motionOff=useRef(true);
   useEffect(()=>{
     let mounted=true;
@@ -869,11 +958,11 @@ export function RoomChat({ accountId, profiles, onProfile, roomId, request, acti
   },[prefix]);
   const dirty=useRef();
   const flush=React.useCallback(()=>{
-    if(dirty.current===undefined)return;
+    if(dirty.current===undefined || groupSession?.exited)return;
     const saved=dirty.current;
     dirty.current=undefined;
     void cacheItem(AsyncStorage,prefix,'draft',saved).catch(()=>setError('Could not save your draft.'));
-  },[prefix]);
+  },[prefix,groupSession]);
   useEffect(()=>{
     if(!restored)return;
     dirty.current=draft||photo||reply?{body:draft,photo,reply:reply?{body:reply.body,id:reply.id}:null}:null;
@@ -1073,9 +1162,9 @@ export function RoomChat({ accountId, profiles, onProfile, roomId, request, acti
   </View>;
 }
 
-function Action({ label, disabled, onPress, primary }) {
+function Action({ label, disabled, onPress, primary, danger }) {
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-    style={[styles.button, primary && styles.primary, disabled && { opacity: 0.5 }]}><Text style={primary ? styles.primaryLabel : styles.author}>{label}</Text></Pressable>;
+    style={[styles.button, primary && styles.primary, disabled && { opacity: 0.5 }]}><Text style={[primary ? styles.primaryLabel : styles.author, danger && {color:ink.danger}]}>{label}</Text></Pressable>;
 }
 
 const styles = StyleSheet.create({

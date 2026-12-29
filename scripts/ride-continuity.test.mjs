@@ -131,3 +131,48 @@ test('a queued meetup arrival cannot mark replacement directions as arrived',()=
   assert.equal(update(launched),launched);
   assert.equal(meetupEffect(approach,{...room,revision:'v2'},fix)(approach),approach);
 });
+
+test('membership loss clears visible pins and ends group sync even in the background', async () => {
+  const {pinPhotos} = await moduleFrom(await read('mapRiders.js'));
+  const source = groups.slice(groups.indexOf('function groupUpdate('), groups.indexOf('export function riderPhase'));
+  for (const background of [false,true]) {
+    const state = {currentState:background?'background':'active',addEventListener(_,fn){this.change=fn;return {remove(){}}}};
+    let cleanup, snapshot, nextFix, unsubscribed=0, requests=0;
+    const useRide = Function('useRef','useEffect','useState','AppState','pinPhotos',
+      source.replace('export function','function') + 'return useRoomRide')(
+      current=>({current}), effect=>{cleanup=effect()}, ()=>[null,v=>{snapshot=v}], state, pinPhotos);
+    const request = async()=>{requests++;throw Error('Group membership required')};
+    const channel = {subscribe(fn){nextFix=fn;return ()=>{unsubscribed++}}};
+    try {
+      useRide(request,{id:'g',revision:'v',share:true,phase:'riding'},true,{hides:()=>false},null,channel);
+      if (background) await nextFix({timestamp:Date.now(),point:[153,-27]});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(snapshot.state, 'removed');
+      assert.deepEqual(snapshot.pins, []);
+      assert.equal(snapshot.visible,false);
+      assert.equal(unsubscribed,1);
+      state.change(state.currentState='active');
+      await nextFix();
+    } finally { cleanup() }
+    assert.equal(requests,1);
+    assert.equal(unsubscribed,1);
+  }
+});
+
+test('leaving a different group or receiving an old response cannot interrupt current directions', () => {
+  const code = slice('  const exitGroup = useRef(null);', '  const onGroupExit =');
+  const execute = Function('stopDirections', 'lastRoom', 'setRecordingNotice', `
+    const useRef=current=>({current}), React={useLayoutEffect:fn=>fn()}, activeGroupId='active',
+      accountId='rider', riding=true, restorePlan=null, setPendingRoomNotice=()=>{};
+    ${code}
+    return exitGroup.current;`);
+  const last = {current:{id:'active'}}, calls = [];
+  const leave = execute(()=>calls.push('stop directions'), last, msg=>calls.push(msg));
+  leave('other','active');
+  leave('rider','other');
+  assert.equal(last.current.id,'active');
+  assert.deepEqual(calls,[]);
+  leave('rider','active');
+  assert.equal(last.current, null);
+  assert.deepEqual(calls,['stop directions','Left group · continuing solo']);
+});

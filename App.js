@@ -15,6 +15,7 @@ import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} f
 import { FinishProgress, RankUp } from './RideProgress';
 import {pauseSample} from './experienceData';
 import {Composer,useReminders,refreshReminders} from './Activity';
+import { clearThread } from './chatState';
 import SideMenu, { useAwardBadge } from './SideMenu';
 import { unreadTotal } from './drawerData';
 import {ArchiveFilters,filtered} from './RideArchive';
@@ -1075,11 +1076,17 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   useEffect(() => {
     if (!roomRideActive) setRoomRide(null);
   }, [roomRideActive]);
+  const activeGroupId = roomRide?.id ?? roomMeetup?.id;
   useEffect(() => {
-    if (roomSync.state !== 'closed') return;
-    stopDirections();
-    setRecordingNotice(riding ? 'Group plan changed · continuing solo' : 'This group ride changed or ended');
-  }, [roomSync.state, riding]);
+    if (roomSync.state === 'removed' && accountId && activeGroupId) {
+      clearThread(AsyncStorage, accountId, activeGroupId).catch(() => {});
+      refreshReminders();
+      onGroupExit(activeGroupId);
+    } else if (roomSync.state === 'closed') {
+      stopDirections();
+      setRecordingNotice(riding ? 'Group plan changed · continuing solo' : 'This group ride changed or ended');
+    }
+  }, [roomSync.state, riding, accountId, activeGroupId]);
   const groupPins = useMemo(() => [...new Map([...liveGroup.pins, ...roomSync.pins].map(pin => [pin.user_id, pin])).values()],
     [liveGroup.pins, roomSync.pins]);
   const team=useGroupMap({room:roomRide??roomMeetup,pins:groupPins,camera:cameraRef,follow,setFollow,here:navigationFix.current?.point});
@@ -1413,6 +1420,26 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     setRoomMeetup(null);
     setRoomRide(null);
   };
+
+  // An exit request may finish after the rider switches screens or starts
+  // another route. Only detach the matching group in the current session.
+  const exitGroup = useRef(null);
+  React.useLayoutEffect(() => {
+    exitGroup.current = (account, id) => {
+      if (!account || account !== accountId || !id) return;
+      if (lastRoom.current?.id === id) lastRoom.current = null;
+      setPendingRoomNotice(previous => previous?.id === id ? null : previous);
+      if (activeGroupId === id) {
+        stopDirections();
+        setRecordingNotice(riding ? 'Left group · continuing solo' : 'Left group');
+      } else if (restorePlan?.room?.id === id) {
+        setRestorePlan(null);
+        saveNavigation(null);
+      }
+    };
+    return () => { exitGroup.current = null; };
+  });
+  const onGroupExit = useCallback(id => exitGroup.current?.(accountId, id), [accountId]);
 
   const activeLines = navigation?.lines;
   const arrived = navigation?.arrived;
@@ -3425,7 +3452,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   };
 
   useEffect(() => {
-    if (!roomMeetup || !lobby || groupGpsRequest.current || roomSync.state==='closed' || AppState.currentState !== 'active') return;
+    if (!roomMeetup || !lobby || groupGpsRequest.current || roomSync.state==='closed' || roomSync.state==='removed' || AppState.currentState !== 'active') return;
     const key = roomMeetup.revision;
     if (underwayNow && announced.current !== key) {
       announced.current = key;
@@ -4773,6 +4800,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           ) : libraryView === 'friends' ? (
             <FriendsPanel accountId={accountId} ownLevel={progressReady ? rank.level : null} onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
               roomRideTools={{
+                activeGroupId, onGroupExit,
                 pinEnabled: revision => pinChoices[accountId + '/' + revision] ?? true,
                 setPinEnabled: rememberPinChoice,
                 openInvite: openRouteNotice,

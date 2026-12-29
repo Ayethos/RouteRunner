@@ -95,6 +95,16 @@ export function readCache(store, prefix) {
     };
   });
 }
+// Queue the removal after outstanding draft writes. Keep DMs and other
+// group threads (including those for a different account) intact.
+export function clearThread(store, owner, room) {
+  const prefix = threadKey(owner, false, room);
+  return serial(async () => {
+    const keys = (await store.getAllKeys()).filter(key => key.startsWith(prefix));
+    for (const key of keys) await store.removeItem(key);
+  });
+}
+
 export function sweepChat(store, owner, removeAll = false) {
   return serial(async () => {
     for (const key of (await store.getAllKeys()).filter((k) =>

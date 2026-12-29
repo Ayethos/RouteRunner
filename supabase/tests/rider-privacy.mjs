@@ -269,6 +269,112 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   );
   const a = [153, -27],
     b = [153.03, -27];
+  {
+    step = 'group ownership and live ride handoff';
+    await sql('set role authenticated');
+    const team = {room: await room('create', {name:'Handoff'})};
+    const card = async () => (await room('list')).find(r => r.id === team.room);
+    assert.equal((await card()).owner, true);
+    for (const i of [1, 2]) {
+      await me(0);
+      const token = await room('plus:link', team);
+      await me(i);
+      await room('plus:joinLink', {token});
+      assert.equal((await card()).owner, false);
+      await assert.rejects(room('leave', {...team, pending:true}));
+    }
+    await me(0);
+    await room('plus:role', {...team, handle:'rider2', admin:true});
+    const invite = await room('plus:link', team);
+    const postRoute = async target => room('route', {
+      ...target, revision:(await room('dashboard', target)).revision, reviewed:true, departure_at:'now',
+      meetup:{point:a,label:'Handoff park'}, route:{name:'Carry on',waypoints:[a,b],lines:[[a,b]],originType:'fixed'},
+    });
+    await postRoute(team);
+    const {revision,route} = await room('dashboard', team);
+    const ride = {...team, revision};
+    await room('depart', ride);
+    const ridePin = () => room('sync', {...ride,phase:'riding',lon:a[0],lat:a[1]});
+    await ridePin();
+    await room('plus:contribute', {...ride,recording:'handoff',metres:410,roads:3});
+    await me(2);
+    await assert.rejects(room('disband', {...team, owner:true}));
+    await assert.rejects(room('leave', {...team, owner:true}));
+    assert.equal((await ridePin()).pins.length, 1);
+    await me(0);
+    assert.equal(await room('leave', {...team, owner:true}), true);
+    assert.equal(await card(), undefined);
+    await assert.rejects(room('dashboard', team));
+    await assert.rejects(ridePin());
+    await assert.rejects(room('disband', team));
+    await assert.rejects(room('plus:joinLink', {token:invite}));
+    await me(2);
+    const current = await room('dashboard', team);
+    assert.equal((await card()).owner, true);
+    await assert.rejects(room('leave', {...team, owner:false}));
+    assert.equal(current.prefs.admin, false);
+    assert.ok(current.owner && current.host && current.started_at);
+    assert.equal(current.revision, revision);
+    assert.deepEqual(current.route, route);
+    assert.deepEqual(await room('pins', ride), []);
+    const people = (await room('plus:results', ride)).people;
+    assert.ok(people.find(p => p.handle === 'rider0' && p.metres === 410 && p.ended));
+    assert.ok(people.find(p => p.own && !p.ended));
+    assert.equal(await room('leave', {...team, owner:true}), true);
+    await me(1);
+    assert.equal((await card()).owner, true);
+    assert.equal(await room('close', ride), true);
+
+    step = 'last owner exit and pending invitations';
+    await sql('reset role');
+    await query('insert into joyryde_private.riding_room_members(room,rider) values ($1,$2),($1,$3)',[team.room,ids[0],ids[2]]);
+    await sql('set role authenticated');
+    await me(2);
+    assert.equal((await card()).accepted, false);
+    await assert.rejects(room('disband', team));
+    assert.equal(await room('leave', {...team, pending:true}), true);
+    assert.equal(await card(), undefined);
+    await me(1);
+    await assert.rejects(room('leave', team));
+    assert.equal(await room('leave', {...team, owner:true}), true);
+    await me(0);
+    assert.equal(await card(), undefined);
+
+    step = 'owner-only disband removes this group and its shared records';
+    const other = {room:await room('create', {name:'Disband'})};
+    const firstLink = await room('plus:link', other);
+    await me(2);
+    await room('plus:joinLink', {token:firstLink});
+    // A route organiser need not be the group owner. Leaving mustn't
+    // strand the next ride with nobody able to launch it.
+    await postRoute(other);
+    const launch = {...other, revision:(await room('dashboard', other)).revision};
+    assert.equal(await room('leave', other), true);
+    await assert.rejects(room('dashboard', other));
+    await me(0);
+    assert.equal(await room('depart', launch), true);
+    const token = await room('plus:link', other);
+    await me(1);
+    await room('plus:joinLink', {token});
+    await room('sync', {...launch,phase:'riding',lon:b[0],lat:b[1]});
+    await room('plus:send', {...other,body:'Hello',key:'scope'});
+    await assert.rejects(room('disband', other));
+    await me(0);
+    assert.equal((await room('dashboard', other)).owner, true);
+    assert.equal(await room('disband', other), true);
+    await me(1);
+    await assert.rejects(room('sync', launch));
+    await assert.rejects(room('plus:thread', other));
+    assert.deepEqual((await room('list')).map(r => r.id), [g]);
+    await sql('reset role');
+    for (const table of ['riding_rooms','riding_room_members','riding_room_messages','riding_room_attendance',
+      'riding_room_pins','room_results','room_segments']) {
+      const id = table === 'riding_rooms' ? 'id' : 'room';
+      assert.deepEqual(await query(`select 1 from joyryde_private.${table} where ${id} in ($1,$2)`,[team.room,other.room]), [], table);
+    }
+    await me(0);
+    step = 'live audience';
+  }
   // Instant group plans use the server clock. A rider can go directly
   // from the dashboard to a live lobby without an RSVP or a friend pin.
   {
@@ -507,7 +613,7 @@ create table deliveries(payload jsonb);create schema net;create schema extension
     0,
   );
   console.log(
-    'PASS audience, withdrawal, late join, block, privacy, revision, content filtering, item review and account deletion',
+    'PASS owner succession, disband, audience, withdrawal, late join, block, privacy, revision, content filtering, item review and account deletion',
   );
 } catch (e) {
   console.error(step, e.message, e.detail, e.where);
