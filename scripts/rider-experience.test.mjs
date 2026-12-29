@@ -19,10 +19,9 @@ const { distM, zoneOverlay, overview, LOOP_MODES } = await import(
       section('function distM(', 'const LIVE_DISCOVERY_MAX_POINTS'),
       section('function routeOffsets(', 'function remainingRouteLines'),
       section('function offsetPoint(', 'async function planDirectionsRoute'),
-      section('const LOOP_MODES =', 'const findExploreOverview='),
-      'export {LOOP_MODES};',
       (await source('loopSearch')),
-      'let planRoadRoute;export {distM,zoneOverlay};export function overview(mock,minutes,avoid,stop,progress){return makeLoopSearch({planRoadRoute:mock,distM,trailCells,offsetPoint,routeOffsets,loopBacktracking})([153,-27],[],[],0,avoid,minutes.map(minutes=>({minutes})),progress,stop)}',
+      'export {distM,zoneOverlay};',
+      'export function overview(mock,minutes,avoid,stop,progress){return makeLoopSearch({planRoadRoute:mock,distM,trailCells:makeTrailCells(distM),offsetPoint,routeOffsets,loopBacktracking:route=>loopBacktracking(route,distM)})([153,-27],[],[],0,avoid,minutes.map(minutes=>({minutes})),progress,stop)}',
     ].join('\n'),
   )
 );

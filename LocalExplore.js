@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Text, View, Pressable, ScrollView, Alert } from 'react-native';
-import { areaEnvelope, areaFeature, contains, middle, nextTargets, traversal } from './experienceData';
+import { areaEnvelope, areaFeature, contains, middle, nextTargets, traversal } from './suburbGeometry';
 import { junctionTileKeys } from './junctionTiles';
 import { loadJunctionTile } from './junctionRollout';
 import { ui, ink, StateCard } from './Design';

@@ -1,3 +1,4 @@
+import { pinPhotos } from './mapRiders';
 import {visiblePoll} from './polling';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Activity} from './Activity';
@@ -54,6 +55,7 @@ export function useFriendSharing(accountId, riding, location, requestSocial, enc
     let active = true;
     let reading = false;
     let foregroundVersion = 0;
+    const photos = pinPhotos();
     const tick = async () => {
       if (AppState.currentState !== 'active') return;
       if (reading) return;
@@ -61,13 +63,13 @@ export function useFriendSharing(accountId, riding, location, requestSocial, enc
       const started = Date.now();
       const version = foregroundVersion;
       try {
-        const rows = await request.current('pins');
+        const rows = await request.current('pins', { map_badges: photos.versions() });
         if (active && version === foregroundVersion && AppState.currentState === 'active') {
-          setPins(rows.map((pin) => ({ ...pin, expires: started + pin.ttl_ms }))
+          setPins(photos.resolve(rows).map((pin) => ({ ...pin, expires: started + pin.ttl_ms }))
             .filter((pin) => pin.expires > Date.now()));
         }
       } catch {
-        if (active && version === foregroundVersion) setPins([]);
+        if (active && version === foregroundVersion) { photos.clear(); setPins([]); }
       } finally {
         reading = false;
       }
@@ -75,6 +77,7 @@ export function useFriendSharing(accountId, riding, location, requestSocial, enc
     const subscription = AppState.addEventListener('change', (state) => {
       foregroundVersion += 1;
       if (state !== 'active') {
+        photos.clear();
         if (state !== 'inactive') pin.stop();
         else void pin.tick();
         setPins([]);
@@ -607,7 +610,7 @@ function RiderIdentity({ handle, card, rank, renderRankBadge, status }) {
     <View style={blue.identity}>
       <Text style={blue.name} numberOfLines={2}>{card?.display_name || handleLabel}</Text>
       {card?.display_name && <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text>}
-      {rank && <Text style={blue.detail}>
+      {rank && <Text style={[blue.detail, { color: rank.color }]}>
         {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} XP` : ''}
       </Text>}
       {status && <Text style={blue.detail}>{status}</Text>}

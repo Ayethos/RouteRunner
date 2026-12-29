@@ -1,3 +1,4 @@
+import { pinPhotos } from './mapRiders';
 import {AccessibilityInfo, useWindowDimensions} from 'react-native';
 import {visiblePoll} from './polling';
 import {display} from './display';
@@ -98,10 +99,12 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
   useEffect(() => {
     if (!activeRide || !riding) { setSnapshot(null); return; }
     let alive = true, pending, lastFix, version = 0, expiry;
+    const photos = pinPhotos();
 
     const key = { room: activeRide.id, revision: activeRide.revision };
     const publish = (state, pins = [], visible = false, lobby = null) => {
       clearTimeout(expiry);
+      if (!pins.length) photos.clear();
       setSnapshot({ ride: activeRide, state, pins, visible, lobby });
     };
     const stop = (pause=false) => {
@@ -132,6 +135,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
           fix.timestamp <= (lastFix ?? 0))) return;
       sentAt = sent;
       const payload = { ...key };
+      if (!background) payload.map_badges = photos.versions();
       if (!activeRide.viewOnly) {
         Object.assign(payload, groupUpdate(activeRide, fix, sent, eta.current));
         if (blocked) {
@@ -159,12 +163,13 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
         }
         if (result.closed) { publish('closed'); return; }
         if (payload.lon != null) lastFix = fix.timestamp;
+        const visiblePins = photos.resolve(result.pins);
         // Age pins using server lifetime minus network time, even when the next poll hangs.
         const expire = () => {
           if (!alive || ticket !== version) return;
           const elapsed = Date.now() - sent;
           if (elapsed >= 12000) { publish('offline'); return; }
-          const pins = result.pins.filter(pin => pin.ttl * 1000 > elapsed)
+          const pins = visiblePins.filter(pin => pin.ttl * 1000 > elapsed)
             .map(pin => ({...pin,ttl:pin.ttl-elapsed/1000,stale:pin.ttl*1000-elapsed<=8000}));
           const visible = Boolean(!fixRef.blocked && activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
           const lobby = result.lobby && { ...result.lobby, attendance: result.lobby.attendance.map(row => ({

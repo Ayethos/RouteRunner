@@ -1,8 +1,7 @@
-// Hidden Explore sheets can remain mounted underneath active directions.
-export function returnDelay({navigating, riding, follow, fit, browsing, explore}) {
+export function returnDelay({navigating, riding, follow, fit, browsing}) {
   if (follow || fit || browsing) return 0;
   if (navigating) return 5000;
-  return riding && !explore ? 10000 : 0;
+  return riding ? 10000 : 0;
 }
 
 export function courseHeading(previous, heading) {

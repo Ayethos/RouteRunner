@@ -20,10 +20,8 @@ import { ink, feedback } from './Design';
 import { expo as app } from './app.json';
 import { sections, nextRide, awardKeys } from './drawerData';
 
-const cyan = '#49DCF6',
-  pink = ink.primary;
+const cyan = '#49DCF6';
 const icons = {
-  explore: 'M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M16.6 7.4l-3 6.2-6.2 3 3-6.2Z',
   routes: 'M2 6l6-3 8 3 6-3v15l-6 3-8-3-6 3z M8 3v15 M16 6v15',
   rides: 'M2 11a9.5 9.5 0 1 1 2.5 7.5 M2 6v5h5 M12 6.5V12l4 2.5',
   friends:
@@ -225,7 +223,7 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
                 <Text numberOfLines={1} style={s.name}>
                   {signedIn ? profile?.name?.trim() || 'Rider' : 'Guest'}
                 </Text>
-                <Text numberOfLines={2} style={s.detail}>
+                <Text numberOfLines={2} style={[s.detail, { color: rank.color }]}>
                   {rank.name}
                 </Text>
               </View>
@@ -233,12 +231,12 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
                 <Svg style={StyleSheet.absoluteFill} width={40} height={44} viewBox="0 0 40 44">
                   <Path
                     d="M20 2L37 8V19Q37 33 20 42Q3 33 3 19V8Z"
-                    stroke={pink}
+                    stroke={rank.color}
                     strokeWidth={2.3}
                     fill="none"
                   />
                 </Svg>
-                <Text style={s.level}>{rank.level}</Text>
+                <Text style={[s.level, { color: rank.color }]}>{rank.level}</Text>
               </View>
             </Pressable>
             <View style={s.progress}>
@@ -249,6 +247,7 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
                     style={[
                       s.fill,
                       {
+                        backgroundColor: rank.color,
                         transform: [
                           { translateX: fill.interpolate({ inputRange: [0, 1], outputRange: [-size, 0] }) },
                         ],
@@ -269,7 +268,6 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
                 )}
                 {rows.map(([key, label]) => {
                   const count = counts[key] || 0;
-                  const accent = key === 'explore';
                   return (
                     <Pressable
                       accessibilityRole="button"
@@ -285,14 +283,14 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
                       <Svg width={24} height={24} viewBox="0 0 24 24">
                         <Path
                           d={icons[key]}
-                          stroke={accent ? pink : cyan}
+                          stroke={cyan}
                           strokeWidth={1.75}
                           strokeLinecap="round"
                           strokeLinejoin="round"
                           fill="none"
                         />
                       </Svg>
-                      <Text style={[s.label, accent && { color: pink }]}>{label}</Text>
+                      <Text style={s.label}>{label}</Text>
                       {count > 0 && (
                         <View style={s.badge}>
                           <Text style={s.count}>{count > 99 ? '99+' : count}</Text>
@@ -335,7 +333,7 @@ const s = StyleSheet.create({
   progress: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 13, marginBottom: 15 },
   xp: { color: '#E1E1E7', fontSize: 12, fontVariant: ['tabular-nums'] },
   track: { flex: 1, overflow: 'hidden', height: 6, borderRadius: 4, backgroundColor: '#393A43' },
-  fill: { height: 6, borderRadius: 4, backgroundColor: pink },
+  fill: { height: 6, borderRadius: 4 },
   ride: {
     flexDirection: 'row',
     alignItems: 'center',

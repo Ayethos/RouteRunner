@@ -26,15 +26,14 @@ function fixture(duration = 420) {
   return {camera, log, tick};
 }
 
-test('directions override solo timing even when a loop picker is hidden underneath', () => {
-  assert.equal(returnDelay({navigating:true,riding:true,explore:true}),5000);
+test('directions override solo timing and respect open panels', () => {
+  assert.equal(returnDelay({navigating:true,riding:true}),5000);
   assert.equal(returnDelay({riding:true}),10000);
   assert.equal(returnDelay({}),0);
   for(const key of ['fit','browsing','follow']) {
     assert.equal(returnDelay({navigating:true,[key]:true}),0);
     assert.equal(returnDelay({riding:true,[key]:true}),0);
   }
-  assert.equal(returnDelay({riding:true,explore:true}),0);
 });
 
 test('pinch, long hold and momentum reset time from final interaction', () => {

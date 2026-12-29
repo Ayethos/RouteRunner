@@ -121,3 +121,62 @@ return async function findExploreOverview(here, unlockedLines, previous, rotatio
 }
 
 }
+
+// Parked with the loop planner. The mobile app does not import this module.
+export function makeTrailCells(distM) {
+  return function trailCells(lines) {
+    const cells = new Set();
+    for (const line of lines) {
+      for (let index = 1; index < line.length; index += 1) {
+        const [lon, lat] = line[index - 1];
+        const [nextLon, nextLat] = line[index];
+        const deltaLon = ((nextLon - lon + 540) % 360) - 180;
+        const samples = Math.max(1, Math.ceil(distM(line[index - 1], line[index]) / 65));
+        for (let sample = 0; sample <= samples; sample += 1) {
+          const ratio = sample / samples;
+          const longitude = ((lon + deltaLon * ratio + 540) % 360) - 180;
+          cells.add(`${Math.floor(longitude * 1000)},${Math.floor((lat + (nextLat - lat) * ratio) * 1000)}`);
+        }
+      }
+    }
+    return cells;
+  };
+}
+
+export const LOOP_MODES = [
+  { label: 'Short', minutes: 30, color: '#54FF91' },
+  { label: 'Medium', minutes: 60, color: '#4BD9FF' },
+  { label: 'Long', minutes: 90, color: '#FF526B' },
+  { label: 'Adventure', minutes: 120, color: '#C59AFF' },
+];
+
+const MAIN_ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary']);
+
+export function loopBacktracking({ lines, legs, steps }, distM) {
+  const seen = new Set();
+  const pointKey = (point) => point.map((coordinate) => coordinate.toFixed(5)).join(',');
+  let repeated = 0;
+  let distance = 0;
+  let previousEdge;
+  let reverses = steps.some(({ type }) => type === 'TurnAroundLeft' || type === 'TurnAroundRight');
+
+  for (const [legIndex, line] of lines.entries()) {
+    const roadSteps = legs?.[legIndex]?.steps ?? [];
+    let legStep = 0;
+    for (let index = 1; index < line.length; index += 1) {
+      const from = pointKey(line[index - 1]);
+      const to = pointKey(line[index]);
+      if (from === to) continue;
+      const key = from < to ? `${from}|${to}` : `${to}|${from}`;
+      const meters = distM(line[index - 1], line[index]);
+      while (legStep + 1 < roadSteps.length && roadSteps[legStep + 1].from_index <= index - 1) legStep += 1;
+      const mainRoad = MAIN_ROAD_CLASSES.has(roadSteps[legStep]?.road_class);
+      if (previousEdge?.from === to && previousEdge.to === from && meters >= 5) reverses = true;
+      if (seen.has(key)) repeated += meters * (mainRoad ? 0.25 : 1);
+      seen.add(key);
+      distance += meters;
+      previousEdge = { from, to };
+    }
+  }
+  return { reverses, repeatRatio: distance ? repeated / distance : 1 };
+}

@@ -599,7 +599,7 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
           ) : (
             <>
               <Text style={styles.detail}>Ride, navigate and unlock roads straight away. Sign in to add friends, share routes and back up unlocked roads.</Text>
-              {!configured && <Text style={styles.detail}>Accounts are unavailable in this build. You can still explore as a guest.</Text>}
+              {!configured && <Text style={styles.detail}>Accounts are unavailable in this build. You can still ride as a guest.</Text>}
               {mode === 'forgot' || mode === 'reset' ? (
                 <>
                   <Text style={styles.detail}>Reset your password</Text>

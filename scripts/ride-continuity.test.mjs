@@ -55,9 +55,10 @@ test('delayed junction verification credits the actual XP once across retry and 
 test('locking removes the pin without ending the ride, resuming syncs and leaving stops',async()=>{
   let change,cleanup;
   const appState={currentState:'active',addEventListener(_,cb){change=cb;return {remove(){}}}};
-  const useRide=Function('useRef','useEffect','useState','AppState',
+  const {pinPhotos}=await moduleFrom(await read('mapRiders.js'));
+  const useRide=Function('useRef','useEffect','useState','AppState','pinPhotos',
     groups.slice(groups.indexOf('function groupUpdate('),groups.indexOf('export function riderPhase')).replace('export function','function')+
-    'return useRoomRide')(current=>({current}),f=>{cleanup=f()},()=>[null,()=>{}],appState);
+    'return useRoomRide')(current=>({current}),f=>{cleanup=f()},()=>[null,()=>{}],appState,pinPhotos);
   const calls=[],flush=()=>new Promise(r=>setImmediate(r));
   const request=async(action,payload)=>{calls.push([action,payload]);return {pins:[]}};
   try {

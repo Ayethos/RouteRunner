@@ -1,3 +1,4 @@
+import { pinPhotos } from './mapRiders';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
@@ -39,6 +40,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
   useEffect(() => {
     if (!group) return;
     let running = true;
+    const photos = pinPhotos();
     let inFlight;
     let revision = 0;
     let lastFix;
@@ -56,6 +58,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
       const sendFix = fix && fix.timestamp !== lastFix && now - fix.timestamp <= 5000;
       const [lon, lat] = sendFix ? fix.point : [];
       inFlight = request.current('liveGroup:sync', {
+        map_badges: photos.versions(),
         group_id: group.id, ...(sendFix ? { lon: Number(lon.toFixed(4)), lat: Number(lat.toFixed(4)) } : {}),
       }).then((result) => {
         if (!running || version !== revision || current.current !== group) return;
@@ -68,7 +71,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
           lastFix = fix.timestamp;
           setVisible(!location.blocked);
         }
-        setPins(result.pins.map((pin) => ({ ...pin, expires: now + 15000 - pin.age_ms }))
+        setPins(photos.resolve(result.pins).map((pin) => ({ ...pin, expires: now + 15000 - pin.age_ms }))
           .filter((pin) => pin.expires > Date.now())
           .map((pin) => ({ ...pin, stale: pin.expires - Date.now() <= 8000 })));
       }).catch(() => {}).finally(() => { inFlight = null; });
@@ -79,6 +82,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
         sync();
       } else {
         lastFix = null;
+        photos.clear();
         setVisible(false);
         setPins([]);
         void Promise.resolve(inFlight).then(() => {

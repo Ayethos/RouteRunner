@@ -9,7 +9,7 @@ import {
   AccessibilityInfo, AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ink, ui, Reveal, feedback } from './Design';
+import { ink, ui, Reveal } from './Design';
 import { rideRoads, progression, rideRewards, summary } from './riderStats';
 import { Composer } from './Activity';
 
@@ -46,14 +46,6 @@ export function useExperience(owner) {
       .catch(() => Alert.alert('Preferences not saved', 'Check device storage.'));
   }
   const prefs = state?.key === key ? state : defaults;
-  function progress(a) {
-    const previous = prefs.areas.find((r) => r.id === a.id);
-    if (previous?.count === a.count && previous?.total === a.total) return;
-    const completed = a.count === a.total;
-    const row = { ...a, completed: completed ? previous?.completed || Date.now() : null };
-    save({ areas: [row, ...prefs.areas.filter((r) => r.id !== a.id)] });
-    if (completed && !previous?.completed) feedback(true);
-  }
   function star(place) {
     const found = prefs.stars.some((p) => p.label === place.label);
     save({
@@ -62,7 +54,7 @@ export function useExperience(owner) {
         : [place, ...prefs.stars].slice(0, 50),
     });
   }
-  return { prefs, save, progress, star };
+  return { prefs, save, star };
 }
 // Store earned IDs, never an incrementing balance. Rerenders, restored trails
 // and multiple devices all produce the same total for the same set of IDs.
@@ -220,10 +212,9 @@ export function useRideRewards(ride, rides, owner, legacy, rankOf) {
   }, [ride, rides, owner, legacy, rankOf]);
 }
 
-export function Rewards({ info, ride, request, next, areas }) {
+export function Rewards({ info, ride, request }) {
   const { earned, records, start, end, roads, bonus } = info;
   const highlights = [...earned, ...records];
-  const a = areas[0];
   return (
     <View style={ui.card}>
       {Number.isFinite(start) && end > start && (
@@ -250,16 +241,6 @@ export function Rewards({ info, ride, request, next, areas }) {
           )}
         />
       )}
-      {a && (
-        <Text style={ui.detail}>
-          {a.count === a.total
-            ? '★ ' + a.name + ' complete'
-            : a.name + ' · ' + (a.total - a.count) + ' sections left'}
-        </Text>
-      )}
-      <Pressable style={ui.action} onPress={next}>
-        <Text style={ui.label}>Find my next unexplored road ›</Text>
-      </Pressable>
     </View>
   );
 }

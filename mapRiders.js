@@ -1,0 +1,82 @@
+export const ROAD_RANKS = [
+  { name: 'Squid', xp: 0, color: '#FFFFFF' },
+  { name: 'L-Plate Legend', xp: 100, color: '#CAF9DB' },
+  { name: 'Servo Regular', xp: 300, color: '#B4E3FF' },
+  { name: 'Sunday Menace', xp: 650, color: '#D5BCFF' },
+  { name: 'Curb Goblin', xp: 1150, color: '#FF9DCC' },
+  { name: 'Detour Dealer', xp: 1850, color: '#23CABC' },
+  { name: 'Dead End Magnet', xp: 2800, color: '#FF8355' },
+  { name: 'Backroad Bandit', xp: 4100, color: '#579DFF' },
+  { name: 'Hinterland Hooligan', xp: 5800, color: '#FD4187' },
+  { name: 'Canyon Creature', xp: 8000, color: '#D58A50' },
+  { name: 'Oracle', xp: 11000, color: '#C0CAD8' },
+  { name: 'Freeroamer', xp: 15000, color: '#FFD34F' },
+];
+
+export function rideRank(xp) {
+  const index = ROAD_RANKS.reduce((level, rank, position) => rank.xp <= xp ? position : level, 0);
+  const rank = ROAD_RANKS[index];
+  const next = ROAD_RANKS[index + 1];
+  const progress = next ? (xp - rank.xp) / (next.xp - rank.xp) : 1;
+  return { ...rank, xp, level: index + 1, next, progress };
+}
+
+export function cardRank(card) {
+  if (Number.isInteger(card?.xp) && card.xp >= 0) return rideRank(card.xp);
+  const tier = ROAD_RANKS[card?.rank_level - 1];
+  return tier ? { ...tier, level: card.rank_level } : null;
+}
+
+export function riderInitials(pin) {
+  const name = pin.display_name?.trim() || pin.handle || '';
+  const parts = name.match(/[\p{L}\p{N}]+/gu) || [];
+  if (!parts.length) return '?';
+  const first = word => Array.from(word)[0];
+  return (first(parts[0]) + (parts.length > 1 ? first(parts.at(-1)) : '')).toUpperCase();
+}
+
+// One in-memory cache per sharing session. Only reuse an image after the server
+// confirms the same rider and approved revision in the current visible pin set.
+export function pinPhotos() {
+  let cache = new Map();
+  return {
+    versions: () => Object.fromEntries([...cache].map(([id, photo]) => [id, photo.revision])),
+    clear: () => cache.clear(),
+    resolve(rows) {
+      const next = new Map();
+      const pins = rows.map(pin => {
+        const { user_id: id, avatar_revision: revision } = pin;
+        const old = cache.get(id);
+        const jpeg = revision && (pin.avatar_jpeg || (old?.revision === revision ? old.jpeg : null));
+        if (jpeg) next.set(id, { revision, jpeg });
+        return { ...pin, avatar_jpeg: jpeg || null };
+      });
+      cache = next;
+      return pins;
+    },
+  };
+}
+
+// Fan out nearby riders without changing the GPS points used for distances or navigation.
+export function markerOffsets(pins, zoom, distM) {
+  const offsets = [];
+  const sorted = pins.map((pin, i) => ({ pin, i })).sort((a, b) => a.pin.user_id.localeCompare(b.pin.user_id));
+  for (const { pin, i } of sorted) {
+    if (offsets[i]) continue;
+    const spacing = Math.max(4, 44 * 156543 * Math.cos(pin.lat * Math.PI / 180) / 2 ** zoom);
+    const near = sorted.filter(({ pin: other, i: j }) => !offsets[j] &&
+      (i === j || distM([pin.lon, pin.lat], [other.lon, other.lat]) < spacing));
+    const columns = Math.min(4, near.length);
+    const rows = Math.ceil(near.length / columns);
+    near.forEach(({ i: j }, index) => {
+      const row = Math.floor(index / columns);
+      const count = Math.min(columns, near.length - row * columns);
+      offsets[j] = {
+        x: (index % columns - (count - 1) / 2) * 46,
+        y: (row - (rows - 1) / 2) * 46,
+        crowded: near.length > 1,
+      };
+    });
+  }
+  return offsets;
+}

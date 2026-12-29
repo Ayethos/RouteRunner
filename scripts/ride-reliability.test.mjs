@@ -5,6 +5,7 @@ const read=name=>readFile(new URL('../'+name+'.js',import.meta.url),'utf8');
 const load=async name=>import('data:text/javascript;base64,'+Buffer.from(await read(name)).toString('base64'));
 const {groupChannel,paceFactor,interceptMeters,routeEvidence,speedSample,arrivalConfirmed}=await load('rideReliability');
 const {permittedFix}=await load('riderPrivacy');
+const {pinPhotos}=await load('mapRiders');
 const groups=await read('RidingGroups');
 const session={owner:'a',startedAt:123};
 const fix=(longitude=153,age=0)=>({timestamp:Date.now()-age,coords:{accuracy:6,speed:9,heading:180,longitude,latitude:-27}});
@@ -33,9 +34,9 @@ test('background recording is not persistent sharing authority',async()=>{
 async function background(phase,share,check) {
   const app={currentState:'active',addEventListener(_,fn){this.change=fn;return {remove(){}}}};
   let cleanup;
-  const useRoom=Function('useRef','useEffect','useState','AppState',
+  const useRoom=Function('useRef','useEffect','useState','AppState','pinPhotos',
     groups.slice(groups.indexOf('function groupUpdate('),groups.indexOf('export function riderPhase')).replace('export function','function')+
-    'return useRoomRide')(current=>({current}),f=>{cleanup=f()},()=>[null,()=>{}],app);
+    'return useRoomRide')(current=>({current}),f=>{cleanup=f()},()=>[null,()=>{}],app,pinPhotos);
   const calls=[];
   const channel=groupChannel('a',()=>123,()=>true);
   const flush=()=>new Promise(r=>setImmediate(r));

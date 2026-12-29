@@ -132,6 +132,47 @@ create table deliveries(payload jsonb);create schema net;create schema extension
     and prosecdef and has_function_privilege('anon',oid,'execute') and proname<>'retire_push_registration'`);
   assert.deepEqual(leaked,[]);
   await me(0);
+  step = 'live badges follow visibility and photo moderation';
+  const socialPins = (revisions = {}) => call('rider_social','pins',{map_badges:revisions});
+  await sql(`
+    insert into joyryde_private.friend_cards(user_id,display_name,rank_level,avatar_jpeg)
+      values ('${ids[0]}','Test Rider',10,'/9j/AAAA');
+    insert into joyryde_private.friendships(sender,recipient,accepted) values ('${ids[0]}','${ids[1]}',true);
+    insert into joyryde_private.friend_locations(user_id,share_id,lon,lat,expires_at)
+      values ('${ids[0]}',gen_random_uuid(),153,-27,now()+interval '1 minute')`);
+  await me(2);
+  assert.deepEqual(await socialPins(),[]);
+  await me(1);
+  const [pendingPhoto] = await socialPins();
+  assert.equal(pendingPhoto.avatar_jpeg,null);
+  assert.equal(pendingPhoto.avatar_revision,null);
+  assert.equal(pendingPhoto.rank_level,10);
+  await sql("update joyryde_private.friend_cards set avatar_status='approved' where user_id='"+ids[0]+"'");
+  const [approved] = await socialPins();
+  assert.equal(approved.display_name,'Test Rider');
+  assert.equal(approved.avatar_jpeg,'/9j/AAAA');
+  assert.ok(approved.avatar_revision);
+  assert.equal((await socialPins({[ids[0]]:approved.avatar_revision}))[0].avatar_jpeg,null);
+  assert.equal((await call('rider_social','pins'))[0].avatar_jpeg,undefined);
+  await sql(`insert into joyryde_private.rider_blocks(blocker,blocked) values ('${ids[0]}','${ids[1]}')`);
+  assert.deepEqual(await socialPins(),[]);
+  await sql(`delete from joyryde_private.rider_blocks;
+    delete from joyryde_private.friendships;
+    delete from joyryde_private.friend_locations;
+    insert into joyryde_private.shared_routes(sender,recipient,route,group_id)
+      values ('${ids[0]}','${ids[1]}','{"name":"Expired group ride"}','${ids[2]}');
+    insert into joyryde_private.live_group_rides(group_id,host,expires_at)
+      values ('${ids[2]}','${ids[0]}',now()+interval '1 hour');
+    insert into joyryde_private.live_group_members(group_id,rider,lon,lat,fix_at)
+      values ('${ids[2]}','${ids[0]}',153,-27,now()),('${ids[2]}','${ids[1]}',153,-27,now())`);
+  const legacy = await call('rider_live_group','sync',{group_id:ids[2],map_badges:{}});
+  assert.equal(legacy.pins[0].avatar_jpeg,'/9j/AAAA');
+  assert.equal(legacy.pins[0].rank_level,10);
+  assert.equal(legacy.pins[0].display_name,null);
+  await sql("delete from joyryde_private.shared_routes; delete from joyryde_private.live_group_rides; set role authenticated");
+  await assert.rejects(query("select joyryde_private.map_badge($1,'{}',true)",[ids[0]]),/permission denied/);
+  await sql('reset role');
+  await me(0);
   const g = await room('create', { name: 'Sunday' });
 
   step = 'non-member access';
@@ -255,6 +296,13 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   const expectPins = async (n) => {
     assert.equal((await room('pins', key)).length, n);
     assert.equal((await room('sync', key)).pins.length, n);
+    const upgraded = await room('sync',{...key,map_badges:{}});
+    assert.equal(upgraded.pins.length,n);
+    if (n) {
+      assert.equal(upgraded.pins[0].rank_level,10);
+      assert.equal(upgraded.pins[0].avatar_jpeg,'/9j/AAAA');
+      assert.equal(upgraded.pins[0].display_name,null);
+    }
   };
   await me(1);
   await expectPins(0);

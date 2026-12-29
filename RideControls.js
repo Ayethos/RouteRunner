@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Pressable, Text, View, ScrollView, Alert, PanResponder, Animated, StyleSheet } from 'react-native';
+import { Pressable, Text, View, Alert, PanResponder, Animated, StyleSheet } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import * as Speech from 'expo-speech';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -7,7 +7,6 @@ import { ink, ui, feedback } from './Design';
 const d = {
   menu: 'M4 6H20 M4 12H16 M4 18H20',
   locate: 'M3 10L21 3L14 21L11 13Z',
-  compass: 'M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M16 7l-2 7-6 3 2-7Z',
   search: 'M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0M15 15L21 21',
   share: 'M12 15V3M7 8l5-5 5 5M5 11H3v10h18V11h-2',
   close: 'M6 6L18 18M6 18L18 6',
@@ -66,10 +65,8 @@ const arrival = (v) =>
   new Date(Date.now() + v * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 export function Preview({
   preview,
-  mode,
   avoid,
   change,
-  compare,
   measure,
   busy,
   share,
@@ -80,29 +77,7 @@ export function Preview({
   children,
 }) {
   const [small, fold] = useState(false);
-  const [other, set] = useState();
-  const pair = !preview.loop && preview.waypoints?.length === 2;
-  useEffect(() => {
-    let active = true;
-    set(undefined);
-    if (!pair) return;
-    const timer = setTimeout(
-      () =>
-        compare()
-          .then((x) => {
-            if (active) set(x || null);
-          })
-          .catch(() => {
-            if (active) set(null);
-          }),
-      320,
-    );
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [preview.lines, mode, avoid]);
-  const selected = useMemo(() => measure(preview), [preview.lines]);
+  const distance = useMemo(() => measure(preview), [preview.lines, measure]);
   const flick = useMemo(
     () =>
       PanResponder.create({
@@ -135,7 +110,7 @@ export function Preview({
             {small ? '⌃' : '⌄'} {preview.name}
           </Text>
           <Text numberOfLines={1} style={ui.detail}>
-            {selected.distance}
+            {distance}
             {preview.seconds > 0 ? ' · ' + mins(preview.seconds) + ' min · ' + arrival(preview.seconds) : ''}
           </Text>
         </Pressable>
@@ -162,52 +137,12 @@ export function Preview({
               From {preview.originLabel || 'Saved starting point'}
             </Text>
           )}
-          {pair && (
-            <View style={strip}>
-              {['direct', 'explore'].map((key) => {
-                const chosen = mode === key;
-                const data = chosen ? selected : other;
-                const direct = mode === 'direct' ? selected : other;
-                const extra =
-                  key === 'explore' && direct && data ? mins(data.seconds) - mins(direct.seconds) : 0;
-                return (
-                  <Pressable
-                    key={key}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: chosen }}
-                    disabled={busy || chosen}
-                    onPress={() => change(key, avoid, data)}
-                    style={[s.chip, { flex: 1, alignItems: 'flex-start' }, chosen && s.active]}
-                  >
-                    <Text style={[copy, chosen && { color: ink.navigation }]}>
-                      {key === 'direct' ? 'Direct' : 'Explore'}
-                      {extra > 0 ? '  +' + extra + 'm' : ''}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      style={{ ...copy, fontSize: 17, marginVertical: 3 }}
-                    >
-                      {data
-                        ? (data.seconds > 0 ? mins(data.seconds) + ' min · ' : '') + data.distance
-                        : data === null
-                          ? 'Retry'
-                          : 'Comparing…'}
-                    </Text>
-                    {data && (
-                      <Text style={{ color: ink.muted, fontSize: 13 }}>≈ {data.percent}% new roads</Text>
-                    )}
-                  </Pressable>
-                );
-              })}
-            </View>
-          )}
           <View style={strip}>
             <Chip
               label={(avoid ? '✓ ' : '') + 'Avoid tolls'}
               selected={avoid}
               disabled={busy}
-              onPress={() => change(mode, !avoid)}
+              onPress={() => change(!avoid)}
             />
             {edit && (
               <Pressable
@@ -223,87 +158,6 @@ export function Preview({
           {children}
         </>
       )}
-    </View>
-  );
-}
-export function Loops({ coverage,suburbs,items, modes, loading, message, refresh, avoid, pick, close, format, regions }) {
-  const [custom, set] = useState(45);
-  const [editing, edit] = useState(false);
-  const best = items.reduce((a, b) => (!a || b.novel > a.novel ? b : a), null);
-  return (
-    <View style={s.sheet}>
-      <View style={strip}>
-        <Text style={[ui.title, { flex: 1 }]}>Explore</Text>
-        <Chip label="Suburbs" onPress={suburbs}/>
-        <Chip label="Regions" onPress={regions} />
-        <Tool name="close" label="Close Explore" onPress={close} />
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
-        {modes.map((mode) => {
-          const row = items.find((x) => x.minutes === mode.minutes);
-          return (
-            <Pressable
-              accessibilityRole="button"
-              key={mode.minutes}
-              disabled={!row}
-              onPress={() => pick(row)}
-              style={[
-                s.chip,
-                { width: 145, alignItems: 'flex-start', gap: 5 },
-                row && row === best && items.length > 1 && s.active,
-              ]}
-            >
-              <Text style={{ ...copy, color: mode.color }}>{mode.label}</Text>
-              <Text style={[copy, { fontSize: 20 }]}>
-                {row ? mins(row.route.seconds) + ' min' : mode.minutes + 'm target'}
-              </Text>
-              <Text style={{ fontSize: 13, color: ink.muted }}>
-                {row
-                  ? format(row.meters) + ' · ' + Math.round(row.novel * 100) + '% new'
-                  : loading
-                    ? 'Finding…'
-                    : 'No match'}
-              </Text>
-              {row && row === best && items.length > 1 && (
-                <Text style={{ color: ink.navigation, fontWeight: '700', fontSize: 12 }}>Most new roads %</Text>
-              )}
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-      {message ? (
-        <Text numberOfLines={2} style={ui.detail}>
-          {message}
-        </Text>
-      ) : (
-        <Text style={ui.detail}>New roads are estimated. {coverage}</Text>
-      )}
-      {editing && (
-        <View style={strip}>
-          <Chip label="− 5" onPress={() => set(Math.max(15, custom - 5))} />
-          <Text style={[copy, { flex: 1, textAlign: 'center' }]}>{custom} min</Text>
-          <Chip label="+ 5" onPress={() => set(Math.min(240, custom + 5))} />
-          <Chip
-            label="Find"
-            onPress={() => {
-              edit(false);
-              refresh(false, avoid, custom);
-            }}
-          />
-        </View>
-      )}
-      <ScrollView horizontal contentContainerStyle={strip} showsHorizontalScrollIndicator={false}>
-        <Chip label="Custom" selected={editing} onPress={() => edit(!editing)} />
-        <Chip
-          label={(avoid ? '✓ ' : '') + 'Avoid tolls'}
-          selected={avoid}
-          onPress={() => refresh(false, !avoid)}
-        />
-        <Chip
-          label={loading ? 'Restart' : items.length ? 'New loops' : 'Retry'}
-          onPress={() => refresh(true, avoid)}
-        />
-      </ScrollView>
     </View>
   );
 }

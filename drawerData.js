@@ -3,7 +3,6 @@ export const sections = [
   [
     null,
     [
-      ['explore', 'Explore'],
       ['routes', 'Routes'],
       ['rides', 'Ride History'],
     ],

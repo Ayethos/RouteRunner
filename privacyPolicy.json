@@ -33,7 +33,7 @@
   ],
   [
     "li",
-    "Search, directions and Explore. We send search terms, relevant coordinates, stops and route preferences to Geoapify to find places and routes. Recent places can stay on your device. Map and road tile requests reveal the area you are viewing. Nearby suburb scans send a broad map area to the boundary service."
+    "Search and directions. We send search terms, relevant coordinates, stops and route preferences to Geoapify to find places and routes. Recent places can stay on your device. Map and road tile requests reveal the area you are viewing. Older versions with suburb scans can send a broad map area to the boundary service."
   ],
   [
     "li",
@@ -117,7 +117,7 @@
   ],
   [
     "li",
-    "Cloudflare hosts our web pages and road tiles. For Australian suburb scans we request Australian Bureau of Statistics boundaries through Esri’s ArcGIS service."
+    "Cloudflare hosts our web pages and road tiles. Older versions with Australian suburb scans request Australian Bureau of Statistics boundaries through Esri’s ArcGIS service."
   ],
   [
     "p",

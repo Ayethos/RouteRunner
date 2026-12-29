@@ -55,6 +55,6 @@ test('achievement badge uses earned dashboard awards for the current rider', () 
 test('all destinations appear once in the drawer', () => {
   assert.deepEqual(
     sections.flatMap(([, rows]) => rows.map(([key]) => key)),
-    ['explore', 'routes', 'rides', 'friends', 'groups', 'awards', 'privacy', 'settings', 'account'],
+    ['routes', 'rides', 'friends', 'groups', 'awards', 'privacy', 'settings', 'account'],
   );
 });

@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 const source = await readFile(new URL('../experienceData.js', import.meta.url));
-const { areaEnvelope, areaFeature, contains, middle, nextTargets, pauseSample, reminderTimes } =
+const { areaEnvelope, areaFeature, contains, middle, nextTargets, traversal } = await import('../suburbGeometry.js');
+const { pauseSample, reminderTimes } =
   await import('data:text/javascript;base64,' + source.toString('base64'));
 const dist = ([x, y], [a, b]) => Math.hypot(x - a, y - b);
 test('coarse boundary search never passes the precise coordinates', () => {
@@ -100,7 +101,6 @@ test('joined rides schedule only future alerts, respect mutes, and rekey edits',
   for (const key of reminderTimes([change], now).keys()) assert(!reminderTimes([ride], now).has(key));
 });
 test('traverse at least 90 percent of a straight section starting at the nearest end', async () => {
-  const { traversal } = await import('data:text/javascript;base64,' + source.toString('base64'));
   const point = [50, 0],
     rows = [
       {
