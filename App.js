@@ -10,7 +10,7 @@ import PrivacyLink from './PrivacyLink';
 import { groupChannel, speedSample, routeEvidence, arrivalConfirmed, paceFactor, interceptMeters } from './rideReliability';
 import { acceptedFriends, roadXP, creditVerified, rideRoads } from './riderStats';
 import { groupRoutePost, underway, launchDelay, passedStop, locateOnRoute, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
-import { rideZoom, rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
+import { rideZoom, nextZoomMode, rideCameraTimer, returnDelay, courseHeading, markerRotation } from './rideCamera';
 import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} from './Experience';
 import { FinishProgress, RankUp } from './RideProgress';
 import {pauseSample} from './experienceData';
@@ -21,7 +21,7 @@ import { unreadTotal } from './drawerData';
 import {ArchiveFilters,filtered} from './RideArchive';
 import {stopsForRide} from './rideTrends';
 import {useSummaries} from './Inbox';
-import {Tool,Icon,Preview,useGuidance} from './RideControls';
+import {Tool,Preview,useGuidance} from './RideControls';
 import { fc, routeShape, routeTiles, routeZoomBand, privacyStyles, unlockPink } from './routeRendering';
 import {Results} from './GroupTools';
 import { useInvite, useGroupMap, RiderMarkers, RiderFace } from './GroupMap';
@@ -637,10 +637,13 @@ export default function App() {
   )}</AccountGate>;
 }
 
-// Camera follow stays native. Use one non-interactive marker for the same GPS
-// fix in follow, group fit and manual pan so the outline can't drift off the dot.
-function RiderLocation({ fix, mapHeading, courseMode, following, color }) {
+// One native marker across follow, group fit and manual pan. Rotate the
+// silhouette about the GPS point, never the portrait inside it.
+function RiderLocation({ fix, mapHeading, courseMode, following, color, name, photo }) {
   const [point, move] = useState(fix.current.point);
+  const portrait = useMemo(() => (
+    <RiderAvatar rider={{display_name: name?.trim() || 'Rider'}} uri={photo} size={36} showRing={false} />
+  ), [name, photo]);
   React.useLayoutEffect(() => {
     const feed = fix.current;
     feed.move = move;
@@ -648,30 +651,22 @@ function RiderLocation({ fix, mapHeading, courseMode, following, color }) {
     return () => { feed.move = null; };
   }, [fix]);
   if (!point) return null;
-  const course = fix.current.course;
-  const angle = courseMode && following ? 0 : (course ?? mapHeading) - mapHeading;
-  const size = courseMode ? 44 : 26;
-  return <MapLibreGL.MarkerView coordinate={point} allowOverlap anchor={{x:0.5,y:0.5}}>
-    <View collapsable={false} pointerEvents="none" style={{width:size+4,height:size+4,borderRadius:size/2+2,
-      backgroundColor:ink.canvas,alignItems:'center',justifyContent:'center'}}>
-      <View style={{width:size,height:size,borderRadius:size/2,backgroundColor:'#fff',
-        borderWidth:3,borderColor:color,alignItems:'center',justifyContent:'center',
-        transform:[{rotate:angle+'deg'}]}}>
-        {courseMode ? (
-          <Svg width={26} height={26} viewBox="0 0 26 26">
-            <Path d="M13 1L23 25L13 17L3 25Z" fill="#008bff"/>
+  const angle = markerRotation(fix.current.course, mapHeading, courseMode, following);
+  return (
+    <MapLibreGL.MarkerView coordinate={point} allowOverlap anchor={{x:0.5,y:0.5}}>
+      <View collapsable={false} pointerEvents="none" style={{
+        width:64, height:64, alignItems:'center', justifyContent:'center',
+      }}>
+        <View style={{position:'absolute', top:0, left:0, transform:[{rotate:angle+'deg'}]}}>
+          <Svg width={64} height={64} viewBox="0 0 64 64" accessible={false}>
+            {/* The 42 px circle and the arrowhead share a single edge. */}
+            <Path fill={color} d="M22 13.534 Q24.5 12.18 26.2 9.6 L30.8 2.7 Q32 0.9 33.2 2.7 L37.8 9.6 Q39.5 12.18 42 13.534 A21 21 0 1 1 22 13.534 Z" />
           </Svg>
-        ) : (
-          <>
-            <View style={{width:14,height:14,borderRadius:7,backgroundColor:'#008bff'}} />
-            {course != null && <View style={{position:'absolute',top:-13,borderBottomWidth:8,
-              borderBottomColor:'#008bff',borderLeftWidth:5,borderRightWidth:5,
-              borderLeftColor:'transparent',borderRightColor:'transparent'}} />}
-          </>
-        )}
+        </View>
+        {portrait}
       </View>
-    </View>
-  </MapLibreGL.MarkerView>;
+    </MapLibreGL.MarkerView>
+  );
 }
 
 function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, requestHandle, requestSocial }) {
@@ -4037,7 +4032,11 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const mapZoom = rideZoom(guidance.zoom, zoomMode);
   const returnZoom = useRef(mapZoom);
   React.useLayoutEffect(() => { returnZoom.current = mapZoom; }, [mapZoom]);
-  const selectZoom = mode => {
+  // Each tap advances, even if the last camera transition hasn't finished.
+  const requestedZoom = useRef(zoomMode);
+  const cycleZoom = () => {
+    const mode = nextZoomMode(requestedZoom.current);
+    requestedZoom.current = mode;
     team.setFit(false);
     setZoomMode(mode);
     if (!follow || !hasLiveLocation) {
@@ -4228,7 +4227,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           }} />
         {permission === 'granted' && !locationFailed && <RiderLocation fix={riderFix}
           mapHeading={followsCourse ? team.heading : 0} courseMode={followsCourse} following={follow}
-          color={progressReady ? rank.color : '#8693AB'} />}
+          name={profile?.name} photo={sharedPhoto} color={progressReady ? rank.color : '#8693AB'} />}
       </MapLibreGL.MapView>
       </View>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -4493,13 +4492,13 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         )}
         {!rideEndPrompt && !drawing && !routePreview && !selectedRide && !waitingRoom &&
           (navigating || !navigation) &&
-          <ZoomPicker mode={zoomMode} select={selectZoom}/>}
+          <ZoomButton mode={zoomMode} onPress={cycleZoom}/>}
         {!rideEndPrompt && !drawing && !routePreview && !navigation && (
           <View style={[styles.mapSearch, !riding && styles.mapSearchWithRide]}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
             <Pressable accessibilityRole="button" accessibilityLabel="Search for a destination"
               style={styles.mapSearchTarget} onPress={() => { setDestination(null); openPlanner(true); }}>
-              <View style={{flexDirection:"row",alignItems:"center",gap:10}}><Icon name="search"/><Text style={styles.mapSearchText}>Where to?</Text></View>
+              <Text style={styles.mapSearchText}>Where to?</Text>
             </Pressable>
             {!riding && (
               <Pressable accessibilityRole="button" onPress={pendingRideSave ? retryRideSave : startRide}
@@ -4766,7 +4765,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         <BackSurface onBack={backLibrary}>
         {libraryView === 'menu' ? (
           <SideMenu profile={profile} rank={rank} signedIn={Boolean(accountId)}
-            avatar={<ProfileAvatar profile={profile} rank={rank} small />} counts={drawerCounts} rooms={activity}
+            avatar={<ProfileAvatar profile={profile} small />} counts={drawerCounts} rooms={activity}
             request={requestSocial} open={openMenuItem} close={()=>setLibraryView(null)} />
         ) : (
         <SafeAreaView style={libraryView === 'friends' ? styles.friendsScreen : ['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
@@ -4835,7 +4834,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <>
               {libraryView === 'profile' && <RiderDashboard initialTab={profileTab} onTab={setProfileTab} request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
-                avatar={<ProfileAvatar profile={profile} rank={rank} small />} badge={<RankBadge rank={rank} compact />}
+                avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
                 onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
                 onRoute={openFavourite} formatSpeed={formatSpeed} zones={zones} backRef={nestedBack} />}
               {(libraryView === 'profileEdit' || (libraryView === 'profileRanks' && rankReturn === 'profileEdit')) &&
@@ -5294,24 +5293,14 @@ function KeepRideAwake() {
   return null;
 }
 
-function ZoomPicker({mode, select}) {
-  const [open,setOpen] = useState(false);
-  useEffect(()=>{
-    if (!open) return;
-    const timer = setTimeout(()=>setOpen(false),6000);
-    return ()=>clearTimeout(timer);
-  },[open]);
-  return <View style={{marginHorizontal:16,marginBottom:8,flexDirection:'row',alignSelf:'flex-start',alignItems:'center',gap:6}}>
-    <Tool name="search" label={'Map zoom, '+mode} active={open || mode!=='Normal'} onPress={()=>setOpen(!open)} />
-    {open && <View accessibilityRole="radiogroup" style={{flexDirection:'row',flexShrink:1,flexWrap:'wrap',borderRadius:22,backgroundColor:'#17181D'}}>
-      {['Wide','Normal','Close'].map(item=><Pressable key={item} accessibilityRole="radio"
-        accessibilityState={{checked:mode===item}} onPress={()=>{select(item);setOpen(false)}}
-        style={{minHeight:46,minWidth:48,paddingHorizontal:11,justifyContent:'center',borderRadius:22,
-          backgroundColor:mode===item?ink.navigation:'transparent'}}>
-        <Text style={{fontSize:14,fontWeight:'700',color:mode===item?'#101114':'#fff'}}>{item}</Text>
-      </Pressable>)}
-    </View>}
-  </View>;
+function ZoomButton({mode, onPress}) {
+  const icon = mode === 'Close' ? 'zoomClose' : mode === 'Wide' ? 'zoomWide' : 'search';
+  return (
+    <View style={{marginHorizontal:16, marginBottom:8, alignSelf:'flex-start'}}>
+      <Tool name={icon} active={mode !== 'Normal'} onPress={onPress}
+        label={`Map zoom, ${mode}. Tap for ${nextZoomMode(mode)}`} />
+    </View>
+  );
 }
 
 function SharingEye({friends, group, visible, blocked, busy, toggleGroup, legacy, manageLegacy}) {
@@ -5691,9 +5680,9 @@ function RankLadder({ rank }) {
   );
 }
 
-function ProfileAvatar({ profile, rank, small = false, photo }) {
+function ProfileAvatar({ profile, small = false, photo }) {
   return <RiderAvatar rider={{ display_name: profile?.name?.trim() || 'Rider' }}
-    uri={photo ?? profilePhotoUri(profile?.photo)} size={small ? 52 : 86} rank={rank} />;
+    uri={photo ?? profilePhotoUri(profile?.photo)} size={small ? 52 : 86} showRing={false} />;
 }
 
 function RiderHandle({ requestHandle }) {
@@ -5762,7 +5751,7 @@ function RiderHandle({ requestHandle }) {
 }
 
 function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, nameControl, handle }) {
-  const avatar = <ProfileAvatar profile={profile} rank={rank} photo={photo} />;
+  const avatar = <ProfileAvatar profile={profile} photo={photo} />;
   const badge = <RankBadge rank={rank} />;
   return (
     <View style={styles.profileHero}>

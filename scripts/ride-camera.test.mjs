@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const source = await readFile(new URL('../rideCamera.js', import.meta.url));
-const {rideZoom, rideCameraTimer, returnDelay, courseHeading} = await import('data:text/javascript;base64,'+source.toString('base64'));
+const {rideZoom, nextZoomMode, rideCameraTimer, returnDelay, courseHeading, markerRotation} = await import('data:text/javascript;base64,'+source.toString('base64'));
 
 function fixture(duration = 420) {
   let now = 0, id = 0;
@@ -100,5 +100,45 @@ test('map zoom ratios hold as directions adapt to speed and approaching turns',(
     assert.equal(rideZoom(ref,'Normal'),ref);
     assert.equal(2**(rideZoom(ref,'Close')-ref),2);
     assert(Math.abs(2**(ref-rideZoom(ref,'Wide'))-1.5)<1e-10);
+  }
+});
+
+test('each press cycles a single zoom step, wrapping back to normal', () => {
+  let mode = 'Normal';
+  for (let i = 0; i < 6; i++) {
+    mode = nextZoomMode(mode);
+    assert.equal(mode, ['Close', 'Wide', 'Normal'][i % 3]);
+  }
+  assert.equal(nextZoomMode(undefined), 'Normal');
+});
+
+test('the rider pointer stays forward in course-follow and rotates relative to the map otherwise', () => {
+  assert.equal(markerRotation(105, 30, true, true), 0);
+  assert.equal(markerRotation(105, 30, true, false), 75);
+  assert.equal(markerRotation(105, 0, false, true), 105);
+  assert.equal(markerRotation(105, 0, false, false), 105);
+  assert.equal(markerRotation(0, 90, true, false), -90);
+  assert.equal(markerRotation(null, 90, false, false), 0);
+  assert.equal(markerRotation(240, undefined, false, false), 240);
+});
+
+test('quick taps advance before React repaints without interrupting camera follow', async () => {
+  const app = await readFile(new URL('../App.js', import.meta.url), 'utf8');
+  const start = app.indexOf('  const requestedZoom =');
+  const end = app.indexOf('  const autoCamera =', start);
+  assert.ok(start >= 0 && end > start);
+  const setup = Function('nextZoomMode', 'rideZoom', 'follow', 'setZoomMode', 'cameraRef', `
+    const useRef = current => ({current}), zoomMode = 'Normal', team = {setFit(){}};
+    const hasLiveLocation = true, guidance = {zoom:15}, reducedMotion = {current:false}, autoCamera = {activity(){}};
+    ${app.slice(start, end)}
+    return cycleZoom;
+  `);
+  for (const follow of [false, true]) {
+    const modes = [], zooms = [];
+    const tap = setup(nextZoomMode, rideZoom, follow, mode => modes.push(mode),
+      {current:{setCamera:opts => zooms.push(opts.zoomLevel)}});
+    tap(); tap(); tap(); tap();
+    assert.deepEqual(modes, ['Close','Wide','Normal','Close']);
+    assert.deepEqual(zooms, follow ? [] : modes.map(mode => rideZoom(15, mode)));
   }
 });

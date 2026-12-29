@@ -8,6 +8,19 @@ export function courseHeading(previous, heading) {
   return Number.isFinite(heading) && heading >= 0 && heading < 360 ? heading : previous;
 }
 
+// In course-follow the camera already turns with the rider. When detached,
+// subtract the actual map bearing so the pointer keeps its direction.
+export function markerRotation(course, mapHeading, courseMode, following) {
+  if ((courseMode && following) || !Number.isFinite(course)) return 0;
+  return course - (Number.isFinite(mapHeading) ? mapHeading : 0);
+}
+
+export function nextZoomMode(mode) {
+  if (mode === 'Normal') return 'Close';
+  if (mode === 'Close') return 'Wide';
+  return 'Normal';
+}
+
 // Keep the countdown independent of location updates, reroutes and React renders.
 export function rideCameraTimer(glide, follow, clock = {setTimeout, clearTimeout}) {
   let timer, delay = 0, touching = false, active = true;

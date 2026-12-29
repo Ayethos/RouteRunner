@@ -4,10 +4,13 @@ import Svg, { Path } from 'react-native-svg';
 import * as Speech from 'expo-speech';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, feedback } from './Design';
+const magnifier = 'M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0M15 15L21 21';
 const d = {
   menu: 'M4 6H20 M4 12H16 M4 18H20',
   locate: 'M3 10L21 3L14 21L11 13Z',
-  search: 'M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0M15 15L21 21',
+  search: magnifier,
+  zoomClose: magnifier + ' M7 10H13 M10 7V13',
+  zoomWide: magnifier + ' M7 10H13',
   share: 'M12 15V3M7 8l5-5 5 5M5 11H3v10h18V11h-2',
   close: 'M6 6L18 18M6 18L18 6',
   more: 'M5 12h.4M12 12h.4M19 12h.4',
