@@ -38,3 +38,9 @@ export function rideCameraTimer(glide, follow, clock = {setTimeout, clearTimeout
     cancel,
   };
 }
+
+// Each MapLibre zoom level doubles the scale. Apply the same ratio as
+// turn guidance adjusts the reference view for speed and distance.
+export function rideZoom(reference, mode) {
+  return reference + (mode === 'Close' ? 1 : mode === 'Wide' ? -Math.log2(1.5) : 0);
+}

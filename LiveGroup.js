@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 
 export function useLiveGroup(requestSocial, location, onEnded) {
   const [group, setGroup] = useState(null);
+  const [visible,setVisible] = useState(false);
   const [pins, setPins] = useState([]);
   const current = useRef(null);
   const onEndedRef = useRef(onEnded);
@@ -13,6 +14,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
   const clear = useCallback(() => {
     current.current = null;
     setGroup(null);
+    setVisible(false);
     setPins([]);
   }, []);
 
@@ -45,6 +47,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
       const version = revision;
       const now = Date.now();
       const fix = location.current;
+      if (location.blocked) setVisible(false);
       if (location.blocked && lastFix != null) {
         inFlight = request.current('liveGroup:pause', { group_id: group.id })
           .then(() => { lastFix = undefined; }).catch(() => {}).finally(() => { inFlight = null; });
@@ -61,7 +64,10 @@ export function useLiveGroup(requestSocial, location, onEnded) {
           onEndedRef.current?.();
           return;
         }
-        if (sendFix) lastFix = fix.timestamp;
+        if (sendFix) {
+          lastFix = fix.timestamp;
+          setVisible(!location.blocked);
+        }
         setPins(result.pins.map((pin) => ({ ...pin, expires: now + 15000 - pin.age_ms }))
           .filter((pin) => pin.expires > Date.now())
           .map((pin) => ({ ...pin, stale: pin.expires - Date.now() <= 8000 })));
@@ -73,6 +79,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
         sync();
       } else {
         lastFix = null;
+        setVisible(false);
         setPins([]);
         void Promise.resolve(inFlight).then(() => {
           if (running && current.current === group && AppState.currentState !== 'active') {
@@ -85,6 +92,7 @@ export function useLiveGroup(requestSocial, location, onEnded) {
     const poll = setInterval(sync, 3000);
     const expire = setInterval(() => {
       const now = Date.now();
+      if (lastFix == null || now-lastFix >= 15000) setVisible(false);
       setPins((previous) => {
         const next = previous.filter((pin) => pin.expires > now)
           .map((pin) => !pin.stale && pin.expires - now <= 8000 ? { ...pin, stale: true } : pin);
@@ -99,5 +107,5 @@ export function useLiveGroup(requestSocial, location, onEnded) {
     if (active) void request.current('liveGroup:leave', { group_id: active.id }).catch(() => {});
   }, []);
 
-  return { group, pins, join, exit };
+  return { group, pins, join, exit, visible };
 }

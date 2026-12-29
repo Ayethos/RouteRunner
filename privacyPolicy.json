@@ -9,7 +9,7 @@
   ],
   [
     "p",
-    "Before a group ride, check Share live location. The group pin switch starts on for a new plan, independently of Ghost Mode. You can switch it off before starting and still take part. Privacy zones hide live pins, but they do not stop ride recording or navigation."
+    "Before a group ride, check Share with riders. The group pin switch starts on for a new plan, independently of Ghost Mode. You can switch it off before starting and still take part. Privacy zones hide live pins, but they do not stop ride recording or navigation."
   ],
   [
     "h2",
@@ -165,7 +165,7 @@
   ],
   [
     "li",
-    "Delete a ride in Ride history. This does not erase discoveries, earlier shared content or group contributions. Signing out leaves local data separate from other accounts and Guest."
+    "A deleted ride and its photo stay recoverable on this device in Ride history → Deleted rides for 24 hours. Recovery then expires and the app removes the stored ride and photo when it next runs. Deleting a ride does not erase discoveries, earlier shared content or group contributions. Signing out leaves local data separate from other accounts and Guest."
   ],
   [
     "li",

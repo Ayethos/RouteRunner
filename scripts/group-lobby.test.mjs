@@ -65,3 +65,13 @@ test('default meetup never uses a private or stale position',()=>{
   assert.equal(choose({current:{...current,timestamp:0}}),null);
   assert.deepEqual(choose({current}).point,current.point);
 });
+
+test('share immediately by default, schedule only on request and reject elapsed times', async () => {
+  const {groupRoutePost} = await import('data:text/javascript;base64,'+Buffer.from(flow).toString('base64'));
+  const route={waypoints:[[1,2],[2,3]]}, meetup={point:[1,2]};
+  const post=date=>groupRoutePost('team','v4',route,meetup,date);
+  assert.deepEqual(post(null),{room:'team',revision:'v4',route,meetup,reviewed:true,departure_at:'now'});
+  const later=new Date(Date.now()+3600000);
+  assert.equal(post(later).departure_at,later.toISOString());
+  assert.throws(()=>post(new Date(0)),/future/);
+});

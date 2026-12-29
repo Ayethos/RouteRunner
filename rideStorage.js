@@ -86,7 +86,10 @@ export function rideArchive(storage,key,owner) {
       if(batch.length===16){await storage.multiSet(batch);batch=[]}
     }
     if(batch.length)await storage.multiSet(batch);
-    await storage.setItem(key,JSON.stringify(summaries));
+    const serialized=JSON.stringify(summaries);
+    await storage.setItem(key,serialized);
+    // Keep the previous detail files until the new index can be read back.
+    if ((await storage.multiGet([key]))[0]?.[1] !== serialized) throw Error('Could not verify ride index');
     rows.forEach((r,i)=>remember(r,summaries[i].detailKey));
     const stale=[...remove].filter(k=>!live.has(k));
     if(stale.length)await storage.multiRemove(stale).catch(()=>{});

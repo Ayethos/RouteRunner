@@ -15,6 +15,16 @@ export function ownedRides(raw, owner) {
   return rows.filter((r) => r && r.owner === owner);
 }
 
+// A per-account archive must never be filtered and written back with fewer
+// rows if a future release changes the owner format. Keep the original intact.
+export function readRiderArchive(raw, owner) {
+  const rows = JSON.parse(raw ?? '[]');
+  if (!owner || !Array.isArray(rows) || rows.some(row=>row?.owner!==owner || (row.deletedAt != null && !Number.isFinite(row.deletedAt)))) {
+    throw Error('Cannot verify ride history for this account');
+  }
+  return rows;
+}
+
 // Serialize account switches and deletion. Commit the new copy before removing
 // the old one. A crash between the two writes must never duplicate a ride.
 let migration = Promise.resolve();
@@ -25,12 +35,14 @@ export function migrateRides(store, owner) {
     if (!raw) return;
     const mine = ownedRides(raw, owner);
     if (!mine.length) return;
-    const current = ownedRides(await store.getItem(key), owner);
+    const current = readRiderArchive(await store.getItem(key), owner);
     const identity = (r) =>
       r.startedAt == null ? 'saved:' + r.date : 'started:' + r.startedAt;
     const seen = new Set(current.map(identity));
     const merged = current.concat(mine.filter((r) => !seen.has(identity(r))));
-    await store.setItem(key, JSON.stringify(merged));
+    const encoded = JSON.stringify(merged);
+    await store.setItem(key, encoded);
+    if (await store.getItem(key) !== encoded) throw Error('History migration could not be verified');
     await store.setItem(
       'rides:v1',
       JSON.stringify(JSON.parse(raw).filter((r) => r?.owner !== owner)),

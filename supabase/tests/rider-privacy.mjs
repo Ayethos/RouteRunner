@@ -201,6 +201,37 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   );
   const a = [153, -27],
     b = [153.03, -27];
+  // Instant group plans use the server clock. A rider can go directly
+  // from the dashboard to a live lobby without an RSVP or a friend pin.
+  {
+    const via = [153.015, -27.01];
+    const original = await room('dashboard',key);
+    await room('route', {
+      room:g, revision:original.revision, reviewed:true, departure_at:'now',
+      meetup:{point:a,label:'Test park',source:'search'},
+      route:{name:'Group ride',waypoints:[a,via,b],lines:[[a,via],[via,b]],originType:'fixed'},
+    });
+    const posted = await room('dashboard',key);
+    assert.deepEqual(posted.route.waypoints,[a,via,b]);
+    assert(Number.isFinite(Date.parse(posted.departure_at)));
+    assert(!posted.started_at);
+    const active = {room:g,revision:posted.revision};
+    await me(1);
+    const arrival = await room('sync',{...active,lobby:true,phase:'arrived',near_meetup:true,lon:a[0],lat:a[1]});
+    assert.equal(arrival.lobby.my_status,'arrived');
+    assert.equal(arrival.visible,true);
+    await me(0);
+    assert.equal((await room('pins',active)).length,1);
+    await room('depart',active);
+    await me(1);
+    const riding = await room('sync',{...active,lobby:true,phase:'riding',lon:via[0],lat:via[1]});
+    assert.equal(riding.visible,true);
+    assert.equal(riding.lobby.my_status,'riding');
+    assert.equal((await room('sync',{...active,phase:'riding',private:true})).visible,false);
+    await room('stop',active);
+    await me(0);
+    await room('close',active);
+  }
   async function plan() {
     const revision = (await room('dashboard', key)).revision;
     await room('route', {

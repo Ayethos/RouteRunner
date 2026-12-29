@@ -189,3 +189,17 @@ test('reopening an approach after departure rejoins the course privately',async(
     'return resumeNavigation();')(...Object.values(ctx));
   assert.deepEqual(events,[['g','riding',false,false]]);
 });
+
+test('a fresh fix checks into the lobby automatically and pin privacy follows the rider',()=>{
+  const update=Function(groups.slice(groups.indexOf('function groupUpdate('),groups.indexOf('export function useRoomRide'))+'return groupUpdate')();
+  const ride={phase:'en_route',share:true,distance:p=>Math.abs(p[0])*100000,route:{waypoints:[[0,0]]}};
+  const fix={point:[.0003,0],timestamp:200,accuracy:7};
+  const check=(r,f=fix)=>update(r,f,210,65);
+  assert.deepEqual(check(ride),{phase:'arrived',lobby:true,private:false,lon:.0003,lat:0,near_meetup:true});
+  assert.deepEqual(check({...ride,share:false}),{phase:'arrived',lobby:true,private:true});
+  assert.equal(check(ride,{...fix,accuracy:100}).phase,'en_route');
+  assert.equal(check(ride,{...fix,point:[.006,0]}).lon,undefined);
+  assert.equal(check({...ride,phase:'riding'},{...fix,point:[.006,0]}).lon,.006);
+  assert.equal(check({...ride,phase:'arrived'},{...fix,point:[.00065,0]}).phase,'arrived');
+  assert.equal(update(ride,fix,9000).lon,undefined);
+});

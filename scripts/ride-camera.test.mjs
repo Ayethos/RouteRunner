@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const source = await readFile(new URL('../rideCamera.js', import.meta.url));
-const {rideCameraTimer, returnDelay, courseHeading} = await import('data:text/javascript;base64,'+source.toString('base64'));
+const {rideZoom, rideCameraTimer, returnDelay, courseHeading} = await import('data:text/javascript;base64,'+source.toString('base64'));
 
 function fixture(duration = 420) {
   let now = 0, id = 0;
@@ -94,4 +94,12 @@ test('GPS with no valid course retains last heading including true north', () =>
   for(const value of [undefined,null,NaN,-1,360]) assert.equal(courseHeading(123,value),123);
   assert.equal(courseHeading(130,0),0);
   assert.equal(courseHeading(null,284),284);
+});
+
+test('map zoom ratios hold as directions adapt to speed and approaching turns',()=>{
+  for (const ref of [14,14.75,15,15.5,16,17]) {
+    assert.equal(rideZoom(ref,'Normal'),ref);
+    assert.equal(2**(rideZoom(ref,'Close')-ref),2);
+    assert(Math.abs(2**(ref-rideZoom(ref,'Wide'))-1.5)<1e-10);
+  }
 });

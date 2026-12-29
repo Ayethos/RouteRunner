@@ -102,3 +102,10 @@ export function locateOnRoute(point, lines, offsets, previous, windowMeters = 18
   return nearest;
 }
 
+
+// The server casts departure_at to timestamptz. Use its clock for instant rides,
+// including after a slow routing request or when the organiser's clock drifts.
+export function groupRoutePost(room, revision, route, meetup, departure) {
+  if (departure && !(departure.getTime() > Date.now())) throw new Error('Choose a future time or turn off Set time.');
+  return { room, revision, route, meetup, reviewed: true, departure_at: departure ? departure.toISOString() : 'now' };
+}

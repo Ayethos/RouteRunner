@@ -15,9 +15,9 @@ const source = [
   section('function roomOverview(', 'function RoomEndpoint('),
   section('function courseTurns(', 'function defaultGroupDeparture('),
   'async function planRoadRoute(points){return {lines:[points], steps:[{point:points[0],type:"Start",text:"Start at cafe"}], seconds:450}}',
-  'export {coursePlan,roomOverview,roomBounds,prepareGroupRoute};',
+  'export {coursePlan,roomOverview,roomBounds,prepareGroupRoute,preparePublicCourse};',
 ].join('\n');
-const { coursePlan,roomOverview, roomBounds, prepareGroupRoute } = await import(
+const { coursePlan,roomOverview, roomBounds, prepareGroupRoute, preparePublicCourse } = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
 
@@ -65,4 +65,52 @@ test('group distance and geometry exclude the private approach and saved origin'
   assert(!JSON.stringify(route).includes('Home'));
   assert.equal(route.name, 'Group ride');
   assert(route.meters > 22000 && route.meters < 24000);
+});
+
+test('new group courses retain ordered stops and toll preference without a private approach',async()=>{
+  const points=[start, via, [153.2,-27.2], end];
+  const meetup={point:start,label:'Meetup'};
+  const course=await preparePublicCourse({mode:'direct',avoidTolls:true},meetup,points);
+  assert.deepEqual(course.waypoints,points);
+  assert.deepEqual(course.lines,[points]);
+  assert.equal(course.avoidTolls,true);
+  assert.equal(course.originType,'fixed');
+  await assert.rejects(preparePublicCourse({},meetup,[start,via,via,end]),/distinct/);
+});
+
+test('Share sends one instant ride, keeps ordered stops and leaves the planner open on errors', async () => {
+  const flow = await readFile(new URL('../rideFlow.js', import.meta.url), 'utf8');
+  const { groupRoutePost } = await import('data:text/javascript;base64,' + Buffer.from(flow).toString('base64'));
+  const actions = [], alerts = [];
+  let closed = 0, gps = 0;
+  const mocks = {
+    roomRouteTarget:{id:'room',draftRevision:42}, savingRouteRef:{current:false},
+    Keyboard:{dismiss(){}}, setSavingRoute(){}, drawing:false, origin:null, destination:{point:end},
+    groupStops:[{place:{point:via}}], groupDeparture:null, avoidDirectionTolls:true,
+    chooseCurrentMeetup:()=>({point:start,label:'Meetup'}), withGroupGps:fn=>{gps++;return fn()},
+    distM:()=>1000, checkPlan(){}, preparePublicCourse, groupRoutePost,
+    requestSocial:async (...args)=>actions.push(args), refreshReminders(){},
+    closeAddressPlanner:()=>closed++, Alert:{alert:(_title,message)=>alerts.push(message)},
+  };
+  const submit = Function(...Object.keys(mocks),
+    section('  const postRoomRoute = ()','  const composeRoute =') + 'return postRoomRoute();');
+  const share = ()=>submit(...Object.values(mocks));
+  await share();
+  assert.deepEqual(alerts,[]);
+  assert.equal(gps,1);
+  assert.equal(actions.length,1);
+  assert.equal(actions[0][0],'room:route');
+  assert.equal(actions[0][1].departure_at,'now');
+  assert.deepEqual(actions[0][1].route.waypoints,[start,via,end]);
+  assert.equal(closed,1);
+  mocks.groupStops.push({});
+  await share();
+  assert.match(alerts[0],/each stop/);
+  assert.equal(actions.length,1);
+  mocks.groupStops.pop();
+  mocks.requestSocial=async ()=>{throw Error('Offline')};
+  await share();
+  assert.equal(alerts[1],'Offline');
+  assert.equal(closed,1);
+  assert.equal(mocks.savingRouteRef.current,false);
 });
