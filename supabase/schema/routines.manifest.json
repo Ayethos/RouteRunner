@@ -270,7 +270,7 @@
     "privileged": true,
     "guest": false,
     "member": true,
-    "sha256": "183db94f769204d575b020b2575e29e48368d837b48c9b710edd1eae52ffb6d9"
+    "sha256": "0a5930c1a9a47b4458304dcacf9a23260630fc2228dfc20856b625453d76b773"
   },
   {
     "signature": "public.rider_room_chat(uuid, text, text)",
@@ -284,7 +284,7 @@
     "privileged": true,
     "guest": false,
     "member": true,
-    "sha256": "f642a69c99e43d937ca0bb80d405de4d043f1832a5f8257d9f0861e4e7b559ff"
+    "sha256": "49938b7a6968fcecf07338064b3caa6bc75c99b7d988685a39a0a3441b7c1866"
   },
   {
     "signature": "public.rider_room_unread(uuid, bigint)",

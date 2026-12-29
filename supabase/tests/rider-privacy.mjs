@@ -175,9 +175,13 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   await me(0);
   const g = await room('create', { name: 'Sunday' });
 
+  const members = async () => (await query('select public.rider_room_member_profiles($1) as profiles',[g]))[0].profiles;
+  const previews = async () => (await query('select public.rider_room_avatar_previews() as rooms'))[0].rooms[g]?.members ?? [];
   step = 'non-member access';
   await me(2);
   await sql('set role authenticated');
+  assert.deepEqual(await members(), []);
+  assert.deepEqual(await previews(), []);
   await assert.rejects(query('select public.rider_room_chat($1)',[g]));
   await assert.rejects(room('dashboard',{room:g}));
   await assert.rejects(call('rider_extras','past',{room:g}));
@@ -188,6 +192,29 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   const token = await room('plus:link', key);
   await me(1);
   await room('plus:joinLink', { token });
+  step = 'accepted group members see rank but not private card fields';
+  await query('insert into joyryde_private.friend_cards(user_id,display_name,rank_level,xp) values ($1,$2,11,11234)',[ids[2],'Invited rider']);
+  await query('insert into joyryde_private.riding_room_members(room,rider) values ($1,$2)',[g,ids[2]]);
+  await sql('set role authenticated');
+  for (const read of [members, previews]) {
+    const profiles = await read();
+    const other = profiles.find(m => m.handle === 'rider0');
+    assert.equal(other.self,false);
+    assert.equal(other.rank_level,10);
+    assert.equal(other.avatar_jpeg,'/9j/AAAA');
+    assert.equal('xp' in other,false);
+    assert.equal('display_name' in other,false);
+    assert.equal(profiles.find(m => m.self).handle,'rider1');
+    assert.equal(profiles.find(m => m.self).rank_level,null);
+  }
+  assert.equal((await members()).find(m => m.handle === 'rider2').rank_level,null);
+  assert.equal((await previews()).some(m => m.handle === 'rider2'),false);
+  await me(2);
+  assert.deepEqual(await members(),[]);
+  assert.deepEqual(await previews(),[]);
+  await sql('reset role');
+  await query('delete from joyryde_private.riding_room_members where rider=$1 and room=$2',[ids[2],g]);
+  await query('delete from joyryde_private.friend_cards where user_id=$1',[ids[2]]);
   await me(0);
   step = 'push ownership and receipt rotation';
   const reg = async () =>
@@ -326,6 +353,8 @@ create table deliveries(payload jsonb);create schema net;create schema extension
       "')",
   );
   await expectPins(0);
+  assert.equal((await members()).some(m => m.handle === 'rider0'),false);
+  assert.equal((await previews()).some(m => m.handle === 'rider0'),false);
   await sql('delete from joyryde_private.rider_blocks');
   await room('withdraw', key);
   await expectPins(0);

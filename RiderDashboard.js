@@ -138,7 +138,7 @@ function Progress({ rank }) {
     <>
       <View style={s.row}>
         <Text style={[ui.title, s.grow, { color: rank.color }]}>{rank.name}</Text>
-        <Text style={s.value}>{rank.xp.toLocaleString()} XP</Text>
+        <Text style={[s.value, { color: rank.color }]}>{rank.xp.toLocaleString()} XP</Text>
       </View>
       <View
         style={s.track}
@@ -248,7 +248,7 @@ function Collection({ rank }) {
       <Text style={ui.title}>
         Achievements · {list.filter(([, , v, n]) => v >= n).length} of {list.length}
       </Text>
-      <Text style={ui.detail}>{rank.bonus.toLocaleString()} XP earned from achievements</Text>
+      <Text style={ui.detail}><Text style={{color:rank.color}}>{rank.bonus.toLocaleString()} XP</Text> earned from achievements</Text>
       <Text style={ui.detail}>Local awards count towards XP. Verified awards have matching group or friendship records.</Text>
       <View style={{flexDirection:'row',gap:8}}>
         {['All','Locked','Earned'].map(item=><Pressable key={item} accessibilityRole="button"
@@ -284,7 +284,7 @@ function Collection({ rank }) {
               <Text style={s.small}>{display.describe(description)}</Text>
             </View>
             <View style={{alignItems:'flex-end'}}>
-              <Text style={[ui.label,{color:earned?ink.live:ink.navigation}]}>+{reward} XP</Text>
+              <Text style={[ui.label,{color:earned?rank.color:ink.navigation}]}>+{reward} XP</Text>
               <Text style={[s.small, { color: colour }]}>{earned ? (verified?'Verified':'Local') : value + '/' + goal}</Text>
             </View>
           </View>

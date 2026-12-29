@@ -1,4 +1,5 @@
-import { pinPhotos } from './mapRiders';
+import RiderAvatar from './RiderAvatar';
+import { pinPhotos, roomMemberCard } from './mapRiders';
 import {visiblePoll} from './polling';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Activity} from './Activity';
@@ -225,7 +226,7 @@ export function RideEncounters({ ride, requestSocial }) {
   );
 }
 
-export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial, onFriendRows, requestHandle, friendQuest, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
+export function FriendsPanel({ accountId, ownLevel, onDirectCount, backRef, requestSocial, onFriendRows, requestHandle, friendQuest, getRiderRank, renderRankBadge, onSupport, onBack, roomRoutes, onRoomStart, onRoomPlan, roomRideTools, initialRoom, initialTab }) {
   const [handle, setHandle] = useState('');
   const [groupUnread, setGroupUnread] = useState({});
   const unreadWrite = useRef(0);
@@ -331,7 +332,10 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
         request.current('blocks'),
       ]);
       setBlocked(blocks);
-      setCards(new Map((profiles ?? []).map((card) => [card.user_id, card])));
+      // A failed card refresh must not strip ranks or keep a removed friend's card.
+      const accepted = new Set(next.filter(row => row.status === 'friend').map(row => row.user_id));
+      setCards(previous => new Map((profiles ?? [...previous.values()])
+        .filter(card => accepted.has(card.user_id)).map(card => [card.user_id, card])));
       setRows(next);
       onFriendRows(next);
       if (action === 'request') {
@@ -350,10 +354,13 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
   useEffect(() => {
     void change();
     let active = true;
+    const resume = AppState.addEventListener('change', state => {
+      if (state === 'active') void change();
+    });
     void request.current('photo:access').then((allowed) => {
       if (active) setCanReviewPhotos(allowed === true);
     }).catch(() => {});
-    return () => { active = false; };
+    return () => { active = false; resume.remove(); };
   }, [change]);
   const clean = handle.trim().replace(/^@/, '').toLowerCase();
   const canSend = !busy && /^[a-z0-9_]{3,24}$/.test(clean);
@@ -379,8 +386,8 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
   const renderGroupMember = (member, onPress, expanded = false) => {
     const friend = rows.find((row) => row.status === 'friend' && row.handle === member.handle);
     const friendCard = friend && cards.get(friend.user_id);
-    const card = { ...friendCard, avatar_jpeg: member.avatar_jpeg };
-    const rank = friendCard && getRiderRank(friendCard);
+    const card = roomMemberCard(member, ownLevel, friendCard);
+    const rank = getRiderRank(card);
     const identity = <RiderIdentity handle={member.handle} card={card} rank={rank} renderRankBadge={renderRankBadge}
       status={!member.accepted ? 'Invited' : expanded && friend ? 'Friend' : null} />;
     if (!onPress) return <><View style={blue.rider}>{identity}</View>{friend&&<Pressable style={ui.action} onPress={()=>viewFriend(friend.user_id)}><Text style={ui.label}>View profile</Text></Pressable>}</>;
@@ -476,7 +483,7 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
       ) : showGroups ? (
         <View style={{ flex: 1, paddingHorizontal: 16 }}>
           {!insideRoom && tabs}
-          <RidingGroups accountId={accountId} backRef={roomBack} request={requestSocial}
+          <RidingGroups accountId={accountId} ownLevel={ownLevel} backRef={roomBack} request={requestSocial}
             friends={rows.filter(({ status }) => status === 'friend')} routes={roomRoutes}
             room={openingRoom} renderMember={renderGroupMember} rideTools={roomRideTools} onRoomChange={setOpeningRoom} unread={groupUnread} onRead={markGroupRead} onStart={onRoomStart} onPlan={onRoomPlan} />
         </View>
@@ -495,7 +502,7 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
             </Pressable>
             <FriendAction label={incoming ? `Friend requests (${incoming})` : 'Friend requests'}
               onPress={() => setPage('Friend requests')} />
-            {friendQuest && <Text style={blue.detail}>{friendQuest[0]} · {friendQuest[2]}/{friendQuest[3]} friends · +{friendQuest[4]} XP</Text>}
+            {friendQuest && <Text style={blue.detail}>{friendQuest[0]} · {friendQuest[2]}/{friendQuest[3]} friends · <Text style={{color:getRiderRank({rank_level:ownLevel})?.color}}>+{friendQuest[4]} XP</Text></Text>}
             <FriendAction label={sharingInvite?'Preparing…':'Share my username'} disabled={sharingInvite} onPress={shareInvite}/>
             <Text style={blue.detail}>Accepted friends can see your profile card and your live pin when you share a ride.</Text>
           </View>
@@ -603,15 +610,12 @@ export function FriendsPanel({ accountId, onDirectCount, backRef, requestSocial,
 function RiderIdentity({ handle, card, rank, renderRankBadge, status }) {
   const handleLabel = `@${handle}`;
   return <>
-    <View style={blue.avatar} accessible={false}>
-      {card?.avatar_jpeg ? <Image source={{ uri: `data:image/jpeg;base64,${card.avatar_jpeg}` }}
-        style={StyleSheet.absoluteFill} /> : <Text style={blue.name}>{Array.from(card?.display_name || handle)[0]?.toUpperCase()}</Text>}
-    </View>
+    <RiderAvatar rider={{ ...card, handle }} rank={rank} size={58} />
     <View style={blue.identity}>
       <Text style={blue.name} numberOfLines={2}>{card?.display_name || handleLabel}</Text>
       {card?.display_name && <Text style={blue.detail} numberOfLines={1}>{handleLabel}</Text>}
       {rank && <Text style={[blue.detail, { color: rank.color }]}>
-        {rank.name}{Number.isInteger(card.xp) && card.xp >= 0 ? ` · ${card.xp.toLocaleString()} XP` : ''}
+        {rank.name}{Number.isInteger(rank.xp) ? ` · ${rank.xp.toLocaleString()} XP` : ''}
       </Text>}
       {status && <Text style={blue.detail}>{status}</Text>}
     </View>
@@ -666,8 +670,6 @@ const blue = StyleSheet.create({
   riderGroup: { gap: 4 },
   rider: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12, paddingLeft: 12,
     paddingRight: 2, backgroundColor: ink.card, borderRadius: 16, minHeight: 86 },
-  avatar: { width: 58, height: 58, borderRadius: 29, borderWidth: 1, borderColor: '#54616E',
-    overflow: 'hidden', backgroundColor: '#24303E', justifyContent: 'center', alignItems: 'center' },
   identity: { flex: 1, gap: 2 },
   name: { color: '#F5F8FC', fontSize: 19, fontWeight: '800' },
   detail: { color: '#D4DFEB', fontSize: 13 },

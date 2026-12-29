@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, Pressable, Image, Alert, Linking, Platform } from 'react-native';
+import { View, Text, Pressable, Alert, Linking, Platform } from 'react-native';
 import MapLibreGL from '@maplibre/maplibre-react-native';
 import { ink } from './Design';
-import { cardRank, riderInitials, markerOffsets } from './mapRiders';
+import RiderAvatar from './RiderAvatar';
+import { cardRank, markerOffsets } from './mapRiders';
 
 export function useInvite(accountId, request, open) {
   const opened = useRef('');
@@ -79,7 +80,7 @@ export function useGroupMap({ room, pins, camera, follow, setFollow, here }) {
 }
 
 export function RiderMarkers({ pins, groupPins = pins, zoom, heading = 0, here, distM, format, onFriendPress, labels }) {
-  const offsets = React.useMemo(() => markerOffsets(pins, zoom, distM), [pins, zoom, distM]);
+  const offsets = React.useMemo(() => markerOffsets(pins, zoom, distM, here), [pins, zoom, distM, here]);
   return pins.map((pin, index) => {
     const group = groupPins.includes(pin);
     return (
@@ -93,27 +94,7 @@ export function RiderMarkers({ pins, groupPins = pins, zoom, heading = 0, here, 
 // Shared by the live map, group preview and off-screen indicators. The image
 // only rerenders if the rider changes, even while the marker is interpolating.
 export const RiderFace = React.memo(function RiderFace({ pin, small = false }) {
-  const [failed, setFailed] = useState(null);
-  const rank = cardRank(pin);
-  const size = small ? 30 : 40;
-  const border = small ? 2 : 3;
-  const inner = size - 2 * border;
-  return (
-    <View style={{
-      width: size, height: size, borderRadius: size / 2, borderWidth: border,
-      borderColor: rank?.color ?? '#8693AB', backgroundColor: ink.canvas,
-      overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
-    }}>
-      <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: small ? 11 : 14 }} numberOfLines={1}>
-        {riderInitials(pin)}
-      </Text>
-      {pin.avatar_jpeg && failed !== pin.avatar_revision ? (
-        <Image key={pin.avatar_revision} source={{ uri: 'data:image/jpeg;base64,' + pin.avatar_jpeg }}
-          resizeMode="cover" onError={() => setFailed(pin.avatar_revision)}
-          style={{ position: 'absolute', width: inner, height: inner, borderRadius: inner / 2 }} />
-      ) : null}
-    </View>
-  );
+  return <RiderAvatar rider={pin} rank={cardRank(pin)} size={small ? 30 : 40} />;
 });
 
 function RiderMarker({ pin, offset, heading, label, here, distM, format, onFriendPress }) {

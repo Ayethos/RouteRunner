@@ -240,9 +240,9 @@ export default function SideMenu({ profile, rank, avatar, signedIn, counts, room
               </View>
             </Pressable>
             <View style={s.progress}>
-              <Text style={s.xp}>{rank.xp.toLocaleString()} XP</Text>
+              <Text style={[s.xp, { color: rank.color }]}>{rank.xp.toLocaleString()} XP</Text>
               <View style={s.track}>
-                <View style={{ width: Math.round(100 * rank.progress) + '%', height: 6 }}>
+                <View style={{ width: (100 * rank.progress) + '%', height: 6 }}>
                   <Animated.View
                     style={[
                       s.fill,

@@ -23,6 +23,7 @@ import {Tool,Icon,Preview,useGuidance} from './RideControls';
 import { fc, routeShape, routeTiles, routeZoomBand } from './routeRendering';
 import {Results} from './GroupTools';
 import { useInvite, useGroupMap, RiderMarkers, RiderFace } from './GroupMap';
+import RiderAvatar from './RiderAvatar';
 import { ROAD_RANKS, rideRank, cardRank } from './mapRiders';
 import {Insights,Playback} from './Recap';
 import {newTelemetry,sample,withinLeg,groupsAtFinish,exportZones,statsFor} from './rideInsights';
@@ -634,9 +635,9 @@ export default function App() {
   )}</AccountGate>;
 }
 
-// Native iOS replaces its course arrow with a dot when tracking stops.
-// Draw the detached arrow from the existing ride feed, without a second GPS subscription.
-function DetachedRider({fix, mapHeading}) {
+// Camera follow stays native. Use one non-interactive marker for the same GPS
+// fix in follow, group fit and manual pan so the outline can't drift off the dot.
+function RiderLocation({ fix, mapHeading, courseMode, following, color }) {
   const [point, move] = useState(fix.current.point);
   React.useLayoutEffect(() => {
     const feed = fix.current;
@@ -645,11 +646,28 @@ function DetachedRider({fix, mapHeading}) {
     return () => { feed.move = null; };
   }, [fix]);
   if (!point) return null;
-  const angle = (fix.current.course ?? mapHeading) - mapHeading;
+  const course = fix.current.course;
+  const angle = courseMode && following ? 0 : (course ?? mapHeading) - mapHeading;
+  const size = courseMode ? 44 : 26;
   return <MapLibreGL.MarkerView coordinate={point} allowOverlap anchor={{x:0.5,y:0.5}}>
-    <View pointerEvents="none" style={{width:44,height:44,borderRadius:22,backgroundColor:'#fff',
-      alignItems:'center',justifyContent:'center',transform:[{rotate:angle+'deg'}]}}>
-      <Svg width={26} height={26} viewBox="0 0 26 26"><Path d="M13 1L23 25L13 17L3 25Z" fill="#008bff"/></Svg>
+    <View collapsable={false} pointerEvents="none" style={{width:size+4,height:size+4,borderRadius:size/2+2,
+      backgroundColor:ink.canvas,alignItems:'center',justifyContent:'center'}}>
+      <View style={{width:size,height:size,borderRadius:size/2,backgroundColor:'#fff',
+        borderWidth:3,borderColor:color,alignItems:'center',justifyContent:'center',
+        transform:[{rotate:angle+'deg'}]}}>
+        {courseMode ? (
+          <Svg width={26} height={26} viewBox="0 0 26 26">
+            <Path d="M13 1L23 25L13 17L3 25Z" fill="#008bff"/>
+          </Svg>
+        ) : (
+          <>
+            <View style={{width:14,height:14,borderRadius:7,backgroundColor:'#008bff'}} />
+            {course != null && <View style={{position:'absolute',top:-13,borderBottomWidth:8,
+              borderBottomColor:'#008bff',borderLeftWidth:5,borderRightWidth:5,
+              borderLeftColor:'transparent',borderRightColor:'transparent'}} />}
+          </>
+        )}
+      </View>
     </View>
   </MapLibreGL.MarkerView>;
 }
@@ -2181,7 +2199,9 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           (location) => {
             if (!active) return;
             if (!Number.isFinite(location.timestamp) || location.timestamp > Date.now()+1000 ||
-                location.timestamp <= (navigationFix.current?.timestamp ?? 0)) return;
+                location.timestamp <= (navigationFix.current?.timestamp ?? 0) ||
+                !Number.isFinite(location.coords.longitude) || Math.abs(location.coords.longitude) > 180 ||
+                !Number.isFinite(location.coords.latitude) || Math.abs(location.coords.latitude) > 90) return;
             const firstFix = currentPoint.current === null;
             currentPoint.current = [location.coords.longitude, location.coords.latitude];
             const feed = riderFix.current;
@@ -3953,21 +3973,34 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     let active = true;
     const card = { display_name: friendCardName, rank_level: rank.level, xp: rank.xp };
     const key = JSON.stringify([accountId, card, sharedPhoto]);
-    friendCardWrites.current = friendCardWrites.current.then(async () => {
+    let retry;
+    const publish = () => {
+      clearTimeout(retry);
       if (!active || lastFriendCard.current === key) return;
-      if (sharedPhoto && friendAvatar.current?.uri !== sharedPhoto) {
-        try {
-          friendAvatar.current = { uri: sharedPhoto, data: await friendAvatarThumbnail(sharedPhoto) };
-        } catch {
-          // Keep name and rank sync independent of local photo decoding.
+      friendCardWrites.current = friendCardWrites.current.then(async () => {
+        if (!active || lastFriendCard.current === key) return;
+        if (sharedPhoto && friendAvatar.current?.uri !== sharedPhoto) {
+          try {
+            friendAvatar.current = { uri: sharedPhoto, data: await friendAvatarThumbnail(sharedPhoto) };
+          } catch {
+            // Keep name and rank sync independent of local photo decoding.
+          }
         }
-      }
-      if (!active) return;
-      const image = friendAvatar.current?.uri === sharedPhoto ? friendAvatar.current?.data ?? null : null;
-      await requestSocial('publishCard', { ...card, avatar_jpeg: image });
-      if (!sharedPhoto || image) lastFriendCard.current = key;
-    }).catch(() => {});
-    return () => { active = false; };
+        if (!active) return;
+        const image = friendAvatar.current?.uri === sharedPhoto ? friendAvatar.current?.data ?? null : null;
+        // An undecodable file isn't a request to remove an approved photo.
+        await requestSocial('publishCard', sharedPhoto && !image ? card : { ...card, avatar_jpeg: image });
+        if (!sharedPhoto || image) lastFriendCard.current = key;
+      }).catch(() => {
+        if (active && AppState.currentState === 'active') retry = setTimeout(publish, 60000);
+      });
+    };
+    publish();
+    const resume = AppState.addEventListener('change', state => {
+      if (state === 'active') publish();
+      else clearTimeout(retry);
+    });
+    return () => { active = false; clearTimeout(retry); resume.remove(); };
   }, [accountId, progressReady, prefs.key, friendCardName, sharedPhoto, rank.level, rank.xp, requestSocial, libraryView]);
   const [zoomMode,setZoomMode] = useState('Normal');
   const mapZoom = rideZoom(guidance.zoom, zoomMode);
@@ -4069,8 +4102,6 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           followZoomLevel={mapZoom}
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
-        {permission === 'granted' && !detached && <MapLibreGL.UserLocation visible animated={!prefs.power}
-          renderMode={follow||prefs.power?"native":"normal"} showsUserHeadingIndicator androidRenderMode="compass" />}
 
         {/* Unlocked roads use a contrasting trail color for each map theme. */}
         <MapLibreGL.ShapeSource {...routeTiles} id="local-privacy-zones" shape={zoneShape}>
@@ -4157,13 +4188,15 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           <MapLibreGL.CircleLayer id="draft-pins" style={{ circleColor: PINK, circleRadius: 5, circleStrokeColor: '#fff', circleStrokeWidth: 1.5 }} />
         </MapLibreGL.ShapeSource>
         <RiderMarkers pins={combinedPins} groupPins={groupPins} zoom={pinZoom} heading={team.heading}
-          here={navigationFix.current?.point} distM={distM} format={formatDistance}
+          here={permission === 'granted' && !locationFailed ? currentPoint.current : null} distM={distM} format={formatDistance}
           onFriendPress={(id) => {
             if (drawing) return;
             setFriendClock(Date.now());
             setSelectedFriendId(id);
           }} />
-        {permission === 'granted' && detached && <DetachedRider fix={riderFix} mapHeading={team.heading}/>}
+        {permission === 'granted' && !locationFailed && <RiderLocation fix={riderFix}
+          mapHeading={followsCourse ? team.heading : 0} courseMode={followsCourse} following={follow}
+          color={progressReady ? rank.color : '#8693AB'} />}
       </MapLibreGL.MapView>
       </View>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -4701,7 +4734,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         <BackSurface onBack={backLibrary}>
         {libraryView === 'menu' ? (
           <SideMenu profile={profile} rank={rank} signedIn={Boolean(accountId)}
-            avatar={<ProfileAvatar profile={profile} small />} counts={drawerCounts} rooms={activity}
+            avatar={<ProfileAvatar profile={profile} rank={rank} small />} counts={drawerCounts} rooms={activity}
             request={requestSocial} open={openMenuItem} close={()=>setLibraryView(null)} />
         ) : (
         <SafeAreaView style={libraryView === 'friends' ? styles.friendsScreen : ['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) ? styles.friendsRoot : styles.root}>
@@ -4733,7 +4766,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <RideShare backRef={nestedBack} zones={zones} ride={rides.find((ride) => rideKey(ride) === rideKey(shareRide)) ?? shareRide}
               onPhoto={(uri) => rememberRidePhoto(shareRide, uri)} />
           ) : libraryView === 'friends' ? (
-            <FriendsPanel accountId={accountId} onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
+            <FriendsPanel accountId={accountId} ownLevel={progressReady ? rank.level : null} onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
               roomRideTools={{
                 pinEnabled: revision => pinChoices[accountId + '/' + revision] ?? true,
                 setPinEnabled: rememberPinChoice,
@@ -4769,7 +4802,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <>
               {libraryView === 'profile' && <RiderDashboard initialTab={profileTab} onTab={setProfileTab} request={accountId?requestSocial:null} shelf={shelf} owner={trailKey} profile={profile} rank={rank}
                 rides={rides} routes={routes} historyStatus={historyStatus} retryHistory={() => { setHistoryStatus('loading'); retryHistory(n => n+1); }}
-                avatar={<ProfileAvatar profile={profile} small />} badge={<RankBadge rank={rank} compact />}
+                avatar={<ProfileAvatar profile={profile} rank={rank} small />} badge={<RankBadge rank={rank} compact />}
                 onEdit={() => setLibraryView('profileEdit')} onRanks={() => { setRankReturn('profile'); setLibraryView('profileRanks'); }}
                 onRoute={openFavourite} formatSpeed={formatSpeed} zones={zones} backRef={nestedBack} />}
               {(libraryView === 'profileEdit' || (libraryView === 'profileRanks' && rankReturn === 'profileEdit')) &&
@@ -5583,7 +5616,7 @@ function RankProgress({ rank }) {
         <View style={[styles.rankProgressFill, { width: `${rank.progress * 100}%`, backgroundColor: rank.color }]} />
       </View>
       <Text style={styles.rankProgressText}>
-        {rank.xp.toLocaleString()} XP{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} XP to ${rank.next.name}` : ' · Top rank'}
+        <Text style={{color:rank.color}}>{rank.xp.toLocaleString()} XP</Text>{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} XP to ${rank.next.name}` : ' · Top rank'}
       </Text>
     </View>
   );
@@ -5611,7 +5644,7 @@ function RankLadder({ rank }) {
               <Text style={[styles.rowTitle, { color }]}>{name}</Text>
               <Text style={styles.rowDetail}>{status}</Text>
             </View>
-            <Text style={styles.rowDetail}>{xp.toLocaleString()} XP</Text>
+            <Text style={[styles.rowDetail, {color}]}>{xp.toLocaleString()} XP</Text>
           </View>
         );
       })}
@@ -5619,16 +5652,9 @@ function RankLadder({ rank }) {
   );
 }
 
-function ProfileAvatar({ profile, small = false, photo }) {
-  const uri = photo ?? profilePhotoUri(profile?.photo);
-  const size = small ? 52 : 86;
-  const initial = Array.from(profile?.name || 'Rider')[0].toUpperCase();
-  return (
-    <View style={[styles.profileAvatar, { width: size, height: size, borderRadius: size / 2 }]}>
-      {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        : <Text style={[styles.rowTitle, { fontSize: small ? 14 : 32 }]}>{initial}</Text>}
-    </View>
-  );
+function ProfileAvatar({ profile, rank, small = false, photo }) {
+  return <RiderAvatar rider={{ display_name: profile?.name?.trim() || 'Rider' }}
+    uri={photo ?? profilePhotoUri(profile?.photo)} size={small ? 52 : 86} rank={rank} />;
 }
 
 function RiderHandle({ requestHandle }) {
@@ -5697,7 +5723,7 @@ function RiderHandle({ requestHandle }) {
 }
 
 function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, nameControl, handle }) {
-  const avatar = <ProfileAvatar profile={profile} photo={photo} />;
+  const avatar = <ProfileAvatar profile={profile} rank={rank} photo={photo} />;
   const badge = <RankBadge rank={rank} />;
   return (
     <View style={styles.profileHero}>
@@ -5717,7 +5743,7 @@ function RiderProfileCard({ profile, rank, roads, photo, onPhoto, onRank, busy, 
       </View>
       {nameControl ?? <Text style={styles.rankTitle}>{profile?.name?.trim() || 'Rider'}</Text>}
       {handle && <Text style={styles.rowDetail}>@{handle}</Text>}
-      <Text style={styles.rowTitle}>{rank.name}{roads != null ? ` · ${roads.toLocaleString()} sections unlocked` : ''}</Text>
+      <Text style={[styles.rowTitle, {color:rank.color}]}>{rank.name}{roads != null ? ` · ${roads.toLocaleString()} sections unlocked` : ''}</Text>
       {roads != null && <RankProgress rank={rank} />}
     </View>
   );
@@ -5902,7 +5928,7 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,
   if (page === 'details') return (
     <ScrollView key="details" contentContainerStyle={ui.list}>
       <Text style={ui.title}>{rideTitle(ride)}</Text>
-      <Rewards info={rewards} ride={ride} request={requestSocial}/>
+      <Rewards rankColor={rank.color} info={rewards} ride={ride} request={requestSocial}/>
       <QuickStory ride={ride} zones={zones}/>
       <View style={{flexDirection:'row',gap:6}}>
         <View style={{flex:1}}><Pill label="Ride again" onPress={()=>replan(ride,false)}/></View>
@@ -5956,7 +5982,7 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,
             {ride.unlockCount!=null && Number.isFinite(roadCount) && <Text style={styles.recapRoads}>
               +{roadCount.toLocaleString()} {ride.junctionVerification?'verified':'new'} road {roadCount===1?'section':'sections'}
             </Text>}
-            {gained>0 && <Text style={styles.recapXP}>+{gained.toLocaleString()} XP</Text>}
+            {gained>0 && <Text style={[styles.recapXP,{color:rank.color}]}>+{gained.toLocaleString()} XP</Text>}
           </View>
           {ride.discoveryPending ? <Text style={ui.detail}>Matching new roads…</Text>
             : ride.unlocksIncomplete ? <Text style={ui.detail}>Some roads could not be matched.</Text>
@@ -7032,7 +7058,7 @@ const styles = StyleSheet.create({
   recap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom:16, gap: 10 },
   recapHero: { ...ui.card, padding: 13, gap: 9, backgroundColor:'#211720', borderWidth:1, borderColor:'#463041' },
   recapEarnings: {flexDirection:'row', alignItems:'center', justifyContent:'space-between',flexWrap:'wrap',gap:4},
-  recapXP: {color:'#FF79BB',fontWeight:'800',fontSize:16},
+  recapXP: {fontWeight:'800',fontSize:16},
   recapRoads: {color:ink.text,fontWeight:'700',fontSize:16},
   recapHeroHeader: { gap: 1 },
   rideTitlePencil: { color: '#c6c2cc', fontSize: 16, fontWeight: '400' },
@@ -7087,8 +7113,6 @@ const styles = StyleSheet.create({
   rankProgressText: { color: '#dbd5e0', fontSize: 13, textAlign: 'center' },
   profileHero: { alignItems: 'center', padding: 18, gap: 10, borderRadius: 22, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
   profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  profileAvatar: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#413448', borderWidth: 1, borderColor: '#6f5c77' },
-
   profileInput: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#26242d', fontSize: 16 },
   friendsRoot: { flex: 1 },
   friendsScreen: { flex: 1, backgroundColor: ink.canvas },

@@ -1,4 +1,5 @@
-import { pinPhotos } from './mapRiders';
+import RiderAvatar from './RiderAvatar';
+import { cardRank, pinPhotos } from './mapRiders';
 import {AccessibilityInfo, useWindowDimensions} from 'react-native';
 import {visiblePoll} from './polling';
 import {display} from './display';
@@ -223,7 +224,7 @@ function when(value) {
 const rideStatuses = { going: 'Going', en_route: 'On the way', arrived: 'Arrived', riding: 'Riding' };
 const emptyFix = { current: null };
 
-export function RidingGroups({ accountId, backRef, request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
+export function RidingGroups({ accountId, ownLevel, backRef, request, friends, routes, room: selection, renderMember, rideTools, onRoomChange, unread, onRead, onStart, onPlan }) {
   const [groups, setGroups] = useState(null);
   const [avatarPreviews, setAvatarPreviews] = useState({});
   const [details, setDetails] = useState(null);
@@ -258,22 +259,36 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
     request('extras:past',{room:roomId}).then(rows=>{if(alive)setPast(rows)}).catch(()=>{});
     return()=>{alive=false}
   },[roomId,request,details?.revision,results]);
-  const [memberProfiles, setMemberProfiles] = useState(null);
+  const [memberData, setMemberData] = useState(null);
   const [memberError, setMemberError] = useState('');
   const [selectedMember, setSelectedMember] = useState(null);
   const membersVersion = JSON.stringify(details?.members ?? []);
+  // Never carry a member's photo or rank into a different room or membership.
+  const memberProfiles = memberData?.roomId === roomId && memberData?.version === membersVersion
+    ? memberData.profiles : null;
   useEffect(() => {
     if (!roomId || !details?.members) return;
-    setMemberProfiles(null);
     let active = true;
-    setMemberError('');
-    void request('room:memberProfiles', { room_id: roomId }).then((profiles) => {
-      if (active) setMemberProfiles(profiles);
-    }).catch((err) => {
-      if (active) setMemberError(err.message);
+    let sequence = 0;
+    const refresh = async () => {
+      const ticket = ++sequence;
+      setMemberError('');
+      try {
+        const profiles = await request('room:memberProfiles', { room_id: roomId });
+        if (active && ticket === sequence) setMemberData({ roomId, version: membersVersion, profiles });
+      } catch (err) {
+        if (active && ticket === sequence) {
+          setMemberData(null);
+          setMemberError(err.message);
+        }
+      }
+    };
+    void refresh();
+    const resume = AppState.addEventListener('change', state => {
+      if (state === 'active') void refresh();
     });
-    return () => { active = false; };
-  }, [roomId, membersVersion, request]);
+    return () => { active = false; resume.remove(); };
+  }, [roomId, membersVersion, request, section]);
   useEffect(() => {
     if (roomId) return;
     let active = true;
@@ -400,7 +415,7 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
     setExpanded(false);
     setDraft(null);
     setInviting(false);
-    setMemberProfiles(null);
+    setMemberData(null);
     setSelectedMember(null);
 
     setManage(false);
@@ -589,7 +604,7 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
               {summaries[group.id]?.sent&&<Text style={styles.note} numberOfLines={1}>{new Date(summaries[group.id].sent).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})} · {summaries[group.id].body}</Text>}
               {summaries[group.id]?.live&&<Text style={styles.live}>● Riding now</Text>}
               {group.ride_name && !(Date.parse(group.departure_at)<Date.now()-86400000) && <Text numberOfLines={2} style={styles.note}>{group.ride_name}{Date.parse(group.departure_at)>Date.now() ? ' · ' + when(group.departure_at) : ''}</Text>}
-              {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} />}
+              {avatarPreviews[group.id] && <MemberLineup preview={avatarPreviews[group.id]} ownLevel={ownLevel} />}
             </View>
             {unread[group.id] > 0 && <View style={styles.unreadBadge}>
               <Text style={styles.unreadText}>{unread[group.id]}</Text>
@@ -680,6 +695,8 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
               const canFollow=targets.includes(pin)&&!rideTools.inRide;
               return <Pressable key={handle} style={styles.rider} accessibilityRole={canFollow?'button':'text'}
                 disabled={!canFollow || busy} onPress={()=>confirmTarget(pin)}>
+                <MemberAvatar member={pin ?? memberProfiles?.find(m => m.accepted && m.handle === handle)
+                  ?? {handle, self:row?.self}} ownLevel={ownLevel} />
                 <View style={[styles.dot, pin && !pin.stale && styles.green]} />
                 <View style={styles.fill}>
                   <Text style={styles.text}>{row?.self ? 'You' : '@' + handle}</Text>
@@ -749,24 +766,18 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   </View>;
 }
 
-function MemberLineup({ preview }) {
+function MemberLineup({ preview, ownLevel }) {
   return <View style={styles.avatarRow}>
-    {preview.members.map((member) => <MemberAvatar key={member.handle} member={member} />)}
+    {preview.members.map((member) => <MemberAvatar key={member.handle} member={member} ownLevel={ownLevel} />)}
     {preview.extra > 0 && <View style={styles.avatar} accessible accessibilityLabel={`${preview.extra} more members`}>
       <Text style={styles.avatarText}>+{preview.extra}</Text>
     </View>}
   </View>;
 }
 
-function MemberAvatar({ member }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [member.avatar_jpeg]);
-  return <View style={styles.avatar} accessible accessibilityLabel={`@${member.handle}`}>
-    {member.avatar_jpeg && !failed ? (
-      <Image style={StyleSheet.absoluteFill} source={{ uri: `data:image/jpeg;base64,${member.avatar_jpeg}` }}
-        onError={() => setFailed(true)} />
-    ) : <Text style={styles.avatarText}>{member.handle[0].toUpperCase()}</Text>}
-  </View>;
+function MemberAvatar({ member, ownLevel }) {
+  const rank = cardRank(member.self && ownLevel ? {rank_level:ownLevel} : member);
+  return <RiderAvatar rider={member} rank={rank} size={28} label={'@' + member.handle} />;
 }
 
 export function RoomChat({ accountId, profiles, onProfile, roomId, request, active, unread, onRead, direct = false, onUnavailable }) {

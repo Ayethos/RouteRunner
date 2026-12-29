@@ -15,8 +15,13 @@ export function FriendDashboard({row,request,rank,children}){
  <View style={ui.card}>{children}
  {rank&&<>
  <Text style={{color:rank.color,fontWeight:'800',fontSize:21}}>Level {rank.level} · {rank.name}</Text>
- <View style={{height:7,backgroundColor:ink.line,borderRadius:5}}><View style={{height:7,width:Math.min(100,100*(rank.progress||0))+'%',backgroundColor:rank.color,borderRadius:5}}/></View>
- <Text style={ui.detail}>{rank.xp} XP {rank.next?' · '+(rank.next.xp-rank.xp)+' XP to '+rank.next.name:''}</Text></>}</View>
+ {Number.isFinite(rank.progress)&&<>
+   <View style={{height:7,backgroundColor:ink.line,borderRadius:5}}>
+     <View style={{height:7,width:100*rank.progress+'%',backgroundColor:rank.color,borderRadius:5}}/>
+   </View>
+   <Text style={ui.detail}><Text style={{color:rank.color}}>{rank.xp.toLocaleString()} XP</Text>
+     {rank.next?' · '+(rank.next.xp-rank.xp).toLocaleString()+' XP to '+rank.next.name:' · Max rank'}</Text>
+ </>}</>}</View>
  <View style={ui.card}><Text style={ui.title}>Shared highlights</Text>
  {shared?.km!=null&&<Text style={ui.label}>{display.distance(shared.km*1000)} · {shared.rides} rides</Text>}
  {shared?.awards?.map(i=><Text key={i} style={{color:ink.live,fontWeight:'700'}}>◆ {names[i]} · {shared.verified?.includes(i)?'Verified':'Local'}</Text>)}

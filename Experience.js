@@ -168,9 +168,10 @@ export function Favourites({ prefs, star, go }) {
     </ScrollView>
   ) : null;
 }
-function Counter({ value }) {
+function Counter({ value, color }) {
   const [n, set] = useState(value);
   useEffect(() => {
+    set(value);
     let alive = true,
       t;
     AccessibilityInfo.isReduceMotionEnabled()
@@ -189,7 +190,7 @@ function Counter({ value }) {
       clearInterval(t);
     };
   }, [value]);
-  return <Text style={{ fontSize: 26, color: ink.primary, fontWeight: '900' }}>+{n} XP</Text>;
+  return <Text style={{ fontSize: 26, color, fontWeight: '900' }}>+{n} XP</Text>;
 }
 export function useRideRewards(ride, rides, owner, legacy, rankOf) {
   return useMemo(() => {
@@ -206,28 +207,29 @@ export function useRideRewards(ride, rides, owner, legacy, rankOf) {
     ]
       .filter(([k, , n]) => prior.records[k] && n > prior.records[k].number)
       .map(([, label]) => label);
-    if (Number.isFinite(ride.roadsStart ?? ride.xpStart) && end > start && rankOf(end).level > rankOf(start).level)
-      earned.unshift('Rank up · ' + rankOf(end).name);
-    return { earned, records, start, end, roads, bonus };
+    const promotion = Number.isFinite(ride.roadsStart ?? ride.xpStart) && end > start &&
+      rankOf(end).level > rankOf(start).level ? rankOf(end) : null;
+    if (promotion) earned.unshift('Rank up · ' + promotion.name);
+    return { earned, records, start, end, roads, bonus, promotion };
   }, [ride, rides, owner, legacy, rankOf]);
 }
 
-export function Rewards({ info, ride, request }) {
+export function Rewards({ info, ride, request, rankColor }) {
   const { earned, records, start, end, roads, bonus } = info;
   const highlights = [...earned, ...records];
   return (
     <View style={ui.card}>
       {Number.isFinite(start) && end > start && (
         <>
-          <Counter value={end - start} />
+          <Counter value={end - start} color={rankColor} />
           <Text style={ui.detail}>
             {roads.toLocaleString()} road XP{bonus>0 ? ' · '+bonus.toLocaleString()+' achievement XP' : ''}
           </Text>
         </>
       )}
-      {highlights.map((label) => (
+      {highlights.map((label, index) => (
         <Reveal key={label}>
-          <Text style={{ color: ink.live, fontWeight: '700' }}>★ {label}</Text>
+          <Text style={{ color: index === 0 && info.promotion ? info.promotion.color : index < earned.length ? rankColor : ink.live, fontWeight: '700' }}>★ {label}</Text>
         </Reveal>
       ))}
       {ride.autoPausedMs > 0 && (
