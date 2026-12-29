@@ -1014,11 +1014,9 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const catchingUp = useRef(false);
   const [roomMeetup, setRoomMeetup] = useState(null);
   const [roomRide, setRoomRide] = useState(null);
-  const [pinChoices, setPinChoices] = useState({});
-  const rememberPinChoice = (revision, enabled) => {
-    setPinChoices(current => ({ ...current, [accountId + '/' + revision]: enabled }));
-  };
-  const roomRideActive = riding && navigating;
+  // Finishing directions (including automatic arrival) is not a group exit.
+  // While approaching, waitingRoom takes over from the moving leg at the meetup.
+  const roomRideActive = riding && !!roomRide && (navigating || (roomRide.phase === 'riding' && !roomMeetup));
   const [autoJoin, setAutoJoin] = useState(true);
   const [lobbyOpen, setLobbyOpen] = useState(false);
   const [groupOpen, setGroupOpen] = useState(false);
@@ -1035,7 +1033,8 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     activeChannel = channel;
     return () => { if (activeChannel === channel) activeChannel = null; };
   }, [channel]);
-  const roomSync = useRoomRide(requestSocial, waitingRoom ?? roomRide, Boolean(waitingRoom || roomRideActive), social, etaSeconds, backgroundRideRef.current && riding ? channel : null);
+  const roomSync = useRoomRide(requestSocial, waitingRoom ?? roomRide, roomRideActive || (riding && !!waitingRoom),
+    social, etaSeconds, backgroundRideRef.current && riding ? channel : null);
   const lobby = roomSync.lobby;
   const underwayNow = underway(lobby);
   const roster = lobby?.attendance ?? [];
@@ -1120,14 +1119,21 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     }).catch(() => { if (active) setEncountersChoice(null); });
     return () => { active = false; };
   }, [encounterPreferenceKey]);
+  const encounterWrite = useRef(false);
+  const [savingEncounters, setSavingEncounters] = useState(false);
   const saveEncounterPreference = async (allow) => {
-    if (!encounterPreferenceKey) return;
+    if (!encounterPreferenceKey || encounterWrite.current || encountersChoice === undefined) return;
+    encounterWrite.current = true;
+    setSavingEncounters(true);
     setEncountersChoice(allow);
     try {
       await AsyncStorage.setItem(encounterPreferenceKey, allow ? 'on' : 'off');
     } catch {
       setEncountersChoice(false);
-      Alert.alert('Could not save rider encounter preference', 'Try again in Settings.');
+      Alert.alert('Could not save rider encounter preference', 'Encounters are off for this session. Check Settings before your next ride.');
+    } finally {
+      encounterWrite.current = false;
+      setSavingEncounters(false);
     }
   };
   const friends = useFriendSharing(accountId, riding, social, requestSocial,
@@ -1402,18 +1408,29 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     if (room && riding) lastRoom.current = {id:room.id, name:room.name, startedAt:rideStartedAt.current, owner:trailKey};
   }, [roomMeetup, roomRide, riding, trailKey]);
 
-  const stopDirections = () => {
-    setRestorePlan(null);
-    lastCheckpoint.current=null;
-    saveNavigation(null);
+  const clearGuidance = () => {
     groupGpsRequest.current?.abort();
     navigationRevision.current += 1;
     pendingNavigationStops.current = null;
     setNavigation(null);
     setRerouteStatus(null);
     setStopSearch(null);
+    setRideEndPrompt(null);
+  };
+  const stopDirections = () => {
+    clearGuidance();
+    setRestorePlan(null);
+    lastCheckpoint.current = null;
+    saveNavigation(null);
     setRoomMeetup(null);
     setRoomRide(null);
+  };
+  const endGuidance = () => {
+    if (!riding || roomRide?.phase !== 'riding') return stopDirections();
+    clearGuidance();
+    // Ending catch-up guidance must not look like arrival and auto-launch the route.
+    setRoomMeetup(null);
+    setRecordingNotice('Directions ended · still in group ride');
   };
 
   // An exit request may finish after the rider switches screens or starts
@@ -1438,7 +1455,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
 
   const activeLines = navigation?.lines;
   const arrived = navigation?.arrived;
-  const sharedCourse = roomRide?.phase === 'riding' && !roomRide.catchUp ? roomRide.route : null;
+  // If the rider ends guidance and chooses a personal destination, keep
+  // their group pin but don't reroute them back onto the group course.
+  const sharedCourse = roomRide?.phase === 'riding' && navigation?.groupRevision === roomRide.revision
+    ? roomRide.route : null;
   const courseOffsets = useMemo(()=>sharedCourse ? routeOffsets(sharedCourse.lines) : null,[sharedCourse]);
   const lastCheckpoint = useRef(null);
   useEffect(()=>{
@@ -1561,7 +1581,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           }
           if (!updated) throw new Error('No replacement route');
           setNavigation((state) => state?.lines === activeLines && !state.arrived
-            ? { ...updated, meetupRevision: state.meetupRevision } : state);
+            ? { ...updated, meetupRevision: state.meetupRevision, groupRevision: state.groupRevision } : state);
           setRerouteStatus(null);
         } catch {
           if (active && revision === navigationRevision.current) setRerouteStatus('Could not reroute. Retrying if you stay off route.');
@@ -2914,7 +2934,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       return;
     }
     setNavigation((state) => state?.lines === review.lines && !state.arrived
-      ? { ...review.updated, meetupRevision: state.meetupRevision } : state);
+      ? { ...review.updated, meetupRevision: state.meetupRevision, groupRevision: state.groupRevision } : state);
     setRerouteStatus(null);
     setStopSearch(null);
     setFollow(true);
@@ -2942,7 +2962,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     showOnMap(route.lines);
   };
 
-  const openRoomRide = (id, details, share, viaMeetup = false, cancelled) => {
+  const openRoomRide = (id, details, viaMeetup = false, cancelled) => {
     const route = sharedRoutePayload(details.route,true);
     if (!route) return Alert.alert('Route unavailable', 'Ask the organiser to repost this ride.');
     armed.current = null;
@@ -2950,7 +2970,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     announced.current = null;
     setAutoJoin(!viaMeetup);
     setLobbyOpen(false);
-    const room = { id, name:details.name, revision:details.revision, share, route, distance:distM };
+    const room = { id, name:details.name, revision:details.revision, route, distance:distM };
     if (!viaMeetup && (underway(details) || details.my_status === 'riding' || courseProgress.current.has(details.revision))) {
       return startDirections({...route, activeRoom:{...room, resume:true}}, cancelled);
     }
@@ -2965,7 +2985,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     const at = interceptMeters(pin,match,offsets.at(-1).at(-1));
     return at == null ? point : remainingRouteLines(route.lines,offsets,at)[0]?.[0] ?? route.lines.at(-1).at(-1);
   }
-  const catchUpToRoomRider = async (id, details, share, pin, cancelled) => {
+  const catchUpToRoomRider = async (id, details, pin, cancelled) => {
     if (savingRouteRef.current || catchingUp.current || navigating || finishingRideRef.current) return;
     const route = sharedRoutePayload(details.route,true);
     if (!route) return;
@@ -2981,7 +3001,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         return;
       }
       await navigateToMeetup({ route, meetup: { point: catchUpPoint(route,current) } },
-        { id, name:details.name, revision: details.revision, share, catchUp: pin.user_id, route }, cancelled);
+        { id, name:details.name, revision: details.revision, catchUp: pin.user_id, route }, cancelled);
     } catch {
       if (!cancelled()) Alert.alert('Could not refresh rider location', 'Check your connection and try again.');
     } finally {
@@ -3075,7 +3095,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             }
             joinedGroups.current.add(plan.group_id);
             setLibraryView(null);
-            setRecordingNotice(friends.sharing ? 'Sharing with your group' : 'Sharing with your group · Ghost Mode on');
+            setRecordingNotice('Joined group ride · privacy zones apply');
           });
         } catch (error) {
           Alert.alert('Could not join group ride', error.message);
@@ -3122,7 +3142,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       const own = navigationFix.current;
       const here = own && Date.now()-own.timestamp<5000 ? own.point : null;
       if (!target || !here) {
-        Alert.alert('Location unavailable', 'Check GPS and make sure the rider is still sharing.');
+        Alert.alert('Location unavailable', 'Check GPS and make sure the rider is still on the map.');
         return;
       }
       const point = catchUpPoint(roomMeetup.route,target);
@@ -3389,7 +3409,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       // Retire the approach before publishing the course, even on unbatched renders.
       setRoomMeetup(null);
       setRideEndPrompt(null);
-      setNavigation(directions);
+      setNavigation(route.activeRoom ? { ...directions, groupRevision: route.activeRoom.revision } : directions);
       setFollow(true);
       if (!ridingRef.current && !finishingRideRef.current) await startRide();
       if (revision !== navigationRevision.current) return;
@@ -3484,9 +3504,8 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           return Alert.alert('Ride changed','Open the group to review the new plan.');
         }
         courseProgress.current.set(version,progress||0);
-        rememberPinChoice(version,false);
         const onApproach = meetup && !latest.started_at;
-        await openRoomRide(id,{...latest,my_status:onApproach?latest.my_status:'riding'},false,onApproach,cancelled);
+        await openRoomRide(id,{...latest,my_status:onApproach?latest.my_status:'riding'},onApproach,cancelled);
         return;
       }
       const fix=navigationFix.current;
@@ -3501,29 +3520,17 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     finally { restoring.current=false; }
   };
 
-  const changeMeetupSharing = () => {
-    const currentRoom = roomMeetup ?? roomRide;
-    if (!currentRoom || savingRouteRef.current) return;
-    const share = !currentRoom.share;
-    const apply = () => {
-      // Never allow a pending launch to restore a previous sharing choice.
-      groupGpsRequest.current?.abort();
-      rememberPinChoice(currentRoom.revision, share);
-      const toggle = current => current?.revision===currentRoom.revision ? {...current,share} : current;
-      setRoomMeetup(toggle);
-      setRoomRide(toggle);
-    };
-    if (!share) return apply();
-    Alert.alert('Share with riders?', 'Riders in this ride see your pin near the meetup and on the ride, even in Ghost Mode. Privacy zones apply.', [
-      {text:'Cancel',style:'cancel'}, {text:'Share',onPress:apply},
-    ]);
-  };
-
-  const sharingControl = accountId && <SharingEye friends={friends}
-    group={roomMeetup ?? (roomRideActive ? roomRide : null)}
-    legacy={liveGroup.group} manageLegacy={manageLiveGroup}
-    visible={!social.blocked && (liveGroup.group ? liveGroup.visible : roomSync.visible)} blocked={social.blocked} busy={savingRoute}
-    toggleGroup={changeMeetupSharing} />;
+  const groupPinStatus = social.blocked ? (social.reason === 'gps' ? 'Waiting for GPS' : 'Pin hidden')
+    : roomSync.state === 'offline' ? 'Offline' : roomSync.visible ? 'Pin live'
+    : social.reason === 'gps' ? 'Waiting for GPS' : roomMeetup && !roomMeetup.catchUp && !waitingRoom
+      ? 'Live within 500 m' : 'Connecting…';
+  const encounterBusy = encountersChoice === undefined || savingEncounters;
+  const encounterControl = accountId && <EncounterSwitch enabled={encountersChoice === true} busy={encounterBusy}
+    onChange={saveEncounterPreference} riding={riding} friends={friends} blocked={social.blocked} />;
+  const sharingControl = accountId && <SharingEye friends={friends} blocked={social.blocked}
+    inGroup={Boolean(activeGroupId || liveGroup.group)}
+    groupVisible={liveGroup.group ? liveGroup.visible : roomSync.visible}
+    encounters={encountersChoice === true} onEncounters={encounterBusy ? null : saveEncounterPreference} />;
 
   const undoRef=useRef(null);
   const offerUndo=(name,restore,expire)=>{
@@ -4251,7 +4258,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {waitingRoom ? null : navigation ? (
-          <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={stopDirections} onAddStop={openStopSearch} onLocate={locateRider} following={follow} />
+          <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={endGuidance} leaveLobby={roomRide?.phase === 'en_route'} onAddStop={openStopSearch} onLocate={locateRider} following={follow} />
         ) : (
           <View style={styles.topRow} pointerEvents="box-none">
             <View>
@@ -4269,7 +4276,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
 
         {restorePlan && riding && !navigating && !libraryView && !roomMeetup && (
           <View style={styles.lobby}>
-            <Pill label={findingGroupGps?'Finding your location…':restorePlan.room?'Rejoin group · pin off':'Resume directions'}
+            <Pill label={findingGroupGps?'Finding your location…':restorePlan.room?'Rejoin group & share pin':'Resume directions'}
               primary disabled={savingRoute || findingGroupGps} onPress={() => restorePlan.room ? withGroupGps(resumeNavigation) : resumeNavigation()}/>
             <Pressable accessibilityRole="button" onPress={stopDirections}><Text style={styles.lobbyAction}>Continue solo</Text></Pressable>
           </View>
@@ -4305,17 +4312,14 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
               {underwayNow && catchUpPins.map(pin => (
                 <Pressable key={pin.user_id} accessibilityRole="button" disabled={savingRoute}
                   onPress={() => Alert.alert('Catch up to @' + pin.handle + '?',
-                    'Directions update along the shared route. ' + (roomMeetup.share ? 'Your pin stays hidden in privacy zones.' : 'Your pin stays off.'),
+                    'Your pin is shared during catch-up outside privacy zones. Directions follow the shared route.',
                     [{ text: 'Cancel' }, { text: 'Get directions', onPress: () => void refreshCatchUp(pin.user_id) }])}>
                   <Text style={styles.lobbyAction}>Catch up to @{pin.handle} ›</Text>
                 </Pressable>
               ))}
             </ScrollView>
-            <Pressable accessibilityRole="switch" disabled={savingRoute} accessibilityState={{ checked: roomMeetup.share }}
-              style={styles.lobbyHeader} onPress={changeMeetupSharing}>
-              <Text style={styles.lobbyHint}>{!roomMeetup.share ? 'Pin off' : social.blocked ? 'Pin on · Hidden for privacy' : roomSync.visible ? 'Pin live' : 'Pin hidden · live within 500 m'}</Text>
-              <Text style={styles.lobbyAction}>{roomMeetup.share ? 'Turn off' : 'Turn on'}</Text>
-            </Pressable>
+            <Text style={styles.lobbyHint}>Group · {groupPinStatus}</Text>
+            {encounterControl}
             {waitingRoom && <>
               <View style={styles.lobbyHeader}>
                 <Pressable disabled={savingRoute} onPress={() => {
@@ -4332,7 +4336,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         )}
         {roomRide?.phase === 'riding' && roomRideActive && !libraryView && (
           <View style={styles.groupMapControl}>
-            <RoundBtn label={'Group · '+(!roomRide.share?'Pin off':social.blocked?'Hidden':roomSync.visible?'Pin live':'Pin hidden')+(groupOpen?' ⌃':' ⌄')}
+            <RoundBtn label={'Group · '+groupPinStatus+(groupOpen?' ⌃':' ⌄')}
               onPress={()=>setGroupOpen(v=>!v)}/>
             {groupOpen && <>
             {unavailable.length>0&&<Text style={styles.lobbyTitle} numberOfLines={1}>@{unavailable[0].handle} · {unavailable[0].active?'GPS lost':finishedHandles.includes(unavailable[0].handle)?'Finished':'Offline'}{unavailable.length>1?' +'+(unavailable.length-1):''}</Text>}
@@ -4342,16 +4346,18 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                 {text:'Cancel'},{text:'Suggest',onPress:()=>requestSocial('room:plus:send',{room:roomRide.id,key:String(Date.now()),body:'Let’s regroup at the original meetup for this ride.'})
                 .then(()=>setRecordingNotice('Regroup sent to chat')).catch(()=>Alert.alert('Could not send regroup request'))}])}/>
             </View>
-            <RoundBtn label={roomRide.share
-              ? (social.blocked ? 'Hidden · Stop sharing' : roomSync.visible ? 'Pin live · Stop sharing' : roomSync.state === 'offline' ? 'Offline · Stop sharing'
-                : social.reason === 'gps' ? 'Waiting for GPS · Stop sharing' : 'Connecting · Stop sharing')
-              : 'Pin off · Share with group'} disabled={savingRoute} onPress={changeMeetupSharing} />
+            {encounterControl}
             </>}
           </View>
         )}
         {liveGroup.group && riding && (
           <View style={styles.groupMapControl}>
-            <RoundBtn label="Group ride" onPress={manageLiveGroup} />
+            <RoundBtn label={'Group · ' + (liveGroup.visible && !social.blocked ? 'Pin live' : 'Pin hidden')}
+              onPress={()=>setGroupOpen(v=>!v)} />
+            {groupOpen && <>
+              {encounterControl}
+              <RoundBtn label="Manage ride" onPress={manageLiveGroup} />
+            </>}
           </View>
         )}
         {routeNotice && !riding && !navigation && !libraryView && (
@@ -4800,12 +4806,11 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <FriendsPanel accountId={accountId} ownLevel={progressReady ? rank.level : null} onDirectCount={setDirectCount} backRef={nestedBack} key={friendsInitialRoom?.key ?? friendsInitialRoom?.id ?? friendsInitialTab} initialTab={friendsInitialTab} initialRoom={friendsInitialRoom} onRoomPlan={planRoomRoute}
               roomRideTools={{
                 activeGroupId, onGroupExit,
-                pinEnabled: revision => pinChoices[accountId + '/' + revision] ?? true,
-                setPinEnabled: rememberPinChoice,
+                encounterControl,
                 openInvite: openRouteNotice,
                 openHosted: openHostedRide,
                 inRide: Boolean(roomRide || roomMeetup || liveGroup.group || navigating || finishingRideRef.current),
-                onMap: roomSync.visible && roomRide?.id,
+                onMap: roomSync.visible && !social.blocked && activeGroupId,
                 prepareRoute: async (source, meetup) => {
                   checkPlan(null, meetup);
                   const plan = await prepareGroupRoute(source, meetup);
@@ -4889,11 +4894,11 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                   <Text style={styles.rowDetail}>Restore the confirmation when you turn off Ghost Mode for friends.</Text>
                 </Pressable>}
                 {accountId && <Pressable accessibilityRole="switch" accessibilityLabel="Rider encounters"
-                  accessibilityState={{ checked: encountersChoice === true, disabled: encountersChoice === undefined }}
-                  disabled={encountersChoice === undefined} style={styles.libraryRow}
+                  accessibilityState={{ checked: encountersChoice === true, disabled: encounterBusy }}
+                  disabled={encounterBusy} style={styles.libraryRow}
                   onPress={() => { void saveEncounterPreference(encountersChoice !== true); }}>
                   <Text style={styles.rowTitle}>Rider encounters · {encountersChoice === true ? 'On' : 'Off'}</Text>
-                  <Text style={styles.rowDetail}>Appear in nearby riders’ recaps while sharing your location.</Text>
+                  <Text style={styles.rowDetail}>Your username can appear in nearby riders’ recaps while sharing with friends. Ghost Mode pauses encounters.</Text>
                 </Pressable>}
                 <Pill label="Privacy & zones" onPress={() => { privacyReturn.current='settings'; setLibraryView('privacy'); }} />
                 {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
@@ -4907,10 +4912,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                 <Text style={styles.rowDetail}>When enabled, only GPS points collected during recorded rides are sent to Geoapify for road matching. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. Signed-in accounts sync earned badge IDs with Supabase. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching against those downloaded tiles happens on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
-                <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops friend sharing. Group ride sharing has a separate switch.</Text>
+                <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops friend sharing. The eye is blue when a pin is live and red when hidden. During group rides it shows who can see you.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
-                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. Only riders who join this ride can see your live pin. With sharing on, your pin appears within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. You can turn it off before starting. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Leaving the ride or ending navigation stops updates. Recovery starts with sharing off. Separate friend sharing still follows your friend settings.</Text>
-                <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. Share live location starts on for new group plans. Check it before starting. Turning it off hides your pin but members can still see ride status and an approximate ETA. If you enable notifications, Expo receives a device push token, alert and relevant account or group identifiers. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
+                <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. Only riders who join this ride can see your live pin. Joining shares your pin within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Your pin stays on after arrival or ending directions. Leave or end the group ride to stop sharing. After recovery, sharing resumes only if you rejoin. Separate friend sharing still follows your friend settings.</Text>
+                <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. If you enable notifications, Expo receives a device push token, alert and relevant account or group identifiers. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
                 {GEOAPIFY_TEST_KEY && (
                   <Pill label={discoveryChoice ? 'Turn off road discovery' : 'Allow road discovery'}
                     disabled={discoveryChoice === undefined}
@@ -5303,18 +5308,32 @@ function ZoomButton({mode, onPress}) {
   );
 }
 
-function SharingEye({friends, group, visible, blocked, busy, toggleGroup, legacy, manageLegacy}) {
-  const groupLive = (group?.share || legacy) && visible;
+function EncounterSwitch({ enabled, busy, onChange, riding, friends, blocked }) {
+  const detail = !riding ? 'Nearby riders can see your username in recaps when you share with friends.'
+    : !enabled ? null : !friends.sharing ? 'Paused · Ghost Mode'
+    : blocked || friends.paused ? 'Paused · Friend pin hidden' : null;
+  return <View style={styles.encounterControl}>
+    <View style={{ flexShrink:1 }}>
+      <Text style={styles.encounterLabel}>Rider encounters</Text>
+      {detail && <Text style={styles.lobbyHint}>{detail}</Text>}
+    </View>
+    <Switch accessibilityLabel="Rider encounters" accessibilityHint={detail ?? 'Match with other opted-in riders for ride recaps'}
+      value={enabled} disabled={busy} onValueChange={onChange} trackColor={{ true:'#087F96' }} />
+  </View>;
+}
+
+function SharingEye({ friends, inGroup, groupVisible, blocked, encounters, onEncounters }) {
+  const groupLive = inGroup && groupVisible && !blocked;
   const friendsLive = friends.sharing && !friends.paused && !blocked;
   const live = groupLive || friendsLive;
-  const enabled = Boolean(friends.sharing || group?.share || legacy);
-  const color = live ? '#ffd176' : enabled ? '#e5dce9' : '#82dbff';
+  const enabled = friends.sharing || inGroup;
+  const color = live ? '#69CCFF' : '#FF616D';
   const audience = groupLive ? friendsLive ? 'Both' : 'Group' : friendsLive ? 'Friends' : null;
-  const label = live ? (group || legacy ? audience : '') : enabled ? (blocked || friends.state==='zone' ? 'Hidden' : 'Paused') : '';
+  const label = live ? (inGroup ? audience : '') : enabled ? (blocked || friends.state==='zone' ? 'Hidden' : 'Paused') : '';
   const manage = () => {
-    if (!group && !legacy) return friends.toggle();
-    Alert.alert('Live location', 'Group and friend sharing are separate. Privacy zones apply to both.', [
-      legacy ? {text:'Manage live group',onPress:manageLegacy} : {text:group.share?'Stop sharing with group':'Share with group',onPress:toggleGroup},
+    if (!inGroup) return friends.toggle();
+    Alert.alert('Live location', 'Your group pin stays on outside privacy zones near the meetup and during the ride. Rider encounters use friend sharing for nearby rider recaps.', [
+      ...(onEncounters ? [{text:encounters ? 'Turn off rider encounters' : 'Turn on rider encounters', onPress:()=>onEncounters(!encounters)}] : []),
       {text:friends.sharing?'Stop sharing with friends':'Share with friends',onPress:friends.toggle},
       {text:'Cancel',style:'cancel'},
     ]);
@@ -5322,20 +5341,20 @@ function SharingEye({friends, group, visible, blocked, busy, toggleGroup, legacy
   return <Pressable accessibilityRole="button"
     accessibilityLabel={live ? 'Sharing location with '+(audience==='Both'?'group and friends':audience)
       : enabled ? 'Location sharing paused' : 'Ghost Mode, location hidden'}
-    accessibilityHint={group || legacy ? 'Manage group and friend sharing' : 'Change friend sharing'}
-    disabled={friends.starting || Boolean(group && busy)} onPress={manage}
-    style={[styles.ghostButton,!enabled && styles.ghostEnabled,enabled && !live && styles.ghostPaused]}>
-    {friends.starting ? <ActivityIndicator size="small" color={color} /> :
+    accessibilityHint={inGroup ? 'Manage rider encounters and friend sharing' : 'Change friend sharing'}
+    disabled={friends.starting} onPress={manage}
+    style={[styles.ghostButton,live && styles.sharingLive]}>
+    {friends.starting && !groupLive ? <ActivityIndicator size="small" color={color} /> :
       <Svg width={25} height={25} viewBox="0 0 24 24">
         <Path d={live ? 'M2 12Q12 -2 22 12Q12 26 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0'
           : 'M2 9Q12 21 22 9 M5 12l-2 3 M9.5 15l-1 3 M14.5 15l1 3 M19 12l2 3'}
           fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"/>
       </Svg>}
-    {label ? <Text style={styles.ghostPausedText}>{label}</Text> : null}
+    {label ? <Text style={styles.eyeAudience}>{label}</Text> : null}
   </Pressable>;
 }
 
-function NavigationPanel({ guidance,navigation, rerouteStatus, onEnd, onAddStop, onLocate, following }) {
+function NavigationPanel({ guidance,navigation, rerouteStatus, onEnd, leaveLobby, onAddStop, onLocate, following }) {
   const [showOptions, setShowOptions] = useState(false);
   const step = navigation.steps[navigation.index];
   const remaining = Math.max(0, navigation.totalMeters - navigation.progress);
@@ -5378,9 +5397,9 @@ function NavigationPanel({ guidance,navigation, rerouteStatus, onEnd, onAddStop,
             <Text style={styles.endDirectionsText}>Add stop</Text>
           </Pressable>
         )}
-        <Pressable accessibilityRole="button" accessibilityLabel="End directions"
+        <Pressable accessibilityRole="button" accessibilityLabel={leaveLobby ? "Leave lobby" : "End directions"}
           style={styles.endDirections} onPress={onEnd}>
-          <Text style={styles.endDirectionsText}>End</Text>
+          <Text style={styles.endDirectionsText}>{leaveLobby ? 'Leave lobby' : 'End'}</Text>
         </Pressable>
       </View>}
     </View>
@@ -6974,11 +6993,13 @@ const styles = StyleSheet.create({
   friendPinCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: '#292330',
     borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6 },
   friendPinAction: { minHeight: 44, minWidth: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  ghostButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#231e28', borderWidth: 1,
-    borderColor: '#806244', alignItems: 'center', justifyContent: 'center' },
-  ghostEnabled: { backgroundColor: '#172c3c', borderColor: '#69ccff' },
-  ghostPaused: { borderColor: '#bdb1c0' },
-  ghostPausedText: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
+  ghostButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#331B25', borderWidth: 1,
+    borderColor: '#FF616D', alignItems: 'center', justifyContent: 'center' },
+  sharingLive: { backgroundColor: '#172C3C', borderColor: '#69CCFF' },
+  encounterLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  encounterControl: { minHeight: 48, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6,
+    flexDirection: 'row', gap: 12, justifyContent: 'space-between', alignItems: 'center', backgroundColor: PANEL },
+  eyeAudience: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
   lobby: { marginHorizontal: 16, marginTop: 8, borderRadius: 18, paddingHorizontal: 15, backgroundColor: PANEL },
   lobbyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   lobbyLine: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 29 },

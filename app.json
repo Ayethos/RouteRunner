@@ -42,7 +42,7 @@
       "expo-notifications",
       ["expo-location", {
         "isIosBackgroundLocationEnabled": true,
-        "locationAlwaysAndWhenInUsePermission": "JOYRYDE records your ride with the screen locked and updates your group pin when sharing is on outside privacy zones.",
+        "locationAlwaysAndWhenInUsePermission": "JOYRYDE records your ride with the screen locked. When you join a group ride, your pin updates outside privacy zones near the meetup and during the ride.",
         "locationWhenInUsePermission": "JOYRYDE uses your location to show you on the map and reveal the roads you ride."
       }]
     ]

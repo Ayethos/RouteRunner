@@ -9,7 +9,7 @@
   ],
   [
     "p",
-    "Before a group ride, check Share with riders. The group pin switch starts on for a new plan, independently of Ghost Mode. You can switch it off before starting and still take part. Privacy zones hide live pins, but they do not stop ride recording or navigation."
+    "Joining a group ride shares your location. Your pin is visible to ride participants near the meetup and during the ride, even in Ghost Mode. Privacy zones hide your pin. To keep your location private from the group, you can view the plan without joining the ride."
   ],
   [
     "h2",
@@ -49,11 +49,11 @@
   ],
   [
     "li",
-    "Groups. Group members can see the shared plan, meetup, attendance, ride status and, when available, approximate arrival time even if your pin is off. Members who join the current ride, including late arrivals and riders who RSVP without sharing their own pin, can see your shared pin. It can include direction of travel and whether you are moving."
+    "Groups. Group members can see the plan, meetup, attendance, ride status and, when available, approximate arrival time. Members who join the current ride, including late arrivals and riders who RSVP, can see your pin, direction of travel and whether you are moving. Viewing a plan alone does not publish your location."
   ],
   [
     "li",
-    "When the group pin is visible. With sharing on, it appears during the approach once you are within 500 metres of the meetup, during the group ride and during catch-up. With background permission it can update while your phone is locked or another app is open. A catch-up request can send the selected rider’s shared position or a point ahead on the route to Geoapify. Switch off group sharing, leave the ride or end group navigation to stop updates. Leaving a group ride does not change separate friend sharing."
+    "When the group pin is visible. Your pin appears on approach within 500 metres of the meetup, during the ride and during catch-up. With background permission it can update while your phone is locked or another app is open. A catch-up request can send the selected rider’s shared position or a point ahead on the route to Geoapify. Reaching the destination or ending turn-by-turn directions does not end an active group ride. End or leave the ride to stop group updates. After an interruption, recovered recordings resume solo until you rejoin."
   ],
   [
     "li",
@@ -61,7 +61,7 @@
   ],
   [
     "li",
-    "Rider encounters. If you opt in and share with friends, we compare recent positions, accuracy and times with those of other participating riders. Your profiles can appear in each other’s recaps even if you are not friends. We save rider IDs against the ride. Your recap shows who you encountered without showing where you passed. Turning off encounters in Settings prevents new matches and does not erase earlier ones."
+    "Rider encounters. If you opt in and share with friends, we compare recent positions, accuracy and times with those of other participating riders. Your profiles can appear in each other’s recaps even if you are not friends. We save rider IDs against the ride. Your recap shows who you encountered without showing where you passed. Turning off encounters in Settings or the group ride controls stops new matches and keeps earlier ones. It does not stop group sharing."
   ],
   [
     "li",
@@ -157,7 +157,7 @@
   ],
   [
     "li",
-    "Open Settings → Privacy & zones to manage discovery and zones. Manage encounters in Settings, profile photo sharing in Profile and live sharing through the separate friend and group controls."
+    "Open Settings → Privacy & zones to manage discovery and zones. Manage encounters in Settings or the group ride controls, profile photo sharing in Profile and friend sharing with the eye on the ride map. End or leave a group ride to stop sharing with that group."
   ],
   [
     "li",

@@ -1,10 +1,11 @@
 // One version identifies the exact notice and the bundled Terms in this release.
 // For a material change, allow the new version on the server before shipping it.
-export const noticeVersion = '2026-12-29.1';
+export const noticeVersion = '2026-12-29.2';
 export const safetyRules = [
   ['Stay in control', 'A crash can cause serious injury or death. You alone are responsible for safe control of your vehicle. Obey road rules, speed limits and licence conditions.'],
   ['Park before using your phone', 'Set up before leaving. Don’t touch your phone while driving or riding, even at lights. Park safely and legally first.'],
   ['Trust the road over the app', 'Directions can be wrong. Obey signs and closures. Ignore unsafe or illegal directions.'],
+  ['Group rides share your location', 'Joining shares your pin with ride participants near the meetup and during the ride, even in Ghost Mode. Privacy zones still hide your pin. Leave or end the ride to stop sharing.'],
   ['Ride at your own pace', 'JOYRYDE does not condone speeding, racing or illegal driving. Never take risks for XP, road unlocks or keeping up with a group.'],
 ];
 

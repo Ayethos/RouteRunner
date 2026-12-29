@@ -13,7 +13,7 @@ import { ui, ink, StateCard, feedback, useNestedBack } from './Design';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
-import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, FlatList, Image, Keyboard, ScrollView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 function SharedStop({x,y,label}){
  const [address,set]=useState(''),[busy,wait]=useState(false);
@@ -60,7 +60,9 @@ function routeSummary(route) {
 }
 
 function groupUpdate(ride, fix, now, etaSeconds) {
-  const payload = { lobby:true, phase: ride.phase, private: !ride.share };
+  // Only a joined session can publish. Browsing the Ride tab is read-only.
+  if (ride.viewOnly) return {};
+  const payload = { lobby:true, phase: ride.phase, private: false };
   if (!fix || now-fix.timestamp>=5000) payload.gps='lost';
   const lobby = ride.phase === 'en_route' || ride.phase === 'arrived';
   if (lobby) {
@@ -79,20 +81,18 @@ function groupUpdate(ride, fix, now, etaSeconds) {
       delete payload.eta;
     }
     if (!Number.isFinite(fix.accuracy) || distance + fix.accuracy > 500 || ride.distance(point, ride.route.waypoints[0]) > 500) return payload;
-    if (ride.share) payload.near_meetup = true;
+    payload.near_meetup = true;
   }
-  if (ride.share) {
-    [payload.lon, payload.lat] = point;
-    if(fix.speed>=2 && Number.isFinite(fix.heading)&&fix.heading>=0&&fix.heading<360)payload.bearing=fix.heading;
-    if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
-  }
+  [payload.lon, payload.lat] = point;
+  if (fix.speed >= 2 && Number.isFinite(fix.heading) && fix.heading >= 0 && fix.heading < 360) payload.bearing = fix.heading;
+  if (Number.isFinite(fix.speed) && fix.speed >= 0) payload.moving = fix.speed >= 2;
   return payload;
 }
 
 export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, channel) {
   const eta = useRef(null);
   eta.current = etaSeconds;
-  // Serialize shutdown across foreground changes, rapid sharing toggles and handoffs.
+  // Serialize shutdown across foreground changes and navigation handoffs.
   const shutdown = useRef(Promise.resolve());
   const currentRide = useRef(null);
   currentRide.current = riding ? activeRide : null;
@@ -173,7 +173,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
           if (elapsed >= 12000) { publish('offline'); return; }
           const pins = visiblePins.filter(pin => pin.ttl * 1000 > elapsed)
             .map(pin => ({...pin,ttl:pin.ttl-elapsed/1000,stale:pin.ttl*1000-elapsed<=8000}));
-          const visible = Boolean(!fixRef.blocked && activeRide.share && result.visible && result.own_ttl * 1000 > elapsed);
+          const visible = Boolean(!activeRide.viewOnly && !fixRef.blocked && result.visible && result.own_ttl * 1000 > elapsed);
           const lobby = result.lobby && { ...result.lobby, attendance: result.lobby.attendance.map(row => ({
             ...row, active: row.active && row.ttl * 1000 > elapsed,
           })) };
@@ -195,7 +195,7 @@ export function useRoomRide(request, activeRide, riding, fixRef, etaSeconds, cha
       }).finally(() => { pending = null; });
       await pending;
     };
-    let unsubscribe = channel && activeRide.share && !activeRide.viewOnly
+    let unsubscribe = channel && !activeRide.viewOnly
       ? channel.subscribe(sync) : null;
     const listener = AppState.addEventListener('change', state => {
       if (removed) return;
@@ -318,10 +318,9 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
     const load=()=>{if(AppState.currentState==='active')request('activity:finished',{room:roomId}).then(v=>{if(alive)done(v)}).catch(()=>{})};
     load();const t=setInterval(load,30000);return()=>{alive=false;clearInterval(t)};
   },[roomId,revision,section,details?.started_at,request]);
-  const share = rideTools.pinEnabled(revision);
   const canViewMap = Boolean(roomId && revision && details?.route && details.joined === true && section === 'Ride');
   const watchedRide = useMemo(() => canViewMap
-    ? { id: roomId, revision, share: false, viewOnly: true } : null, [canViewMap, revision, roomId]);
+    ? { id: roomId, revision, viewOnly: true } : null, [canViewMap, revision, roomId]);
   const live = useRoomRide(request, watchedRide, canViewMap, emptyFix);
 
   const viewerPins = live.pins;
@@ -611,7 +610,7 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
   const moving = viewerPins.filter(pin => !pin.stale && pin.moving === true).length;
   const targets=viewerPins.filter(pin=>!pin.stale && attendance.some(r=>!r.self && r.handle===pin.handle && r.status==='riding' && r.active));
   const confirmTarget=pin=>Alert.alert('Catch up to @'+pin.handle+'?',
-    'Directions update towards the rider along the shared route. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
+    'Riders can see your pin during catch-up, except in privacy zones. Directions follow the shared route.',[
     {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>start(false,pin)}]);
   const start = async (viaMeetup = false, target = null) => {
     if (writing.current || joinRequest.current) return;
@@ -629,8 +628,8 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
           setError('The plan changed. Check the new details before starting.');
           return;
         }
-        if (target) await rideTools.catchUp(roomId, latest, share, target, cancelled);
-        else await onStart(roomId, latest, share, viaMeetup, cancelled);
+        if (target) await rideTools.catchUp(roomId, latest, target, cancelled);
+        else await onStart(roomId, latest, viaMeetup, cancelled);
       }, controller.signal));
     } finally {
       joinRequest.current = null;
@@ -760,11 +759,8 @@ export function RidingGroups({ accountId, ownLevel, backRef, request, friends, r
               {starting && rideTools.findingGps ? (
                 <Action label="Finding your location… Cancel" onPress={() => joinRequest.current?.abort()} />
               ) : <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed' || live.state === 'removed'} onPress={()=>start()}/>}
-              <View style={styles.row}>
-                <Text style={[styles.text, styles.fill]}>Share with riders</Text>
-                <Switch accessibilityLabel="Share live location with riders" value={share} disabled={busy} onValueChange={enabled => rideTools.setPinEnabled(revision, enabled)} trackColor={{ true: '#087F96' }} />
-              </View>
-              <Text style={styles.note}>{share ? 'Live within 500 m of meetup and on the ride, even in Ghost Mode. Privacy zones apply.' : 'Status and ETA only.'}</Text>
+              <Text style={styles.note}>Your group sees your pin once you’re within 500 m of the meetup and during the ride, even in Ghost Mode. Privacy zones apply.</Text>
+              {rideTools.encounterControl}
               {underway && targets.length>0 && <Action label={'Catch up to @'+targets[0].handle} disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
             </>}
             <View style={styles.row}>

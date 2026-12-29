@@ -15,5 +15,5 @@ The designated moderator should check Friends → Report inbox and the profile-p
 
 - Use two disposable test accounts in staging and a separate moderator. Check profile, group text, photo, direct message, post and comment paths. Confirm a normal account cannot inspect the queue or inspect unrelated items.
 - Confirm the live web policy matches the copy under web/auth/privacy, the support mailbox receives mail and App Store Connect uses the correct public policy URL and disclosures.
-- Supply review credentials securely in App Store Connect. Seed a synthetic group, meetup, sample post and messages with no personal addresses. Include instructions for joining without sharing a pin, reporting an item and deleting a disposable account. Do not commit credentials.
+- Supply review credentials securely in App Store Connect. Seed a synthetic group, meetup, sample post and messages with no personal addresses. Include instructions for reviewing a route before joining, checking automatic group sharing and privacy zones, ending the ride, reporting an item and deleting a disposable account. Do not commit credentials.
 - The filter checks selected abusive text and exact removed image payloads. It is not a visual classifier. Monitor reports for evasion and false positives.

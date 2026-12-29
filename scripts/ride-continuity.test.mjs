@@ -62,7 +62,7 @@ test('locking removes the pin without ending the ride, resuming syncs and leavin
   const calls=[],flush=()=>new Promise(r=>setImmediate(r));
   const request=async(action,payload)=>{calls.push([action,payload]);return {pins:[]}};
   try {
-    useRide(request,{id:'g',revision:'r',share:true,phase:'riding'},true,{current:{timestamp:Date.now(),point:[153,-27]}});
+    useRide(request,{id:'g',revision:'r',phase:'riding'},true,{current:{timestamp:Date.now(),point:[153,-27]}});
     await flush();
     assert.equal(calls.at(-1)[1].lon,153);
     change(appState.currentState='background'); await flush();
@@ -73,34 +73,34 @@ test('locking removes the pin without ending the ride, resuming syncs and leavin
   } finally {cleanup();await flush()}
   assert.equal(calls.at(-1)[0],'room:stop');
 });
-test('arrival at a catch-up point changes to the shared course, preserving pin choice',()=>{
+test('arrival at a catch-up point joins the shared course without a separate pin choice',()=>{
   const code=slice('  const beginGroupRoute =','  const resumeNavigation =');
   const harness=Function('waitingRoom','lobby','startDirections','launchDelay',
     'const savingRouteRef={current:false},automaticAttempt={current:null},underwayNow=false;'+
     code.slice(0,code.indexOf('  useEffect'))+'beginGroupRoute(false,true);');
-  const room={id:'g',revision:'v2',route:{name:'Public course'},catchUp:'other',share:false};
+  const room={id:'g',revision:'v2',route:{name:'Public course'},catchUp:'other'};
   let route;
   harness(room,{host:true},r=>{route=r},flow.launchDelay);
   assert.equal(route.name,'Public course');
   assert.equal(route.activeRoom.catchUp,null);
-  assert.equal(route.activeRoom.share,false);
+  assert.equal('share' in route.activeRoom,false);
   assert.equal(route.activeRoom.depart,false);
   assert.equal(route.activeRoom.resume,true);
 });
-test('recovery fetches the current revision before rejoining and never enables pin sharing',async()=>{
-  const code=slice('  const resumeNavigation =','  const changeMeetupSharing');
+test('explicit rejoin checks the current revision and does not restore a stale pin preference',async()=>{
+  const code=slice('  const resumeNavigation =','  const groupPinStatus');
   const resume=Function('validCheckpoint','requestSocial','openRoomRide','setRestorePlan',
     `const trailKey='A',rideStartedAt={current:10},restorePlan={owner:'A',startedAt:10,room:{id:'g',revision:'v2'}},
       restoring={current:false},ridingRef={current:true},savingRouteRef={current:false},navigating=false,
       navigationRevision={current:1},finishingRideRef={current:false},courseProgress={current:new Map()},
-      rememberPinChoice=()=>{},Alert={alert(){}},saveNavigation=()=>{},setRecordingNotice=()=>{throw Error()};
+      Alert={alert(){}},saveNavigation=()=>{},setRecordingNotice=()=>{throw Error()};
       `+code+'return resumeNavigation()');
   let events=[];
   for (const revision of ['v1','v2']) {
     await resume(flow.validCheckpoint,async()=>({revision,route:{}}),
-      (id,plan,pin)=>events.push([id,plan.revision,pin]),()=>events.push('changed'));
+      (id,plan,viaMeetup)=>events.push([id,plan.revision,viaMeetup]),()=>events.push('changed'));
   }
-  assert.deepEqual(events,['changed',['g','v2',false]]);
+  assert.deepEqual(events,['changed',['g','v2',undefined]]);
 });
 
 function meetupEffect(navigation,roomMeetup,fix) {
@@ -144,7 +144,7 @@ test('membership loss clears visible pins and ends group sync even in the backgr
     const request = async()=>{requests++;throw Error('Group membership required')};
     const channel = {subscribe(fn){nextFix=fn;return ()=>{unsubscribed++}}};
     try {
-      useRide(request,{id:'g',revision:'v',share:true,phase:'riding'},true,{hides:()=>false},null,channel);
+      useRide(request,{id:'g',revision:'v',phase:'riding'},true,{hides:()=>false},null,channel);
       if (background) await nextFix({timestamp:Date.now(),point:[153,-27]});
       await new Promise(resolve=>setImmediate(resolve));
       assert.equal(snapshot.state, 'removed');
@@ -175,4 +175,42 @@ test('leaving a different group or receiving an old response cannot interrupt cu
   leave('rider','active');
   assert.equal(last.current, null);
   assert.deepEqual(calls,['stop directions','Left group · continuing solo']);
+});
+
+test('arrival and End directions retain a joined ride, while End ride clears it', () => {
+  const active = Function('riding','navigating','roomRide','roomMeetup',
+    slice('  const roomRideActive =','  const [autoJoin,')+'return roomRideActive;');
+  const room = {id:'g',revision:'r',phase:'riding'};
+  assert.equal(active(true, true, room, null),true);
+  assert.equal(active(true, false, room, null),true);
+  assert.equal(active(false, true, room, null),false);
+  assert.equal(active(true, false, null, null),false);
+  assert.equal(active(true, false, {...room,phase:'en_route'}, room),false);
+  const calls=[];
+  const revision={current:1};
+  const ctx = {
+    riding:true,roomRide:room,groupGpsRequest:{current:null},navigationRevision:revision,
+    pendingNavigationStops:{current:{}},lastCheckpoint:{current:{}},
+    setNavigation:x=>calls.push(['directions',x]),setRoomRide:x=>calls.push(['room',x]),
+    setRoomMeetup:x=>calls.push(['meetup',x]),saveNavigation:x=>calls.push(['checkpoint',x]),
+    setRecordingNotice(){},setRestorePlan(){},setRerouteStatus(){},setStopSearch(){},setRideEndPrompt(){},
+  };
+  const controls = Function(...Object.keys(ctx),
+    slice('  const clearGuidance =','  const exitGroup =')+'return {endGuidance,stopDirections};')(...Object.values(ctx));
+  controls.endGuidance();
+  assert.deepEqual(calls,[['directions',null],['meetup',null]]);
+  assert.equal(revision.current,2);
+  assert.equal(ctx.pendingNavigationStops.current,null);
+  controls.stopDirections();
+  assert.deepEqual(calls.slice(-3),[['checkpoint',null],['meetup',null],['room',null]]);
+  assert.match(slice('  const endRide = async','  const restoreRide ='),/stopDirections\(\);\s*setRiding\(false\)/);
+});
+
+test('a personal route after group guidance never redirects back to the shared course',()=>{
+  const course = Function('roomRide','navigation',slice('  const sharedCourse =','  const courseOffsets =')+'return sharedCourse');
+  const room={phase:'riding',revision:'r',route:{name:'Shared course'}};
+  assert.equal(course(room,{groupRevision:'r'}),room.route);
+  assert.equal(course(room,{groupRevision:'old'}),null);
+  assert.equal(course(room,{}),null);
+  assert.equal(course(room,null),null);
 });

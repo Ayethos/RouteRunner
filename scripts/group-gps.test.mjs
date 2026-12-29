@@ -67,25 +67,25 @@ const start = groups.slice(groups.indexOf('  const start = async (viaMeetup'),gr
 async function join({ changed=false, cancel=false, target=null, via=false, timeout=false }={}) {
   const events=[], joinRequest={current:null};
   const ctx = {
-    joinRequest, writing:{current:false}, roomId:'g', revision:'r', share:false,
+    joinRequest, writing:{current:false}, roomId:'g', revision:'r',
     act:async (action,args,run)=>run(), setStarting:x=>events.push(x),
     rideTools:{
       withGps:async (fn, signal)=>{events.push('gps');if(!timeout) await fn(()=>signal.aborted);},
-      catchUp:(id,plan,share,pin)=>events.push([id,plan.my_status,share,pin]),
+      catchUp:(id,plan,pin)=>events.push([id,plan.my_status,pin]),
     },
     request:async action=>{events.push(action); if(cancel)joinRequest.current.abort();
       return {my_status:'riding',revision:changed?'new':'r'};},
     setDetails:()=>{}, setError:()=>events.push('changed'),
-    onStart:(id,plan,share,via)=>events.push([id,plan.my_status,share,via]),
+    onStart:(id,plan,via)=>events.push([id,plan.my_status,via]),
   };
   const run=Function(...Object.keys(ctx),start+'return start;')(...Object.values(ctx));
   await Promise.all([run(via,target),run(via,target)]);
   assert.equal(joinRequest.current,null);
   return events;
 }
-test('one tap acquires GPS before reading the latest plan and keeps share-off for meetup, rejoin and catch-up', async () => {
+test('one tap acquires GPS before reading the latest plan and preserves meetup, rejoin and catch-up arguments', async () => {
   for(const options of [{},{via:true},{target:'pin'}]){
-    assert.deepEqual(await join(options),[true,'gps','room:dashboard',['g','riding',false,options.target??!!options.via],false]);
+    assert.deepEqual(await join(options),[true,'gps','room:dashboard',['g','riding',options.target??!!options.via],false]);
   }
 });
 test('no group start after cancellation, location timeout or plan replacement',async()=>{

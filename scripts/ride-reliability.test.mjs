@@ -31,7 +31,7 @@ test('background recording is not persistent sharing authority',async()=>{
   assert.equal(sent.length,1);
 });
 
-async function background(phase,share,check) {
+async function background(phase,viewOnly,check) {
   const app={currentState:'active',addEventListener(_,fn){this.change=fn;return {remove(){}}}};
   let cleanup;
   const useRoom=Function('useRef','useEffect','useState','AppState','pinPhotos',
@@ -42,14 +42,16 @@ async function background(phase,share,check) {
   const flush=()=>new Promise(r=>setImmediate(r));
   try {
     useRoom(async(a,p)=>{calls.push([a,p]);return {pins:[]}},
-      {id:'g',revision:'2',share,phase,route:{waypoints:[[153,-27]]},distance:p=>Math.abs(p[0]-153)*100000},
+      {id:'g',revision:'2',viewOnly,phase,route:{waypoints:[[153,-27]]},distance:p=>Math.abs(p[0]-153)*100000},
       true,{current:null,hides:f=>f.point[0]===150},60,channel);
     await flush();
     app.change(app.currentState='background');
     await flush();
     await check(calls,channel);
   } finally {cleanup(); await flush();}
-  assert.equal(calls.at(-1)[0],'room:stop');
+  if (viewOnly) {
+    assert.deepEqual(calls, [['room:sync',{room:'g',revision:'2',map_badges:{}}]]);
+  } else assert.equal(calls.at(-1)[0],'room:stop');
   const count=calls.length;
   await channel.deliver(session,[fix()]);
   assert.equal(calls.length,count);
@@ -59,7 +61,7 @@ test('active locked pin rounds coordinates, hides on zone entry, stops on leave'
   let clock=now();
   Date.now=()=>clock;
   try {
-    await background('riding',true,async(calls,ch)=>{
+    await background('riding',false,async(calls,ch)=>{
       clock+=4000;
       await ch.deliver(session,[fix(153.123456)]);
       assert.equal(calls.at(-1)[1].lon,153.1235);
@@ -73,15 +75,15 @@ test('active locked pin rounds coordinates, hides on zone entry, stops on leave'
     });
   } finally {Date.now=now}
 });
-test('no approach location beyond 500m and no background sharing when disabled',async()=>{
-  for(const share of [true,false]) await background('en_route',share,async(calls,ch)=>{
+test('no approach location beyond 500m and no publishing from the Ride preview',async()=>{
+  for(const viewOnly of [true,false]) await background('en_route',viewOnly,async(calls,ch)=>{
     const n=calls.length;
     // Foreground heartbeat throttles a same-second background fix.
     const clock=Date.now;
     const t=clock()+5000;
     Date.now=()=>t;
     try {await ch.deliver(session,[fix(153.012)]);} finally {Date.now=clock}
-    assert.equal(calls.length,n+Number(share));
+    assert.equal(calls.length,n+Number(!viewOnly));
     assert(!calls.some(([,p])=>'lon' in p));
   });
 });
@@ -177,7 +179,7 @@ test('GPS batches cannot double count a timestamp or join across a tunnel',()=>{
   assert.equal(Math.round(ctx.statsRef.current.meters),300);
   assert.deepEqual(ctx.recordingBreaks.current,[2]);
 });
-test('reopening an approach after departure rejoins the course privately',async()=>{
+test('explicitly rejoining after departure starts the shared course instead of the approach',async()=>{
   const events=[];
   const flow=await load('rideFlow');
   const ref=current=>({current});
@@ -185,22 +187,56 @@ test('reopening an approach after departure rejoins the course privately',async(
     room:{id:'g',revision:'r',meetup:true}},restoring:ref(false),ridingRef:ref(true),
     savingRouteRef:ref(false),navigating:false,navigationRevision:ref(1),finishingRideRef:ref(false),
     courseProgress:ref(new Map()),requestSocial:async()=>({revision:'r',route:{},started_at:'now'}),
-    rememberPinChoice:()=>{},openRoomRide:(id,plan,pin,approach)=>events.push([id,plan.my_status,pin,approach])};
-  await Function(...Object.keys(ctx),extract(app,'  const resumeNavigation =','  const changeMeetupSharing')+
+    openRoomRide:(id,plan,approach)=>events.push([id,plan.my_status,approach])};
+  await Function(...Object.keys(ctx),extract(app,'  const resumeNavigation =','  const groupPinStatus')+
     'return resumeNavigation();')(...Object.values(ctx));
-  assert.deepEqual(events,[['g','riding',false,false]]);
+  assert.deepEqual(events,[['g','riding',false]]);
 });
 
-test('a fresh fix checks into the lobby automatically and pin privacy follows the rider',()=>{
+test('a joined ride publishes near the meetup and an idle preview cannot publish',()=>{
   const update=Function(groups.slice(groups.indexOf('function groupUpdate('),groups.indexOf('export function useRoomRide'))+'return groupUpdate')();
-  const ride={phase:'en_route',share:true,distance:p=>Math.abs(p[0])*100000,route:{waypoints:[[0,0]]}};
+  const ride={phase:'en_route',distance:p=>Math.abs(p[0])*100000,route:{waypoints:[[0,0]]}};
   const fix={point:[.0003,0],timestamp:200,accuracy:7};
   const check=(r,f=fix)=>update(r,f,210,65);
   assert.deepEqual(check(ride),{phase:'arrived',lobby:true,private:false,lon:.0003,lat:0,near_meetup:true});
-  assert.deepEqual(check({...ride,share:false}),{phase:'arrived',lobby:true,private:true});
+  assert.deepEqual(check({...ride,viewOnly:true}),{});
   assert.equal(check(ride,{...fix,accuracy:100}).phase,'en_route');
   assert.equal(check(ride,{...fix,point:[.006,0]}).lon,undefined);
   assert.equal(check({...ride,phase:'riding'},{...fix,point:[.006,0]}).lon,.006);
   assert.equal(check({...ride,phase:'arrived'},{...fix,point:[.00065,0]}).phase,'arrived');
   assert.equal(update(ride,fix,9000).lon,undefined);
+});
+
+test('group location is independent of encounters and only explicit joins create active sessions', async()=>{
+  const outputs=[];
+  const state={currentState:'active',addEventListener:()=>({remove(){}})};
+  let cleanup;
+  const useRoom=Function('useRef','useEffect','useState','AppState','pinPhotos',
+    extract(groups,'function groupUpdate(','export function riderPhase').replace('export function','function')+
+    'return useRoomRide')(current=>({current}),fn=>{cleanup=fn()},()=>[null,()=>{}],state,pinPhotos);
+  const publish = async (phase,blocked,point,accuracy=4) => {
+    const member={id:'g',revision:'r',phase,route:{waypoints:[[153,-27]]},distance:p=>Math.abs(p[0]-153)*100000};
+    const location={current:{point,accuracy,timestamp:Date.now(),speed:5,heading:53},blocked};
+    try {
+      useRoom(async(action,payload)=>{if(action==='room:sync') outputs.push(payload);return {pins:[]}},
+        member,true,location,100);
+      await new Promise(resolve=>setImmediate(resolve));
+    } finally { cleanup(); }
+    return outputs.at(-1);
+  };
+  const near=await publish('en_route',false,[153.004,-27]);
+  assert.equal(near.near_meetup,true);
+  assert.equal(near.lon,153.004);
+  const far=await publish('en_route',false,[153.00499,-27],10);
+  assert(!('lon' in far));
+  const active=await publish('riding',false,[153.02,-27]);
+  assert.equal(active.lon,153.02);
+  for (const phase of ['en_route','arrived','riding']) {
+    const hidden=await publish(phase,true,[153.0001,-27]);
+    assert.equal(hidden.private,true);
+    for(const key of ['lon','lat','bearing','moving','near_meetup','eta']) assert(!(key in hidden));
+  }
+  assert.equal((await publish('riding',false,[153.03,-27])).lon,153.03);
+  assert.doesNotMatch(groups+app,/changeMeetupSharing|pinEnabled|setPinEnabled|Stop sharing with group|Share live location with riders/);
+  assert.match(groups,/rideTools\.encounterControl/);
 });

@@ -105,6 +105,11 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   assert.deepEqual(await query(`select * from ${receipt}`),[]);
   await me(0);
   assert.deepEqual(await query(`select * from ${receipt}`),[row]);
+  const [updatedTerms] = await receiptInsert(ids[0], '2026-12-29.2');
+  assert.equal(updatedTerms.version, '2026-12-29.2');
+  assert.deepEqual(await query(`select * from ${receipt} order by version`), [row, updatedTerms]);
+  await assert.rejects(receiptInsert(ids[0], '2026-12-29.2'), /duplicate key/);
+  await assert.rejects(receiptInsert(ids[1], '2026-12-29.2'), /row-level security/);
   step='permission boundaries, legacy clients and offline awards';
   const extras=(op,ids)=>call('rider_extras',op,{ids});
   assert.deepEqual(await extras('achievements',[0,0,17,32,34,77]),[0,17]);

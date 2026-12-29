@@ -57,7 +57,7 @@
   ],
   [
     "p",
-    "Ghost Mode controls friend sharing. A new group plan has a separate Share live location switch that starts on. Review it before starting. Riders who join the ride can see a shared pin near the meetup and during riding or catch-up, including with the screen locked when permitted. Group status and an approximate ETA can be shared with the group when the pin is off."
+    "Ghost Mode controls friend sharing. Joining or rejoining a group ride automatically shares your pin with participants within 500 metres of the meetup and during the ride or catch-up, even in Ghost Mode. Privacy zones still hide your pin. With permission, sharing can continue with the screen locked. Group members may see your ride status and approximate arrival time. End or leave the ride to stop group updates. Ending directions alone during the ride does not stop sharing."
   ],
   [
     "p",
