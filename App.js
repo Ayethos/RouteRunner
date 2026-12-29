@@ -780,6 +780,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const archiveRows = useRef([]);
   const [nextExpiry, setNextExpiry] = useState(null);
   const [endOptions, setEndOptions] = useState(false);
+  const [savingRide, setSavingRide] = useState(false);
   const publishArchive = list => {
     const { history, deleted, expired } = partitionRides(list);
     archiveRows.current=list;
@@ -2481,10 +2482,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   // asking for agreement. Never start another trip under that exception.
   useEffect(() => {
     if (finishRecovery && recoveryComplete && !riding && !ridingRef.current && !interrupted &&
-        !pendingRideSave && !libraryView && !finishingRideRef.current && !recoveryFailed) {
+        !savingRide && !pendingRideSave && !libraryView && !finishingRideRef.current && !recoveryFailed) {
       finishRecovery();
     }
-  }, [finishRecovery, recoveryComplete, riding, interrupted, pendingRideSave, libraryView, recoveryFailed]);
+  }, [finishRecovery, recoveryComplete, riding, interrupted, savingRide, pendingRideSave, libraryView, recoveryFailed]);
 
   const startRide = async () => {
     if (finishRecovery) {
@@ -2619,37 +2620,53 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       setPendingRideSave(null);
     } catch {
       Alert.alert('Ride could not be saved', 'Your recap is still available. Tap Retry save to try again.');
+    }
+  };
+
+  // The ref guards rapid taps synchronously. The state drives the map UI.
+  const runRideFinish = async (finish) => {
+    if (finishingRideRef.current) return;
+    finishingRideRef.current = true;
+    setSavingRide(true);
+    try {
+      await finish();
     } finally {
       finishingRideRef.current = false;
+      setSavingRide(false);
     }
   };
 
   const retryRideSave = () => {
-    if (!pendingRideSave || finishingRideRef.current) return;
-    finishingRideRef.current = true;
-    void saveFinishedRide(pendingRideSave);
+    if (pendingRideSave) return runRideFinish(() => saveFinishedRide(pendingRideSave));
   };
 
   const endRide = async (discard = false) => {
     setEndOptions(false);
-    if (!ridingRef.current || finishingRideRef.current) return;
-    finishingRideRef.current = true;
-    try {
-      if (backgroundRideRef.current) {
-        if (await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
-          await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
+    if (!ridingRef.current) return;
+    return runRideFinish(async () => {
+      try {
+        await finishRecording(discard);
+      } catch {
+        // A failure before the summary was made must leave a way to retry.
+        // The active ride journal is still intact until saveFinishedRide succeeds.
+        if (!ridingRef.current) {
+          setRiding(false);
+          setInterrupted(true);
+        } else if (backgroundRideRef.current && !(await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(()=>true))) {
+          backgroundRideRef.current=false;
         }
+        Alert.alert('Could not finish ride', 'Keep JOYRYDE open and try ending the ride again.');
       }
-      await drainBackground();
-    } catch {
-      finishingRideRef.current = false;
-      // Keep foreground recording available if the final read failed after a successful stop.
-      if (backgroundRideRef.current && !(await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(()=>true))) {
-        backgroundRideRef.current=false;
+    });
+  };
+
+  const finishRecording = async (discard) => {
+    if (backgroundRideRef.current) {
+      if (await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) {
+        await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
       }
-      Alert.alert('Could not finish ride', 'Keep JOYRYDE open and try ending the ride again.');
-      return;
     }
+    await drainBackground();
     persistForeground();
     backgroundRideRef.current = false;
     setRecordingNotice(null);
@@ -3940,7 +3957,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     }
     if (roomRouteTarget) returnToRouteRoom(roomRouteTarget);
   };
-  const mapBack = libraryView || addressPlanner || stopSearch ? null
+  const showEndOptions = riding && endOptions && !savingRide;
+  const mapBack = interrupted || savingRide ? () => {}
+    : showEndOptions ? () => setEndOptions(false)
+    : libraryView || addressPlanner || stopSearch ? null
     : selectedFriendPin ? () => setSelectedFriendId(null)
     : selectedRide ? returnToRideRecap : routePreview ? closePreview
     : null;
@@ -4256,7 +4276,14 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       </View>
 
       {/* Top row */}
-      <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}
+        importantForAccessibility={interrupted || showEndOptions ? 'no-hide-descendants' : 'auto'}>
+        {savingRide ? (
+          <View pointerEvents="none" style={styles.rideSaving} accessibilityLiveRegion="polite">
+            <ActivityIndicator color={PINK} />
+            <Text style={styles.rowTitle}>Saving ride…</Text>
+          </View>
+        ) : <>
         {waitingRoom ? null : navigation ? (
           <NavigationPanel guidance={guidance} navigation={navigation} rerouteStatus={rerouteStatus} onEnd={endGuidance} leaveLobby={roomRide?.phase === 'en_route'} onAddStop={openStopSearch} onLocate={locateRider} following={follow} />
         ) : (
@@ -4569,9 +4596,12 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         {drawing && (
           <Text style={styles.hint}>{roomRouteTarget ? (draft.length < 2 ? 'Tap the meetup, then stops and finish' : 'First pin is the meetup · All '+draft.length+' pins visible to group') : draft.length ? `${draft.length}/12 waypoints` : 'Tap the map to add at least two waypoints'}</Text>
         )}
+        </>}
       </SafeAreaView>
-      <Modal transparent visible={interrupted} animationType="fade" onRequestClose={() => {}}>
-        <View style={styles.rideOptionsOverlay}>
+      {/* The recap opens a native modal. Keep both finish prompts in the map
+          hierarchy so iOS never has to present it during a modal dismissal. */}
+      {interrupted ? (
+        <View style={styles.rideOptionsOverlay} accessibilityViewIsModal onStartShouldSetResponder={() => true}>
           <View style={ui.card}>
             <Text style={ui.title}>Interrupted ride</Text>
             <Text style={ui.detail}>{formatDistance(statsRef.current.meters)} recovered. Sharing is off. Keep JOYRYDE open if you resume.</Text>
@@ -4579,9 +4609,8 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <Pill label="Save and finish" onPress={() => restoreRide(false)} />
           </View>
         </View>
-      </Modal>
-      <Modal visible={riding && endOptions} transparent animationType="fade" onRequestClose={()=>setEndOptions(false)}>
-        <View style={{flex:1,justifyContent:'flex-end',backgroundColor:'rgba(0,0,0,0.55)'}}>
+      ) : showEndOptions ? (
+        <View accessibilityViewIsModal onAccessibilityEscape={mapBack} style={styles.endOptionsOverlay}>
           <Pressable accessibilityLabel="Dismiss" style={StyleSheet.absoluteFill} onPress={()=>setEndOptions(false)} />
           <SafeAreaView style={{margin:16}}>
             <View accessibilityViewIsModal style={[styles.rideEndCard,{flex:0,width:'100%'}]}>
@@ -4590,7 +4619,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             </View>
           </SafeAreaView>
         </View>
-      </Modal>
+      ) : null}
       <Modal visible={Boolean(stopSearch)} transparent animationType="slide"
         onRequestClose={backStop}>
         <BackSurface onBack={backStop}>
@@ -7051,6 +7080,9 @@ const styles = StyleSheet.create({
   mapSearchTarget: { flex: 1, minWidth: 0, minHeight: 56, justifyContent: 'center', paddingHorizontal: 15 },
   searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
+  endOptionsOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' },
+  rideSaving: { alignSelf: 'center', marginTop: 'auto', marginBottom: 28, backgroundColor: PANEL,
+    flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 14, borderRadius: 20 },
   rideEndCard: { flex: 1, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: '#45404b', backgroundColor: '#17141b', gap: 8 },
   rideEndHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rideEndSpeed: { color: '#ded3df', fontSize: 14, fontWeight: '700' },
