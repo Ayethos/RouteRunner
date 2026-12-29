@@ -295,7 +295,9 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   const [refreshId, setRefresh] = useState(0);
   const [fresh, setFresh] = useState(false);
   const [inviting, setInviting] = useState(false);
-  const [starting, setStarting] = useState(null);
+  const [starting, setStarting] = useState(false);
+  const joinRequest = useRef(null);
+  useEffect(() => () => { joinRequest.current?.abort(); }, [roomId, section, revision]);
   const changeId = useRef(0);
   const currentRoom = useRef(roomId);
   currentRoom.current = roomId;
@@ -493,19 +495,30 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   const targets=viewerPins.filter(pin=>!pin.stale && attendance.some(r=>!r.self && r.handle===pin.handle && r.status==='riding' && r.active));
   const confirmTarget=pin=>Alert.alert('Catch up to @'+pin.handle+'?',
     'Directions update towards the rider along the shared route. '+(share?'Your live pin will be shared.':'Your pin stays hidden.'),[
-    {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>act(null,null,()=>rideTools.catchUp(roomId,details,share,pin))}]);
-  const start = async (viaMeetup = false) => {
-    if (writing.current) return;
+    {text:'Cancel',style:'cancel'},{text:'Get directions',onPress:()=>start(false,pin)}]);
+  const start = async (viaMeetup = false, target = null) => {
+    if (writing.current || joinRequest.current) return;
+    const controller = new AbortController();
+    joinRequest.current = controller;
     setStarting(true);
-    await act('dashboard', { room: roomId }, async latest => {
-      if (latest.revision !== revision) {
-        setDetails({ ...latest, sent: Date.now() });
-        setError('The plan changed. Check the new details before starting.');
-        return;
-      }
-      await onStart(roomId, latest, share, viaMeetup);
-    });
-    setStarting(null);
+    try {
+      await act(null, null, () => rideTools.withGps(async cancelled => {
+        // Read the latest plan *after* acquiring GPS. The host may have
+        // launched the ride or changed the route while we were waiting.
+        const latest = await request('room:dashboard', { room: roomId });
+        if (cancelled()) return;
+        if (latest.revision !== revision) {
+          setDetails({ ...latest, sent: Date.now() });
+          setError('The plan changed. Check the new details before starting.');
+          return;
+        }
+        if (target) await rideTools.catchUp(roomId, latest, share, target, cancelled);
+        else await onStart(roomId, latest, share, viaMeetup, cancelled);
+      }, controller.signal));
+    } finally {
+      joinRequest.current = null;
+      setStarting(false);
+    }
   };
   const chooseRoute = section === 'Ride' && (!route || picker === 'route') && <>
     <View style={styles.card}>
@@ -519,7 +532,7 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
   </>;
   const visibleGroups = (groups ?? []).filter(group => invitation ? group.id===invitation.id : Boolean(group.archived)===archive)
     .sort((a, b) => Number(a.accepted) - Number(b.accepted) || (unread[b.id] || 0) - (unread[a.id] || 0));
-  useNestedBack(backRef, busy ? () => {} : selectedMember ? () => setSelectedMember(null)
+  useNestedBack(backRef, starting ? () => joinRequest.current?.abort() : busy ? () => {} : selectedMember ? () => setSelectedMember(null)
     : section === 'Ride' && preview ? () => setPreview(null) : section === 'Ride' && picker ? cancelEdit
     : section === 'Members' && inviting ? () => setInviting(false)
     : section === 'Ride' && manage ? () => setManage(false)
@@ -641,7 +654,9 @@ export function RidingGroups({ accountId, backRef, request, friends, routes, roo
             </View>
             <Text style={styles.note}>{share ? 'Only riders who join this ride can see your pin within 500 m of the meetup and during the ride, including catch-up. Works with the screen locked when permitted, even in Ghost Mode. Privacy zones still apply.'
               : 'Only your status and approximate ETA are shared.'}</Text>
-              <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>
+              {starting && rideTools.findingGps ? (
+                <Action label="Finding your location… Cancel" onPress={() => joinRequest.current?.abort()} />
+              ) : <Action primary label={starting?'Joining…':stage} disabled={busy || live.state === 'closed'} onPress={()=>start()}/>}
               {underway && targets.length>0 && <Action label={'Catch up to @'+targets[0].handle} disabled={busy} onPress={()=>confirmTarget(targets[0])}/>}
             </>}
             <View style={styles.row}>

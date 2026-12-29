@@ -89,6 +89,7 @@ export async function purgeRider(store, secure, files, id) {
     ...[
       'joyryde.route-push:',
       'verified-handle:v1:',
+      'joyryde.safety:',
       'joyryde.skipFriendPrompt:v1:',
       'joyryde.encounters:',
       'rider-dashboard:v1:',

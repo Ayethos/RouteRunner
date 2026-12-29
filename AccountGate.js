@@ -2,6 +2,7 @@ import {backupChanges,readBackup} from './rideStorage';
 import {releasePush,retryRemovals} from './pushRegistration';
 import {sweepChat} from './chatState';
 import PrivacyLink from './PrivacyLink';
+import SafetyGate from './SafetyGate';
 import {purgeRider} from './riderPrivacy';
 import { SignatureLaunch, StaticLaunch } from './SignatureLaunch';
 import {watchInbox} from './Inbox';
@@ -550,11 +551,13 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
 
   const enterGuestAfterSignOut = async () => {
     setEmail(''); setPassword(''); setRecoveryCode(''); setNeedsConfirmation(false);
-    setGuest(true);
+    // A rider who declined the notice returns to the welcome screen.
+    setGuest(accountOpen);
     setMode(null);
     setAccountOpen(false);
     setMessage('');
-    await AsyncStorage.setItem(GUEST_KEY, 'yes').catch(() => {});
+    if (accountOpen) await AsyncStorage.setItem(GUEST_KEY, 'yes').catch(() => {});
+    else await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
   };
 
   const openAccount = () => { setMode(null); setMessage(''); setAccountOpen(true); };
@@ -565,13 +568,13 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
     else { setPassword(''); setAccountOpen(false); }
   };
   useEffect(() => {
-    if (ready && !session?.user?.id) allowEntry();
-  }, [ready, session?.user?.id, allowEntry]);
-  const welcome = (
-    <BackSurface hardware onBack={accountOpen || mode ? goBack : null}>
+    if (ready && !session && !guest) allowEntry();
+  }, [ready, session, guest, allowEntry]);
+  const welcome = (returnToNotice) => (
+    <BackSurface hardware onBack={returnToNotice || (accountOpen || mode ? goBack : null)}>
     <SafeAreaView style={styles.screen}>
       {!session && <DiscoveryBackdrop />}
-      {(accountOpen || mode) && <BackButton disabled={busy} onPress={goBack} />}
+      {(returnToNotice || accountOpen || mode) && <BackButton disabled={busy} onPress={returnToNotice || goBack} />}
       <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Image source={require('./icon.png')} style={[styles.icon, !session && !mode && styles.heroIcon]} />
@@ -579,11 +582,17 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
           {session ? (
             <>
               <Text style={styles.detail}>{session.user?.email ?? 'Signed in'}</Text>
-              <Text style={styles.detail}>Sync merges unlocked road shapes and IDs with your account. Sync on each phone to get the latest map. Ride history stays on this phone.</Text>
-              <Action primary label="Sync unlocked roads" disabled={busy} onPress={() => syncRoads('sync')} />
-              <Action label="Restore unlocked roads" disabled={busy} onPress={() => syncRoads('restore')} />
+              {returnToNotice ? (
+                <Action primary disabled={busy} label="Review safety notice" onPress={returnToNotice} />
+              ) : (
+                <>
+                  <Text style={styles.detail}>Sync merges unlocked road shapes and IDs with your account. Sync on each phone to get the latest map. Ride history stays on this phone.</Text>
+                  <Action primary label="Sync unlocked roads" disabled={busy} onPress={() => syncRoads('sync')} />
+                  <Action label="Restore unlocked roads" disabled={busy} onPress={() => syncRoads('restore')} />
+                </>
+              )}
               {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
-              <Text style={styles.detail}>Use Friends and Routes to connect with riders and share plans.</Text>
+              {!returnToNotice && <Text style={styles.detail}>Use Friends and Routes to connect with riders and share plans.</Text>}
               <Action label={busy ? 'Signing out…' : 'Sign out'} disabled={busy} onPress={signOut} />
               <Action destructive label="Delete account" disabled={busy} onPress={confirmDelete} />
             </>
@@ -636,9 +645,6 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
               {!accountOpen && mode && <Action disabled={busy} label="Try JOYRYDE as a guest" onPress={enterAsGuest} />}
             </>
           )}
-          {(!session && mode !== 'reset' && mode !== 'forgot') && (
-            <Text style={styles.detail}>By using JOYRYDE you agree to the Terms of Use.</Text>
-          )}
           <PrivacyLink />
         </ScrollView>
       </KeyboardAvoidingView>
@@ -646,19 +652,24 @@ function AccountContent({ children, backupActions, allowEntry, showLaunch }) {
     </BackSurface>
   );
   if (!ready) return null;
-  if (!guest && !session) return welcome;
-  if (session?.user?.id) {
-    return (
-      <RequiredHandle allowEntry={allowEntry} showLaunch={showLaunch} key={session.user.id} accountId={session.user.id} requestHandle={requestHandle}>
-        {children(openAccount, session.user.id, requestHandle, requestSocial)}
-        {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
-      </RequiredHandle>
-    );
-  }
+  if (!guest && !session) return welcome();
+  const leaveGuest = () => {
+    setGuest(false);
+    setAccountOpen(false);
+    selectMode(null);
+    void AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
+  };
   return (
     <>
-      {children(openAccount, session?.user?.id ?? null, requestHandle, requestSocial)}
-      {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome}</View>}
+      <SafetyGate key={user ?? 'guest'} user={user ?? null} request={accountData}
+        account={welcome} onGuestExit={leaveGuest} allowEntry={allowEntry} showLaunch={showLaunch}>
+        {finishRecovery => user ? (
+          <RequiredHandle allowEntry={allowEntry} showLaunch={showLaunch} accountId={user} requestHandle={requestHandle}>
+            {children(openAccount, user, requestHandle, requestSocial, finishRecovery)}
+          </RequiredHandle>
+        ) : children(openAccount, null, requestHandle, requestSocial, finishRecovery)}
+      </SafetyGate>
+      {accountOpen && <View style={styles.accountOverlay} accessibilityViewIsModal>{welcome()}</View>}
     </>
   );
 }

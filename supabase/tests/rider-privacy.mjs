@@ -83,6 +83,29 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   step='permission boundaries, legacy clients and offline awards';
   await me(0);
   await sql("grant usage on schema auth to authenticated; set role authenticated");
+  step='safety receipts';
+  const receipt = 'public.rider_safety_acceptances';
+  const receiptInsert = (user, version = '2026-12-29.1') => query(
+    `insert into ${receipt}(user_id, version) values($1, $2) returning *`, [user, version]);
+  for (const action of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+    const [permissions] = await query("select has_any_column_privilege('anon',$1,'SELECT,INSERT,UPDATE') cols,has_table_privilege('anon',$1,$2) tbl", [receipt,action]);
+    assert.deepEqual(permissions,{cols:false,tbl:false});
+  }
+  await assert.rejects(receiptInsert(ids[1]), /row-level security/);
+  await assert.rejects(receiptInsert(ids[0], 'unissued'), /check constraint/);
+  await assert.rejects(sql(`insert into ${receipt} values(auth.uid(),'2026-12-29.1',now())`), /permission denied/);
+  const [row] = await receiptInsert(ids[0]);
+  assert.equal(row.user_id,ids[0]);
+  assert.equal(row.version,'2026-12-29.1');
+  assert.ok(row.accepted_at);
+  await assert.rejects(receiptInsert(ids[0]), /duplicate key/);
+  await assert.rejects(sql(`update ${receipt} set accepted_at=now()`), /permission denied/);
+  await assert.rejects(sql(`delete from ${receipt}`), /permission denied/);
+  await me(1);
+  assert.deepEqual(await query(`select * from ${receipt}`),[]);
+  await me(0);
+  assert.deepEqual(await query(`select * from ${receipt}`),[row]);
+  step='permission boundaries, legacy clients and offline awards';
   const extras=(op,ids)=>call('rider_extras',op,{ids});
   assert.deepEqual(await extras('achievements',[0,0,17,32,34,77]),[0,17]);
   assert.deepEqual(await extras('award_status',[0]),{ids:[0,17],verified:[]});
@@ -357,6 +380,7 @@ create table deliveries(payload jsonb);create schema net;create schema extension
   });
   step = 'erase';
   await sql("delete from auth.users where id='" + ids[0] + "'");
+  assert.deepEqual(await query(`select * from ${receipt}`),[]);
   const packet = await room('plus:thread', { room: g });
   assert(!packet.pin);
   assert.deepEqual(
