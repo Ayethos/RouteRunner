@@ -12,6 +12,7 @@ import { acceptedFriends, roadXP, creditVerified, rideRoads } from './riderStats
 import { groupRoutePost, underway, launchDelay, passedStop, locateOnRoute, validCheckpoint, launchMode, resumeStops, centreCrop, moveCrop } from './rideFlow';
 import { rideZoom, rideCameraTimer, returnDelay, courseHeading } from './rideCamera';
 import {Extras,Favourites,Rewards,useRideRewards,useProgression,useExperience} from './Experience';
+import { FinishProgress, RankUp } from './RideProgress';
 import {pauseSample} from './experienceData';
 import {Composer,useReminders,refreshReminders} from './Activity';
 import SideMenu, { useAwardBadge } from './SideMenu';
@@ -20,7 +21,7 @@ import {ArchiveFilters,filtered} from './RideArchive';
 import {stopsForRide} from './rideTrends';
 import {useSummaries} from './Inbox';
 import {Tool,Icon,Preview,useGuidance} from './RideControls';
-import { fc, routeShape, routeTiles, routeZoomBand } from './routeRendering';
+import { fc, routeShape, routeTiles, routeZoomBand, privacyStyles, unlockPink } from './routeRendering';
 import {Results} from './GroupTools';
 import { useInvite, useGroupMap, RiderMarkers, RiderFace } from './GroupMap';
 import RiderAvatar from './RiderAvatar';
@@ -814,11 +815,13 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const [mapStyles, setMapStyles] = useState(null);
   const theme = mapTheme ?? 'light';
   const lightMap = theme === 'light';
+  const zoneStyle = privacyStyles[theme];
   const themedStyle = mapStyles?.[theme];
   const [simplifiedStyleFailed, setSimplifiedStyleFailed] = useState(false);
   const [styleAttempt, setStyleAttempt] = useState(0);
   const [rideMenu, setRideMenu] = useState(null);
   const [recapRide, setRecapRide] = useState(null);
+  const [freshRecapKey, setFreshRecapKey] = useState(null);
   const [shareRide, setShareRide] = useState(null);
   const [selectedRide, setSelectedRide] = useState(null);
   const [follow, setFollow] = useState(true);
@@ -2563,6 +2566,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       setShareRide(null);
       setRideMenu(null);
       if (summary.deletedAt == null) {
+        setFreshRecapKey(Number.isFinite(summary.roadsStart ?? summary.xpStart) ? rideKey(summary) : null);
         setRecapRide(summary);
         setLibraryView('rides');
       } else {
@@ -4103,15 +4107,16 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           defaultSettings={{ centerCoordinate: startupLocation ?? [0, 0], zoomLevel: startupLocation ? 13 : 0 }}
         />
 
-        {/* Unlocked roads use a contrasting trail color for each map theme. */}
+        {/* Keep private circles beneath the roads and navigation line. */}
         <MapLibreGL.ShapeSource {...routeTiles} id="local-privacy-zones" shape={zoneShape}>
-          <MapLibreGL.FillLayer id="privacy-zone-fill" style={{ fillColor: '#000000', fillOpacity: 0.24 }} />
-          <MapLibreGL.LineLayer id="privacy-zone-edge" style={{ lineColor: '#000000', lineOpacity: 0.5, lineWidth: 1.5 }} />
+          <MapLibreGL.FillLayer id="privacy-zone-fill" style={zoneStyle.fill} />
+          <MapLibreGL.LineLayer id="privacy-zone-casing" style={zoneStyle.casing} />
+          <MapLibreGL.LineLayer id="privacy-zone-edge" style={zoneStyle.edge} />
         </MapLibreGL.ShapeSource>
         {riding && discoveryChoice === true && showDiscoveredRoads !== false && !selectedRide && (
           <MapLibreGL.ShapeSource id="live-discovery-trail" shape={fc(liveDiscoveryLines)}>
             <MapLibreGL.LineLayer id="live-discovery-core" style={{
-              lineColor: prefs.colour, lineOpacity: 0.82, lineCap: 'round', lineJoin: 'round',
+              lineColor: unlockPink, lineOpacity: 0.82, lineCap: 'round', lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 7],
             }} />
           </MapLibreGL.ShapeSource>
@@ -4126,7 +4131,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           <MapLibreGL.LineLayer
             id="trail-core"
             style={{
-              lineColor: prefs.colour,
+              lineColor: unlockPink,
               lineCap: 'round',
               lineJoin: 'round',
               lineWidth: ['interpolate', ['linear'], ['zoom'], 10, 2, 16, 9],
@@ -4741,7 +4746,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           {['routes', 'chooseGroupRoute', 'shareRoute', 'groupRide'].includes(libraryView) && <FrostedBackdrop tintStyle={styles.friendsTint} />}
           {libraryView !== 'friends' && <View style={styles.libraryHeader}>
             <BackButton onPress={backLibrary} />
-            <Text accessibilityRole="header" style={styles.libraryTitle}>{libraryView === 'deleted' ? 'Deleted rides' : libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'profileEdit' ? 'Edit profile' : accountId && libraryView === 'profile' ? 'Profile' : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
+            <Text accessibilityRole="header" style={styles.libraryTitle}>{libraryView === 'deleted' ? 'Deleted rides' : libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'profileEdit' ? 'Edit profile' : accountId && libraryView === 'profile' ? (profileTab === 'Awards' ? 'Achievements' : 'Profile') : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
 
           </View>}
           {libraryView === 'routes' && accountId && <View accessibilityRole="tablist" style={styles.routeTabs}>
@@ -4814,7 +4819,8 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
               {libraryView === 'profileRanks' && <RankLadder rank={rank} />}
             </>
           ) : recapRide ? (
-            <RideRecap verification={junctionRollout.current} coverageTick={coverageTick} verifying={discoveryChoice===true} returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
+            <RideRecap key={rideKey(recapRide)} fresh={freshRecapKey === rideKey(recapRide)} consume={setFreshRecapKey}
+              verification={junctionRollout.current} coverageTick={coverageTick} verifying={discoveryChoice===true} returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
               ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(rides.find(r=>rideKey(r)===rideKey(recapRide))??recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
           ) : libraryView === 'deleted' ? (
             <DeletedRideList rides={deletedRides} onRestore={restoreDeleted} />
@@ -5609,14 +5615,19 @@ function RankBadge({ rank, compact = false }) {
   );
 }
 
-function RankProgress({ rank }) {
+function RankProgress({ rank, filling = false }) {
   return (
     <View style={styles.rankProgress}>
-      <View style={styles.rankProgressTrack}>
-        <View style={[styles.rankProgressFill, { width: `${rank.progress * 100}%`, backgroundColor: rank.color }]} />
+      <View style={styles.rankProgressTrack} accessibilityRole="progressbar" accessibilityLabel={rank.name}
+        accessibilityValue={{min:0, max:100, now:Math.round(rank.progress * 100)}}>
+        <View style={[styles.rankProgressFill, { width: `${rank.progress * 100}%`, backgroundColor: rank.color }]}>
+          {filling && rank.next && rank.progress > 0.02 && <View style={styles.rankProgressTip}/>}
+        </View>
       </View>
       <Text style={styles.rankProgressText}>
-        <Text style={{color:rank.color}}>{rank.xp.toLocaleString()} XP</Text>{rank.next ? ` · ${(rank.next.xp - rank.xp).toLocaleString()} XP to ${rank.next.name}` : ' · Top rank'}
+        <Text style={{color:rank.color}}>{rank.xp.toLocaleString()} XP</Text>{!rank.next ? ' · Top rank'
+          : rank.progress >= 1 ? ` · Level ${rank.level} complete`
+          : ` · ${(rank.next.xp - rank.xp).toLocaleString()} XP to ${rank.next.name}`}
       </Text>
     </View>
   );
@@ -5881,18 +5892,21 @@ function QuickStory({ride,zones}){
    </View>
   </>
 }
-function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
+function RideRecap({ fresh, consume, verification, coverageTick, verifying, returnGroup, legacy,replan,pin,bikes,assign,zones,rides,owner,backRef, ride, onReplay, onShare, onDelete, onRename, previewStyle, mapStyle, rank, requestSocial }) {
   const [editing, setEditing] = useState(false);
   const {fontScale:recapScale,width:recapWidth}=useWindowDimensions();
   const stackStats=recapScale>1.24||recapWidth<350;
   const [page, setPage] = useState('summary');
   const rewards = useRideRewards(ride, rides, owner, legacy, rideRank);
-  const gained = rewards.end - rewards.start;
+  const [promotion, setPromotion] = useState(null);
+  useEffect(() => {
+    if (page !== 'summary' || editing) setPromotion(null);
+  }, [page, editing]);
   const roadCount=rideRoads(ride);
   const evidence=useMemo(()=>ride.junctionVerification?indexJunctionTrails(ride.unlockLines??[]):null,[ride.junctionVerification,ride.unlockLines]);
   const status=useMemo(()=>evidence?.size?coverageMessage(!verifying?'paused':coverageStatus(evidence.keys(),verification)):'',
     [evidence,verification,coverageTick,verifying]);
-  useNestedBack(backRef, editing ? () => { if (!saving) setEditing(false); }
+  useNestedBack(backRef, promotion ? () => setPromotion(null) : editing ? () => { if (!saving) setEditing(false); }
     : page !== 'summary' ? () => setPage('summary') : null);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -5949,6 +5963,7 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,
   );
 
   return (
+    <View style={{flex:1}}>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.recap}>
       <Reveal><View style={styles.recapHero}>
         <View style={styles.recapHeroHeader}>
@@ -5977,18 +5992,15 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,
             {new Date(ride.startedAt ?? ride.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
           </Text>
         </View>
-        <View style={{gap:5}}>
-          <View style={styles.recapEarnings} accessibilityLiveRegion="polite">
-            {ride.unlockCount!=null && Number.isFinite(roadCount) && <Text style={styles.recapRoads}>
-              +{roadCount.toLocaleString()} {ride.junctionVerification?'verified':'new'} road {roadCount===1?'section':'sections'}
-            </Text>}
-            {gained>0 && <Text style={[styles.recapXP,{color:rank.color}]}>+{gained.toLocaleString()} XP</Text>}
-          </View>
+        <FinishProgress key={editing ? 'editing' : 'display'} fresh={fresh} consume={consume}
+          rewards={rewards} rank={rank} onPromotion={setPromotion} Meter={RankProgress}
+          roads={ride.unlockCount != null && Number.isFinite(roadCount)
+            ? `+${roadCount.toLocaleString()} ${ride.junctionVerification ? 'verified' : 'new'} road ${roadCount===1 ? 'section' : 'sections'}`
+            : null}>
           {ride.discoveryPending ? <Text style={ui.detail}>Matching new roads…</Text>
             : ride.unlocksIncomplete ? <Text style={ui.detail}>Some roads could not be matched.</Text>
             : status ? <Text style={ui.detail}>{status}</Text> : null}
-          <RankProgress rank={rank}/>
-        </View>
+        </FinishProgress>
         {lines.length ? <Pressable accessibilityRole="button" accessibilityLabel="Open ride map and replay"
           disabled={editing} onPress={()=>setPage('map')} style={({pressed})=>({alignSelf:'center',opacity:pressed?0.75:1})}>
           <RecapMap lines={lines} paths={paths} mapStyle={previewStyle}/>
@@ -6009,6 +6021,10 @@ function RideRecap({ verification, coverageTick, verifying, returnGroup, legacy,
         <Text style={[ui.label,{color:ink.navigation}]}>Ride details &amp; options  ›</Text>
       </Pressable>
     </ScrollView>
+    {promotion && <RankUp key={promotion.rank.level} event={promotion} dismiss={setPromotion}>
+      <RankBadge rank={promotion.rank}/>
+    </RankUp>}
+    </View>
   );
 }
 
@@ -7057,9 +7073,6 @@ const styles = StyleSheet.create({
   rideMemoryPhoto: { width: '100%', aspectRatio: 4 / 3, borderRadius: 18, backgroundColor: '#222227' },
   recap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom:16, gap: 10 },
   recapHero: { ...ui.card, padding: 13, gap: 9, backgroundColor:'#211720', borderWidth:1, borderColor:'#463041' },
-  recapEarnings: {flexDirection:'row', alignItems:'center', justifyContent:'space-between',flexWrap:'wrap',gap:4},
-  recapXP: {fontWeight:'800',fontSize:16},
-  recapRoads: {color:ink.text,fontWeight:'700',fontSize:16},
   recapHeroHeader: { gap: 1 },
   rideTitlePencil: { color: '#c6c2cc', fontSize: 16, fontWeight: '400' },
   recapTitle: { color: '#fff', fontWeight: '800', fontSize: 25 },
@@ -7110,6 +7123,7 @@ const styles = StyleSheet.create({
   rankProgress: { alignSelf: 'stretch', gap: 6 },
   rankProgressTrack: { height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: '#4a4254' },
   rankProgressFill: { height: '100%' },
+  rankProgressTip: { position: 'absolute', right: 0, width: 3, height: '100%', backgroundColor: '#FFFFFF' },
   rankProgressText: { color: '#dbd5e0', fontSize: 13, textAlign: 'center' },
   profileHero: { alignItems: 'center', padding: 18, gap: 10, borderRadius: 22, backgroundColor: '#24202b', borderWidth: 1, borderColor: '#484052' },
   profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 16 },

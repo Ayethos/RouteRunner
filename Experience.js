@@ -6,14 +6,14 @@ import {
   ScrollView,
   Pressable,
   Alert,
-  AccessibilityInfo, AppState,
+  AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ink, ui, Reveal } from './Design';
 import { rideRoads, progression, rideRewards, summary } from './riderStats';
 import { Composer } from './Activity';
 
-const defaults = { areas: [], stars: [], colour: '#ff0a87', pause: false, power: false };
+const defaults = { areas: [], stars: [], pause: false, power: false };
 export function useExperience(owner) {
   const key = 'experience:v1:' + owner;
   const [state, set] = useState(null),
@@ -26,6 +26,7 @@ export function useExperience(owner) {
       .then((raw) => {
         if (alive) {
           ref.current = { ...defaults, ...JSON.parse(raw || '{}'), key };
+          delete ref.current.colour; // Retired map preference. Preserve all other saved settings.
           set(ref.current);
         }
       })
@@ -98,34 +99,6 @@ export function useProgression({owner, rides, legacy, roads, prefs, friendCount,
 export function Extras({ prefs, save, riding }) {
   return (
     <View style={ui.card}>
-      <Text style={ui.title}>Unlocked roads</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {Object.entries({
-          Pink: '#ff0a87',
-          Cyan: '#00c8ff',
-          Mint: '#00dd99',
-          Gold: '#ffac16',
-          Violet: '#995cff',
-        }).map(([name, colour]) => (
-          <Pressable
-            key={name}
-            accessibilityRole="button"
-            accessibilityLabel={name}
-            accessibilityState={{ selected: prefs.colour === colour }}
-            onPress={() => save({ colour })}
-            style={{
-              backgroundColor: colour,
-              borderRadius: 23,
-              width: 44,
-              height: 44,
-              justifyContent: 'center',
-              alignItems: 'center',
-            }}
-          >
-            <Text style={{ fontWeight: '900', fontSize: 19 }}>{prefs.colour === colour ? '✓' : ''}</Text>
-          </Pressable>
-        ))}
-      </View>
       {['pause', 'power'].map((k) => (
         <Pressable
           key={k}
@@ -168,30 +141,6 @@ export function Favourites({ prefs, star, go }) {
     </ScrollView>
   ) : null;
 }
-function Counter({ value, color }) {
-  const [n, set] = useState(value);
-  useEffect(() => {
-    set(value);
-    let alive = true,
-      t;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then((reduce) => {
-        if (reduce || !alive) return;
-        let start = Date.now();
-        t = setInterval(() => {
-          const k = Math.min(1, (Date.now() - start) / 850);
-          set(Math.round(value * (1 - (1 - k) ** 3)));
-          if (k === 1) clearInterval(t);
-        }, 32);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [value]);
-  return <Text style={{ fontSize: 26, color, fontWeight: '900' }}>+{n} XP</Text>;
-}
 export function useRideRewards(ride, rides, owner, legacy, rankOf) {
   return useMemo(() => {
     const before = rides.filter((r) => (r.startedAt ?? r.date) < (ride.startedAt ?? ride.date));
@@ -221,7 +170,7 @@ export function Rewards({ info, ride, request, rankColor }) {
     <View style={ui.card}>
       {Number.isFinite(start) && end > start && (
         <>
-          <Counter value={end - start} color={rankColor} />
+          <Text style={{ fontSize: 26, color: rankColor, fontWeight: '900' }}>+{(end - start).toLocaleString()} XP</Text>
           <Text style={ui.detail}>
             {roads.toLocaleString()} road XP{bonus>0 ? ' · '+bonus.toLocaleString()+' achievement XP' : ''}
           </Text>

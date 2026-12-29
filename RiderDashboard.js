@@ -241,15 +241,29 @@ function Month({ stats }) {
 function Collection({ rank }) {
   const [filter, choose] = useState('All');
   const list = rank.list;
-  const shown = list.filter(([, , n, goal]) => filter==='All' || (filter==='Earned')===(n>=goal))
-    .sort((a,b)=>Number(a[2]>=a[3])-Number(b[2]>=b[3]) || b[2]/b[3]-a[2]/a[3]);
+  const earnedCount = list.filter(([, , n, goal]) => n >= goal).length;
+  const shown = list.map(([name, description, value, goal, reward], id) => ({
+    name, description, value, goal, reward, id, earned: value >= goal,
+  })).filter(item => filter === 'All' || (filter === 'Earned') === item.earned)
+    .sort((a,b) => Number(a.earned) - Number(b.earned) || b.value / b.goal - a.value / a.goal);
   return (
     <View style={ui.card}>
-      <Text style={ui.title}>
-        Achievements · {list.filter(([, , v, n]) => v >= n).length} of {list.length}
-      </Text>
-      <Text style={ui.detail}><Text style={{color:rank.color}}>{rank.bonus.toLocaleString()} XP</Text> earned from achievements</Text>
-      <Text style={ui.detail}>Local awards count towards XP. Verified awards have matching group or friendship records.</Text>
+      <View style={s.row}>
+        <View style={s.grow}>
+          <Text style={s.metric} adjustsFontSizeToFit numberOfLines={1}>{earnedCount} / {list.length}</Text>
+          <Text style={s.small}>Badges earned</Text>
+        </View>
+        <View style={s.grow}>
+          <Text style={[s.metric, { color: rank.color }]} adjustsFontSizeToFit numberOfLines={1}>
+            {rank.bonus.toLocaleString()} XP
+          </Text>
+          <Text style={s.small}>From achievements</Text>
+        </View>
+      </View>
+      <View style={s.track} accessibilityRole="progressbar" accessibilityLabel="Badges earned"
+        accessibilityValue={{ min: 0, max: list.length, now: earnedCount }}>
+        <View style={{ height: 8, backgroundColor: rank.color, width: (list.length ? 100 * earnedCount / list.length : 0) + '%' }} />
+      </View>
       <View style={{flexDirection:'row',gap:8}}>
         {['All','Locked','Earned'].map(item=><Pressable key={item} accessibilityRole="button"
           accessibilityState={{selected:filter===item}} onPress={()=>choose(item)}
@@ -259,12 +273,11 @@ function Collection({ rank }) {
         </Pressable>)}
       </View>
       {!shown.length && <Text style={ui.detail}>{filter==='Earned'?'Complete your first ride to earn a badge.':'All achievements earned.'}</Text>}
-      {shown.map(([name, description, value, goal, reward]) => {
-        const earned = value >= goal;
-        const verified=rank.verified?.includes(list.findIndex(item=>item[0]===name));
+      {shown.map(({ name, description, value, goal, reward, earned, id }) => {
+        const verified = rank.verified?.includes(id);
         const colour = earned ? ink.live : ink.muted;
         return (
-          <View key={name} style={[s.row, s.divider]}>
+          <View key={id} style={[s.row, s.divider]}>
             <Svg width={36} height={44} viewBox="0 0 36 44">
               <Path d="M9 23L6 40L18 34L30 40L27 23" fill={ink.raised} stroke={colour} strokeWidth={2} />
               <Circle cx={18} cy={16} r={14} stroke={colour} strokeWidth={2} fill={ink.card} />
@@ -443,9 +456,10 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
   const { data, busy, save } = shelf;
   const stats = useMemo(() => summary(rides, owner, data?.legacy), [rides, owner, data?.legacy]);
   useNestedBack(tab === 'Garage' ? null : backRef, manage ? () => manageStars(false) : null);
-  if (shelf.error) return <StateCard title="Couldn’t load profile" retry={shelf.reload} />;
-  if (!profile || !data) return <StateCard title="Loading profile…" loading />;
-  const favourites = routes.filter((route) => data.stars.includes(route.id));
+  const achievements = tab === 'Awards';
+  if (shelf.error) return <StateCard title={achievements ? 'Couldn’t load achievements' : 'Couldn’t load profile'} retry={shelf.reload} />;
+  if (!data || (!achievements && !profile)) return <StateCard title={achievements ? 'Loading achievements…' : 'Loading profile…'} loading />;
+  const favourites = achievements ? [] : routes.filter((route) => data.stars.includes(route.id));
   const { total, records } = stats;
   return (
     <ScrollView
@@ -454,7 +468,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
     >
-      <View style={ui.card}>
+      {!achievements && <View style={ui.card}>
         <View style={s.row}>
           {avatar}
           <Pressable style={s.grow} accessibilityRole="button" onPress={onEdit}>
@@ -476,7 +490,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
           <Progress rank={rank} />
           {garageEnabled&&<Bike bike={data.bikes[0]}/>}
         </Pressable>
-      </View>
+      </View>}
       <View style={s.row} accessibilityRole="tablist">
         {(garageEnabled?['Stats','Awards','Garage']:['Stats','Awards']).map((item) => (
           <Pressable
@@ -493,7 +507,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
               scroll.current?.scrollTo?.({ y: 0, animated: false });
             }}
           >
-            <Text style={[ui.label, item === tab && { color: ink.onAccent }]}>{item}</Text>
+            <Text style={[ui.label, item === tab && { color: ink.onAccent }]}>{item === 'Awards' ? 'Achievements' : item}</Text>
           </Pressable>
         ))}
       </View>
@@ -507,11 +521,8 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
         />
       ) : (
         <>
-          {tab === 'Awards' ? (
-            <>
-              <InsightsPanel stats={stats} rank={rank} request={request} collection />
-              <Collection rank={rank} />
-            </>
+          {achievements ? (
+            <Collection rank={rank} />
           ) : (
             <>
               <View style={s.grid}>
@@ -564,6 +575,7 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
                 </Pressable>
               )}
               <InsightsPanel stats={stats} rank={rank} zones={zones} />
+              <InsightsPanel stats={stats} rank={rank} request={request} collection />
               <View style={ui.card}>
                 <View style={s.row}>
                   <Text style={[ui.title, s.grow]}>Favourite routes</Text>
@@ -598,9 +610,9 @@ export default function RiderDashboard({request, initialTab = 'Stats', onTab,
               <Month stats={stats} />
             </>
           )}
-          <Text style={s.small}>
-            Ride stats use saved history on this device. Earned badges stay unlocked even if you delete a ride.
-          </Text>
+          <Text style={s.small}>{achievements
+            ? 'Local and verified badges both earn XP. Earned badges stay unlocked even if you delete a ride.'
+            : 'Ride stats use saved history on this device.'}</Text>
         </>
       )}
     </ScrollView>

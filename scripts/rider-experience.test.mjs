@@ -142,3 +142,15 @@ test('Hiding circles leaves the same zone protected and removes all overlay data
   assert.ok(hidden(zones, zones[0].point));
   assert.equal(zoneOverlay(zones, true).features.length, 1);
 });
+
+test('unlocks use neon pink, with a translucent high-contrast privacy boundary on dark maps', async () => {
+  const {privacyStyles: {light, dark}, unlockPink} = await import(uri(await source('routeRendering')));
+  assert.equal(unlockPink, '#FF0A87');
+  assert.deepEqual(light.fill, {fillColor:'#000000', fillOpacity:0.24});
+  assert.ok(dark.fill.fillOpacity > 0 && dark.fill.fillOpacity < .3);
+  assert.ok(dark.casing.lineWidth > dark.edge.lineWidth && dark.edge.lineWidth > light.edge.lineWidth);
+  assert.ok(dark.edge.lineOpacity > .9 && dark.casing.lineOpacity > .8);
+  const channels = hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16));
+  assert.ok(channels(dark.edge.lineColor).every(c => c > 200));
+  assert.ok(channels(dark.casing.lineColor).every(c => c < 40));
+});

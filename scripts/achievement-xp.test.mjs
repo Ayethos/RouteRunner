@@ -61,3 +61,53 @@ test('friend quests count unique accepted friends and award each tier only once'
     assert.equal(progression(stats([]),0,rank.ids,n).xp,bonus);
   }
 });
+
+const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+const ranks = moduleUrl(await readFile(new URL('../mapRiders.js', import.meta.url)));
+const { rideRank, ROAD_RANKS } = await import(ranks);
+const motion = await readFile(new URL('../xpMotion.js', import.meta.url), 'utf8');
+const { xpMotion } = await import(moduleUrl(motion.replace('./mapRiders', ranks)));
+
+test('the recap counts road and achievement XP once and fills the old bar before an exact promotion', () => {
+  const reward = rideRewards({...first, roadsStart:99, roadsEnd:100}, stats([]), stats([first]));
+  const { duration, frame } = xpMotion(reward.start, reward.end);
+  assert.deepEqual(frame(0), rideRank(148));
+  assert.equal(frame(duration * .9).progress, 1);
+  assert.equal(frame(duration * .9).level, 2);
+  assert.deepEqual(frame(duration), rideRank(300));
+  assert.equal(frame(duration).xp - frame(0).xp, reward.roads + reward.bonus);
+});
+
+test('the new bar continues with overflow XP, and late credits can resume mid-fill', () => {
+  const { duration, frame } = xpMotion(95, 135);
+  assert.equal(frame(duration * .45).progress, 1);
+  assert.deepEqual(frame(duration * .5), rideRank(100));
+  const partial = frame(duration * .75);
+  assert.ok(partial.progress > 0 && partial.progress < .175);
+  assert.equal(partial.color, rideRank(100).color);
+  const rest = xpMotion(partial.xp, 152);
+  assert.equal(rest.frame(0).xp, partial.xp);
+  assert.deepEqual(rest.frame(rest.duration), rideRank(152));
+});
+
+test('multiple promotions stay quick and monotonic including the top rank', () => {
+  const { duration, frame } = xpMotion(0, 15100);
+  assert.ok(duration <= 1400);
+  const levels = new Set();
+  let prev = 0;
+  for (let time=0; time<=duration; time++) {
+    const rank = frame(time);
+    levels.add(rank.level);
+    assert.ok(rank.progress >= 0 && rank.progress <= 1 && rank.xp >= prev);
+    prev = rank.xp;
+  }
+  assert.equal(levels.size, ROAD_RANKS.length);
+  assert.deepEqual(frame(duration + 1), rideRank(15100));
+  assert.equal(xpMotion(15100, 15150).frame(400).progress, 1);
+});
+
+test('no animation on zero, invalid or negative gains', () => {
+  for (const [from, to] of [[42,42],[11,10],[undefined,10],[-1,5],[1,NaN],[1,Infinity]]) {
+    assert.equal(xpMotion(from,to), null);
+  }
+});
