@@ -9,13 +9,7 @@ const { ROAD_RANKS, rideRank, cardRank, riderInitials, pinPhotos, markerOffsets 
 test('each rank has one distinct colour, shared by profile, card and map at each XP boundary', () => {
   const colours = ROAD_RANKS.map(r => r.color.toUpperCase());
   assert.equal(new Set(colours).size, 12);
-  assert.equal(colours[0], '#FFFFFF');
   assert.deepEqual(colours.slice(-3), ['#D58A50', '#C0CAD8', '#FFD34F']);
-  const luminance = colour => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
-    const channel = parseInt(colour.slice(i * 2 + 1, i * 2 + 3), 16) / 255;
-    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
-  }, 0);
-  for (let i = 1; i < 9; i++) assert(luminance(colours[i]) < luminance(colours[i - 1]));
   const xp = [0, 100, 300, 650, 1150, 1850, 2800, 4100, 5800, 8000, 11000, 15000];
   xp.forEach((threshold, i) => {
     assert.equal(rideRank(threshold).level, i + 1);
@@ -24,6 +18,24 @@ test('each rank has one distinct colour, shared by profile, card and map at each
   });
   assert.equal(cardRank({ rank_level: 99 }), null);
   assert.equal(rideRank(50000).progress, 1);
+});
+
+test('levels 1–9 step from green through yellow to red with readable rings and labels', () => {
+  const ramp = ROAD_RANKS.slice(0, 9).map(({ color }) =>
+    color.slice(1).match(/../g).map(hex => parseInt(hex, 16)));
+  const luminance = rgb => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const channel = rgb[i] / 255;
+    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const card = luminance([32, 32, 36]);
+  ramp.forEach(([r, g, b], i) => {
+    assert(b < 45 && Math.max(r, g) >= 240);
+    assert((luminance([r, g, b]) + 0.05) / (card + 0.05) >= 4.5);
+    if (i < 4) assert(g > r && ramp[i + 1][0] > r);
+    if (i === 4) assert(r >= 240 && g >= 240);
+    if (i > 4) assert(r > g && ramp[i - 1][1] > g);
+  });
+  assert(ramp[0][0] < 30 && ramp[8][1] < 65);
 });
 
 test('map initials come from the display name or an available handle', () => {

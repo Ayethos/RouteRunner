@@ -101,7 +101,7 @@ export const RiderFace = React.memo(function RiderFace({ pin, small = false }) {
   return (
     <View style={{
       width: size, height: size, borderRadius: size / 2, borderWidth: border,
-      borderColor: rank?.color ?? '#FFFFFF', backgroundColor: ink.canvas,
+      borderColor: rank?.color ?? '#8693AB', backgroundColor: ink.canvas,
       overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
     }}>
       <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: small ? 11 : 14 }} numberOfLines={1}>
