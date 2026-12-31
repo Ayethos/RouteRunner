@@ -128,3 +128,44 @@ export function combineFixes(
     locations: [...byTime.values()].sort((a, b) => a.timestamp - b.timestamp),
   };
 }
+
+// An archive commit and recorder cleanup are separate operations. Serialise
+// with account switches and recheck both slots before removing any GPS rows.
+export function clearSavedRecording(store, { owner, startedAt }) {
+  const operation = changes.then(async () => {
+    if (!owner || !Number.isFinite(startedAt)) throw Error('Invalid saved ride');
+    const pointers = [];
+    for (const key of slots) {
+      const raw = await store.getItem(key);
+      if (!raw) continue;
+      const row = JSON.parse(raw);
+      if (row?.owner !== owner || row.startedAt !== startedAt)
+        throw Error('Recording changed');
+      pointers.push([key, raw]);
+    }
+    if (!pointers.length) return;
+    const prefix = slots[0] + ':' + startedAt;
+    const journal = (await store.getAllKeys()).filter(key =>
+      key === prefix || key.startsWith(prefix + ':batch:') || key.startsWith(prefix + ':unlock:'));
+    // Preserve the pointers until cleanup succeeds, so startup can retry.
+    if (journal.length) await store.multiRemove(journal);
+    for (const [key, raw] of pointers) {
+      if (await store.getItem(key) !== raw) throw Error('Recording changed');
+      await store.removeItem(key);
+    }
+  });
+  changes = operation.catch(() => {});
+  return operation;
+}
+
+// A crash or failed cleanup can leave a draft alongside a completed ride.
+// Check its saved details too, including rides moved to Deleted rides.
+export async function archivedRecording(owner, raw, draft, readIndex, archive) {
+  const rows = [raw, draft].filter(Boolean).map(value => JSON.parse(value));
+  const id = rows[0]?.startedAt;
+  if (!Number.isFinite(id) || rows.some(r => r?.owner !== owner || r.startedAt !== id)) return null;
+  const summary = (await readIndex()).find(r => r.owner === owner && r.startedAt === id);
+  if (!summary) return null;
+  await archive.read([summary]);
+  return { owner, startedAt: id };
+}

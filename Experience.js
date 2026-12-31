@@ -151,10 +151,10 @@ export function useRideRewards(ride, rides, owner, legacy, rankOf) {
     const earned = reward.earned.map(([title,,,,xp])=>title+' · +'+xp+' XP');
     const records = [
       ['metres', 'Longest distance', ride.meters],
-      ['seconds', 'Longest ride', ride.seconds],
+      ['seconds', 'Longest duration', ride.seconds],
       ['unlocks', 'Most new sections', rideRoads(ride)],
     ]
-      .filter(([k, , n]) => prior.records[k] && n > prior.records[k].number)
+      .filter(([k, , n]) => prior.records[k] && Number.isFinite(n) && n > prior.records[k].number)
       .map(([, label]) => label);
     const promotion = Number.isFinite(ride.roadsStart ?? ride.xpStart) && end > start &&
       rankOf(end).level > rankOf(start).level ? rankOf(end) : null;

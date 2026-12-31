@@ -94,6 +94,7 @@ export async function purgeRider(store, secure, files, id) {
       'experience:v1:',
       'recent-places:v1:',
       'navigation:v1:',
+      'ride-diagnostics:v1:',
       'voice:',
       'tolls:',
       'rideCard:',

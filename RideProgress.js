@@ -6,7 +6,7 @@ import { xpMotion } from './xpMotion';
 
 // Only the small meter rerenders on animation frames. Keep the map, recap
 // and persistent XP calculation independent of this presentation.
-export function FinishProgress({ fresh, consume, rewards, rank, onPromotion, Meter, roads, children }) {
+export function FinishProgress({ fresh, consume, rewards, rank, onPromotion, promotionVisible, Meter, roads, children }) {
   const { start, end, promotion } = rewards;
   const [eligible] = useState(fresh);
   const [frame, setFrame] = useState(() => fresh && end > start ? rideRank(start) : null);
@@ -82,6 +82,50 @@ export function FinishProgress({ fresh, consume, rewards, rank, onPromotion, Met
       </View>
       {children}
       <Meter rank={display} filling={Boolean(frame)} />
+      {eligible && !!rewards.records?.length && (
+        <PersonalBests records={rewards.records} waiting={Boolean(frame || promotionVisible)} />
+      )}
+    </View>
+  );
+}
+
+// Keep the recap layout stable while XP fills. Only the star moves, once the
+// rank celebration is out of the way. Later road credits can add another best.
+function PersonalBests({ records, waiting }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  const announced = useRef(new Set());
+  const title = records.length === 1 ? 'Personal best' : records.length + ' personal bests';
+  useEffect(() => {
+    if (waiting || AppState.currentState !== 'active') return;
+    const added = records.filter(record => !announced.current.has(record));
+    if (!added.length) return;
+    let active = true;
+    const stop = () => {
+      active = false;
+      pulse.stopAnimation();
+      pulse.setValue(0);
+    };
+    const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', reduced => {
+      if (reduced) stop();
+    });
+    AccessibilityInfo.isReduceMotionEnabled().catch(() => true).then(reduced => {
+      if (!active || AppState.currentState !== 'active') return;
+      added.forEach(record => announced.current.add(record));
+      AccessibilityInfo.announceForAccessibilityWithOptions(
+        (added.length === 1 ? 'Personal best. ' : 'Personal bests. ') + added.join('. '), {queue:true},
+      );
+      if (!reduced) Animated.timing(pulse, {toValue:1, duration:460, useNativeDriver:true}).start();
+    });
+    return () => { motion.remove(); stop(); };
+  }, [records, waiting, pulse]);
+  return (
+    <View accessible accessibilityLabel={title + '. ' + records.join('. ')} style={s.bests}>
+      <Animated.View style={{transform:[{scale:pulse.interpolate({
+        inputRange:[0,0.4,1],outputRange:[1,1.32,1],
+      })}]}}>
+        <Text style={s.star}>★</Text>
+      </Animated.View>
+      <Text style={s.bestNames}><Text style={s.bestTitle}>{title}  </Text>{records.join(' · ')}</Text>
     </View>
   );
 }
@@ -151,6 +195,11 @@ const s = StyleSheet.create({
   row:{flexDirection:'row', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap', gap:4},
   xp:{fontWeight:'800', fontSize:16, fontVariant:['tabular-nums'], marginLeft:'auto'},
   roads:{color:ink.text, fontWeight:'700', fontSize:16},
+  bests:{flexDirection:'row', alignItems:'center', gap:9, paddingVertical:7, paddingHorizontal:11,
+    borderRadius:12, backgroundColor:'#322921'},
+  star:{color:'#FFD477', fontSize:19},
+  bestTitle:{color:'#FFD477', fontWeight:'800'},
+  bestNames:{flex:1, color:ink.text, fontSize:14, lineHeight:19, fontWeight:'600'},
   overlay:{...StyleSheet.absoluteFillObject, alignItems:'center', justifyContent:'center', paddingHorizontal:20},
   popup:{width:'100%', maxWidth:372, borderRadius:24, backgroundColor:'#15151C', borderWidth:1.5,
     shadowColor:'#000', shadowRadius:18, shadowOffset:{width:0,height:7}, shadowOpacity:0.6, elevation:9},

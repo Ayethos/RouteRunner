@@ -32,7 +32,9 @@ import {newTelemetry,sample,withinLeg,groupsAtFinish,exportZones,statsFor} from 
 import {ShareCard,Choices} from './ShareCard';
 import {shareReplay} from './replayGif';
 import RiderDashboard, { Star, useRiderShelf } from './RiderDashboard';
-import { pausedDuration, readBatches, reconcileRecorder, combineFixes } from './rideRecovery';
+import { pausedDuration, readBatches, reconcileRecorder, combineFixes, clearSavedRecording, archivedRecording } from './rideRecovery';
+import {rideDiagnostics} from './rideDiagnostics';
+import ReportProblem from './ReportProblem';
 import { ink, ui, BackButton, BackSurface, feedback, StateCard, Reveal, useNestedBack } from './Design';
 import { useZones, ZoneEditor } from './PrivacyZones';
 import { protectedPlan, publicLines } from './privacyGeometry';
@@ -819,6 +821,19 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const [rideMenu, setRideMenu] = useState(null);
   const [recapRide, setRecapRide] = useState(null);
   const [freshRecapKey, setFreshRecapKey] = useState(null);
+  // Recap navigation survives the one-shot XP animation and nested views.
+  const [finishedRecap,setFinishedRecap] = useState(null);
+  const [recentSave,setRecentSave] = useState(null);
+  const savedRide = recentSave && rides.find(row=>rideKey(row)===recentSave.key);
+  const autoRecap = Boolean(recapRide && finishedRecap?.notify && finishedRecap.key===rideKey(recapRide));
+  useEffect(() => {
+    if (!recentSave) return;
+    const timer = setTimeout(() => setRecentSave(null), 6000);
+    const state = AppState.addEventListener('change', next => {
+      if (next !== 'active') setRecentSave(null);
+    });
+    return () => { clearTimeout(timer); state.remove(); };
+  }, [recentSave]);
   const [shareRide, setShareRide] = useState(null);
   const [selectedRide, setSelectedRide] = useState(null);
   const [follow, setFollow] = useState(true);
@@ -1617,6 +1632,9 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const savingRouteRef = useRef(false);
 
   const archive=useMemo(()=>rideArchive(AsyncStorage,RIDES_KEY,trailKey),[RIDES_KEY,trailKey]);
+  const diagnostics=useMemo(()=>rideDiagnostics(AsyncStorage,trailKey),[trailKey]);
+  const findArchivedRecording = (active, draft) => archivedRecording(trailKey, active, draft,
+    async () => readRiderArchive(await AsyncStorage.getItem(RIDES_KEY), trailKey), archive);
   const archiveRevision=useRef(0);
   useEffect(() => {
     const revision=archiveRevision.current;
@@ -2365,8 +2383,15 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       if (!alive) return;
       const session = raw ? JSON.parse(raw) : null;
       if (session && session.owner !== trailKey) return;
+      const committed = await findArchivedRecording(raw, draft);
+      if (!alive) return;
+      if (committed) {
+        void clearSavedRecording(AsyncStorage, committed).catch(() => {});
+        return;
+      }
       if (draft) {
         const saved = JSON.parse(draft);
+        if (session && saved.startedAt !== session.startedAt) throw Error('Recording conflict');
         if (saved.owner === trailKey) setPendingRideSave(saved);
         return;
       }
@@ -2514,9 +2539,13 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       const existing = await AsyncStorage.getItem(ACTIVE_RIDE_KEY);
       const pending = await AsyncStorage.getItem(PENDING_RIDE_SAVE_KEY);
       if (existing || pending) {
-        finishingRideRef.current = false;
-        Alert.alert('Unfinished ride', 'Finish the ride on the account where it started.');
-        return;
+        const committed = await findArchivedRecording(existing, pending);
+        if (!committed) {
+          finishingRideRef.current = false;
+          Alert.alert('Unfinished ride', 'Finish the ride on the account where it started.');
+          return;
+        }
+        await clearSavedRecording(AsyncStorage, committed);
       }
       const granted = Platform.OS === 'ios' &&
         (await Location.requestBackgroundPermissionsAsync().catch(() => null))?.granted;
@@ -2534,6 +2563,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       Alert.alert('Can’t start recording', 'Check your device storage and try again.');
       return;
     }
+    recoveredSession.current = null;
+    setInterruptedGroup(false);
+    setRecentSave(null);
+    setFinishedRecap(null);
     pausedMs.current = 0;
     foregroundBuffer.current = [];
     flushSamples();
@@ -2599,28 +2632,29 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       });
       matchQueue.current = write.catch(() => {});
       await write;
-      const prefix = rideLocationKey(summary.startedAt);
-      await AsyncStorage.getAllKeys().then((keys) => AsyncStorage.multiRemove([
-        ACTIVE_RIDE_KEY, PENDING_RIDE_SAVE_KEY,
-        ...keys.filter((key) => key === prefix || key.startsWith(`${prefix}:batch:`) || key.startsWith(`${prefix}:unlock:`)),
-      ]));
-      foregroundBuffer.current = [];
-      feedback(true);
-      setShareRide(null);
-      setRideMenu(null);
-      if (summary.deletedAt == null) {
-        setFreshRecapKey(Number.isFinite(summary.roadsStart ?? summary.xpStart) ? rideKey(summary) : null);
-        setRecapRide(summary);
-        setLibraryView('rides');
-      } else {
-        setRecapRide(null);
-        setFollow(true);
-        setRecordingNotice('Moved to Deleted rides for 24 hours');
-      }
-      setPendingRideSave(null);
     } catch {
-      Alert.alert('Ride could not be saved', 'Your recap is still available. Tap Retry save to try again.');
+      Alert.alert('Ride could not be saved', 'Keep JOYRYDE open. Check your storage, then tap Retry save.');
+      return;
     }
+    // History has been verified. Show the recap immediately and retry failed
+    // journal cleanup on startup or when the next ride starts.
+    diagnostics.record(summary.deletedAt == null ? 'saved' : 'deleted');
+    void clearSavedRecording(AsyncStorage, summary).catch(() => {});
+    foregroundBuffer.current = [];
+    setShareRide(null);
+    setRideMenu(null);
+    setPendingRideSave(null);
+    if (summary.deletedAt == null) {
+      setFreshRecapKey(Number.isFinite(summary.roadsStart ?? summary.xpStart) ? rideKey(summary) : null);
+      setFinishedRecap({key:rideKey(summary),notify:true});
+      setRecapRide(summary);
+      setLibraryView('rides');
+    } else {
+      setRecapRide(null);
+      setFollow(true);
+      setRecordingNotice('Moved to Deleted rides for 24 hours');
+    }
+    feedback(true);
   };
 
   // The ref guards rapid taps synchronously. The state drives the map UI.
@@ -2628,6 +2662,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     if (finishingRideRef.current) return;
     finishingRideRef.current = true;
     setSavingRide(true);
+    diagnostics.record(pendingRideSave ? 'prepared' : 'finishing');
     try {
       await finish();
     } finally {
@@ -2650,12 +2685,15 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         // A failure before the summary was made must leave a way to retry.
         // The active ride journal is still intact until saveFinishedRide succeeds.
         if (!ridingRef.current) {
+          setInterruptedGroup(Boolean(joinedGroups.current.size));
           setRiding(false);
           setInterrupted(true);
         } else if (backgroundRideRef.current && !(await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(()=>true))) {
           backgroundRideRef.current=false;
         }
-        Alert.alert('Could not finish ride', 'Keep JOYRYDE open and try ending the ride again.');
+        Alert.alert('Could not finish ride', ridingRef.current
+          ? 'Recording is still active. Keep JOYRYDE open and try ending the ride again.'
+          : 'Keep JOYRYDE open. Save the recorded section or resume your ride.');
       }
     });
   };
@@ -2671,6 +2709,12 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     backgroundRideRef.current = false;
     setRecordingNotice(null);
     ridingRef.current = false;
+    const date = Date.now();
+    // New rides have no recovery object from startup. Capture the stop time
+    // before summary construction so a retry never counts the wait as riding.
+    recoveredSession.current = {owner:trailKey, startedAt:rideStartedAt.current,
+      pausedMs:pausedMs.current, resumedAt:date};
+    diagnostics.record('stopped');
     friends.stop();
     void liveGroup.exit().catch(() => {});
     stopDirections();
@@ -2679,7 +2723,6 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     setLiveDiscoveryLines([]);
     setRideEndPrompt(null);
     flushSamples();
-    const date = Date.now();
     await backgroundWrites;
     await matchQueue.current;
     const totalRoads=[...knownRoads.current].filter(id=>id.startsWith(JUNCTION_ID_PREFIX)===Boolean(junctionTilesEnabled)).length;
@@ -2701,7 +2744,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       junctionVerification:junctionTilesEnabled,
       groupRides: [...joinedGroups.current],
       encounters: encounterRide.current === rideStartedAt.current,
-      defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...recentPlaces, ...Object.values(quickPlaces)]),
+      defaultTitle: defaultRideTitle(rideLineRef.current, [origin, destination, ...(Array.isArray(recentPlaces) ? recentPlaces : []), ...Object.values(quickPlaces || {})]),
       unlockCount: GEOAPIFY_TEST_KEY && (discoveryAllowed.current || rideUnlocks.current.size || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current)) ? rideUnlocks.current.size : null,
       unlockLines: [...rideUnlocks.current.values()].flat(),
       appliedMatchBatches: [...appliedRideBatches.current],
@@ -2709,6 +2752,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       discoveryPending: offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
       unlocksIncomplete: rideMatchingFailed.current || offlineBatches.current.some(({ samples }) => samples[0].rideId === rideStartedAt.current),
     };
+    diagnostics.record('prepared');
     await saveFinishedRide(summary);
   };
 
@@ -2722,10 +2766,14 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       }
       const startedAt = rideStartedAt.current;
       const resumedAt = Date.now();
-      const offset = pausedDuration(recoveredSession.current, lastRecordedTime.current, resumedAt);
+      const session = recoveredSession.current?.startedAt === startedAt ? recoveredSession.current
+        : {startedAt, pausedMs:pausedMs.current};
+      const offset = pausedDuration(session, lastRecordedTime.current, resumedAt);
       if (resume) {
         flushSamples();
-        await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify({ startedAt, owner: trailKey, initialXP:initialXP.current, autoPause:rest.current.enabled, pausedMs: offset, resumedAt }));
+        const checkpoint = { startedAt, owner:trailKey, initialXP:initialXP.current, autoPause:rest.current.enabled, pausedMs:offset, resumedAt };
+        await AsyncStorage.setItem(ACTIVE_RIDE_KEY, JSON.stringify(checkpoint));
+        recoveredSession.current = checkpoint;
         if (Platform.OS==='ios' && (await Location.getBackgroundPermissionsAsync().catch(()=>null))?.granted) {
           try {
             await Location.startLocationUpdatesAsync(BACKGROUND_TASK, locationOptions());
@@ -3537,10 +3585,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     finally { restoring.current=false; }
   };
 
-  const groupPinStatus = social.blocked ? (social.reason === 'gps' ? 'Waiting for GPS' : 'Pin hidden')
-    : roomSync.state === 'offline' ? 'Offline' : roomSync.visible ? 'Pin live'
-    : social.reason === 'gps' ? 'Waiting for GPS' : roomMeetup && !roomMeetup.catchUp && !waitingRoom
-      ? 'Live within 500 m' : 'Connecting…';
+  const groupPinStatus = groupPinInfo(social, roomSync, roomMeetup, waitingRoom);
   const [sharingOpen, setSharingOpen] = useState(false);
   const sharingAvailable = Boolean(accountId && !savingRide && !interrupted && !endOptions &&
     !libraryView && !addressPlanner && !stopSearch);
@@ -3552,7 +3597,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const groupVisible = liveGroup.group ? liveGroup.visible : roomSync.visible;
   const encounterBusy = encountersChoice === undefined || savingEncounters;
   const encounterControl = accountId && <EncounterSwitch enabled={encountersChoice === true} busy={encounterBusy}
-    onChange={saveEncounterPreference} riding={riding} friends={friends} blocked={social.blocked} />;
+    onChange={saveEncounterPreference} riding={riding} friends={friends} blocked={social.blocked} reason={social.reason} />;
   const sharingControl = accountId && <SharingEye friends={friends} blocked={social.blocked}
     inGroup={inSharingGroup} groupVisible={groupVisible} onPress={() => setSharingOpen(true)} />;
 
@@ -3635,6 +3680,8 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           await updateRides(all => deleteRecording(all, ride), {remove:ride});
           setSelectedRide((selected) => isSameRide(selected) ? null : selected);
           setRecapRide((current) => isSameRide(current) ? null : current);
+          setRecentSave(current=>current?.key===rideKey(ride) ? null : current);
+          setFinishedRecap(current=>current?.key===rideKey(ride) ? null : current);
           setShareRide((current) => isSameRide(current) ? null : current);
         } catch {
           Alert.alert('Could not delete ride', 'Try again.');
@@ -3653,6 +3700,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       setHistoryFilter({});
       rideHistoryOffset.current=0;
       setLibraryView('rides');
+      setFinishedRecap(null);
       setRecapRide(recentRides.current.find(row=>rideKey(row)===rideKey(ride)));
     } catch { Alert.alert('Could not restore ride', 'Check device storage and try again.'); }
   };
@@ -3674,7 +3722,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             const next=[...routes,{...entry,id:String(Date.now())}];
             await AsyncStorage.setItem(ROUTES_KEY,JSON.stringify(next));setRoutes(next);Alert.alert('Saved to Routes');
           }else{
-            setRecapRide(null);setRideMenu(null);setAvoidDirectionTolls(preferredToll);
+            setFinishedRecap(null);setRecapRide(null);setRideMenu(null);setAvoidDirectionTolls(preferredToll);
             setRoutePreview({...entry,plannedRoute:planned});showOnMap(entry.lines);
           }
         }catch{Alert.alert('Unable to rebuild this route','Check your connection and try again.')}
@@ -3918,7 +3966,15 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     if (libraryView === 'profileEdit') { setLibraryView('profile'); return; }
     if (shareRide) setShareRide(null);
     else if (rideMenu) setRideMenu(null);
-    else if (recapRide) setRecapRide(null);
+    else if (recapRide) {
+      if (finishedRecap?.key === rideKey(recapRide)) {
+        if (finishedRecap.notify) setRecentSave({key:finishedRecap.key});
+        setFinishedRecap(null);
+        setFollow(true);
+        setLibraryView(null);
+      }
+      setRecapRide(null);
+    }
     else if (libraryView === 'privacy') setLibraryView(privacyReturn.current);
     else if (libraryView !== 'menu') setLibraryView('menu');
     else setLibraryView(null);
@@ -4289,7 +4345,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         {savingRide ? (
           <View pointerEvents="none" style={styles.rideSaving} accessibilityLiveRegion="polite">
             <ActivityIndicator color={PINK} />
-            <Text style={styles.rowTitle}>Saving ride…</Text>
+            <SavingRideStatus />
           </View>
         ) : <>
         {waitingRoom ? null : navigation ? (
@@ -4353,7 +4409,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                 </Pressable>
               ))}
             </ScrollView>
-            <Text style={styles.lobbyHint}>Group · {groupPinStatus}</Text>
+            <Text style={styles.lobbyHint}>Group · {groupPinStatus.short}</Text>
             {encounterControl}
             {waitingRoom && <>
               <View style={styles.lobbyHeader}>
@@ -4371,7 +4427,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         )}
         {roomRide?.phase === 'riding' && roomRideActive && !libraryView && (
           <View style={styles.groupMapControl}>
-            <RoundBtn label={'Group · '+groupPinStatus+(groupOpen?' ⌃':' ⌄')}
+            <RoundBtn label={'Group · '+groupPinStatus.short+(groupOpen?' ⌃':' ⌄')}
               onPress={()=>setGroupOpen(v=>!v)}/>
             {groupOpen && <>
             {unavailable.length>0&&<Text style={styles.lobbyTitle} numberOfLines={1}>@{unavailable[0].handle} · {unavailable[0].active?'GPS lost':finishedHandles.includes(unavailable[0].handle)?'Finished':'Offline'}{unavailable.length>1?' +'+(unavailable.length-1):''}</Text>}
@@ -4537,6 +4593,18 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             <ZoomButton mode={zoomMode} onPress={cycleZoom}/>
             {!riding && sharingControl}
           </View>}
+        {savedRide && !riding && !rideEndPrompt && !drawing && !routePreview && !navigation &&
+          !libraryView && !pendingRideSave && !selectedRide && !addressPlanner && !showSharing && !interrupted && (
+          <Pressable accessibilityRole="button" style={styles.savedNotice} onPress={()=>{
+            setRecentSave(null);
+            setFinishedRecap({key:rideKey(savedRide),notify:false});
+            setRecapRide(savedRide);
+            setLibraryView('rides');
+          }}>
+            <Text style={styles.savedNoticeText}>✓ Ride saved{Number.isFinite(savedRide.meters) ? ' · '+formatDistance(savedRide.meters) : ''}</Text>
+            <Text style={styles.savedNoticeAction}>View recap</Text>
+          </Pressable>
+        )}
         {!rideEndPrompt && !drawing && !routePreview && !navigation && (
           <View style={[styles.mapSearch, !riding && styles.mapSearchWithRide]}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
@@ -4633,6 +4701,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       ) : showSharing ? (
         <RideSharingSheet riding={riding} friends={friends} blocked={social.blocked}
           reason={social.reason} inGroup={inSharingGroup} groupVisible={groupVisible}
+          groupStatus={liveGroup.group ? null : groupPinStatus.detail}
           encounters={encounterControl} dismiss={mapBack} />
       ) : null}
       <Modal visible={Boolean(stopSearch)} transparent animationType="slide"
@@ -4806,6 +4875,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         </BackSurface>
       </Modal>
       <Modal visible={libraryView !== null} transparent animationType="fade" onRequestClose={backLibrary}
+        onShow={() => { if (autoRecap && !shareRide && libraryView === 'rides') diagnostics.record('shown'); }}
         onDismiss={() => {
           const planner = plannerAfterLibrary.current;
           if (!planner) return;
@@ -4823,7 +4893,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           {libraryView !== 'friends' && <View style={styles.libraryHeader}>
             <BackButton onPress={backLibrary} />
             <Text accessibilityRole="header" style={styles.libraryTitle}>{libraryView === 'deleted' ? 'Deleted rides' : libraryView === 'groupRide' ? 'Group ride' : libraryView === 'shareRoute' ? 'Share route' : libraryView === 'chooseGroupRoute' ? 'Choose a route' : shareRide ? 'Share ride' : recapRide ? 'Ride recap' : libraryView === 'privacy' ? 'Privacy' : libraryView === 'settings' ? 'Settings' : (libraryView === 'ranks' || libraryView === 'profileRanks') ? 'Ride ranks' : libraryView === 'profileEdit' ? 'Edit profile' : accountId && libraryView === 'profile' ? (profileTab === 'Awards' ? 'Achievements' : 'Profile') : libraryView === 'routes' ? 'Routes' : 'Ride history'}</Text>
-
+            {autoRecap && !shareRide && <Text accessibilityLabel="Ride saved" style={styles.savedCheck}>✓ Saved</Text>}
           </View>}
           {libraryView === 'routes' && accountId && <View accessibilityRole="tablist" style={styles.routeTabs}>
             <PreviewToggle label="Saved routes" active={routesTab === 'saved'} role="tab" onPress={() => setRoutesTab('saved')} />
@@ -4897,14 +4967,14 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           ) : recapRide ? (
             <RideRecap key={rideKey(recapRide)} fresh={freshRecapKey === rideKey(recapRide)} consume={setFreshRecapKey}
               verification={junctionRollout.current} coverageTick={coverageTick} verifying={discoveryChoice===true} returnGroup={accountId && lastRoom.current && lastRoom.current.owner===trailKey && lastRoom.current.startedAt===recapRide.startedAt ?
-              ()=>{setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(rides.find(r=>rideKey(r)===rideKey(recapRide))??recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
+              ()=>{setFinishedRecap(null);setRecapRide(null);returnToRouteRoom({id:lastRoom.current.id,name:lastRoom.current.name,openRide:true})}:null} legacy={shelf.data?.legacy} replan={replan} pin={pinRide} bikes={shelf.data?.bikes||[]} assign={async(ride,b)=>{try{await updateRides(all=>all.map(r=>rideKey(r)===rideKey(ride)?{...r,bike:b?.name||b?.model,bikeId:b?.id}:r))}catch{Alert.alert('Could not save motorcycle')}}} zones={zones} rides={rides} owner={trailKey} backRef={nestedBack} requestSocial={accountId ? requestSocial : null} previewStyle={mapStyles?.dark?.simplified ?? MAP_STYLES.dark} mapStyle={basemapStyle} ride={rides.find((ride) => rideKey(ride) === rideKey(recapRide)) ?? recapRide} onReplay={() => openRide(recapRide)} onShare={() => setShareRide(rides.find(r=>rideKey(r)===rideKey(recapRide))??recapRide)} onDelete={() => deleteRide(recapRide)} onRename={renameRide} rank={rank} />
           ) : libraryView === 'deleted' ? (
             <DeletedRideList rides={deletedRides} onRestore={restoreDeleted} />
           ) : libraryView === 'rides' && historyStatus !== 'ready' ? (
             <StateCard title={historyStatus === 'error' ? 'Couldn’t read history' : 'Loading rides…'}
               loading={historyStatus === 'loading'} retry={historyStatus === 'error' ? () => { setHistoryStatus('loading'); retryHistory(n => n+1); } : null} />
           ) : libraryView === 'rides' ? (
-            <RideHistory onDeleted={()=>setLibraryView('deleted')} deletedCount={deletedRides.length} filter={historyFilter} updateFilter={v=>{rideHistoryOffset.current=0;setHistoryFilter(v)}} rides={rides} selectedRide={rideMenu} onOpen={setRecapRide} onMenu={setRideMenu}
+            <RideHistory onDeleted={()=>setLibraryView('deleted')} deletedCount={deletedRides.length} filter={historyFilter} updateFilter={v=>{rideHistoryOffset.current=0;setHistoryFilter(v)}} rides={rides} selectedRide={rideMenu} onOpen={row=>{setFinishedRecap(null);setRecentSave(null);setRecapRide(row)}} onMenu={setRideMenu}
               scrollOffset={rideHistoryOffset} mapStyle={basemapStyle} />
           ) : (
           <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.libraryList}>
@@ -4938,7 +5008,11 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                   <Text style={styles.rowDetail}>Restore the confirmation when you turn off Ghost Mode for friends.</Text>
                 </Pressable>}
                 <Pill label="Privacy & zones" onPress={() => { privacyReturn.current='settings'; setLibraryView('privacy'); }} />
-                {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
+                {!!supportEmail && <ReportProblem diagnostics={diagnostics} supportEmail={supportEmail}
+                  gps={permission === 'denied' ? 'denied' : locationFailed ? 'unavailable' :
+                    Math.abs(Date.now() - socialGps.current?.timestamp) < 15000 ? 'ready' : 'waiting'}
+                  recording={savingRide ? 'saving' : pendingRideSave ? 'pending' : recoveryFailed ? 'recoveryFailed' :
+                    interrupted ? 'interrupted' : riding ? 'recording' : 'idle'} />}
               </>
             ) : libraryView === 'privacy' ? (<>
               <PrivacyLink />
@@ -5343,10 +5417,26 @@ function ZoomButton({mode, onPress}) {
   );
 }
 
-function EncounterSwitch({ enabled, busy, onChange, riding, friends, blocked }) {
+function SavingRideStatus() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(timer);
+  }, []);
+  return <Text style={[styles.rowTitle,{flexShrink:1}]}>{slow ? 'Still saving… Keep JOYRYDE open.' : 'Saving ride…'}</Text>;
+}
+
+function EncounterSwitch({ enabled, busy, onChange, riding, friends, blocked, reason }) {
   const detail = !riding || !enabled ? 'While sharing with friends, nearby riders who opt in can see your username in their recap.'
     : !friends.sharing ? 'Paused · Ghost Mode'
-    : blocked || friends.paused ? 'Paused · Friend pin hidden' : 'Matching nearby riders for recaps';
+    : ({
+        loading:'Paused · Checking privacy zones',
+        zone:'Paused · Privacy zone',
+        gps:'Paused · Waiting for accurate GPS',
+        retry:'Reconnecting…',
+        connecting:'Connecting…',
+        matching:'Matching nearby riders for recaps',
+      })[blocked ? reason || 'zone' : friends.encounterState] || 'Paused · Friend pin hidden';
   return <View style={styles.encounterControl}>
     <View style={{ flexShrink:1 }}>
       <Text style={styles.encounterLabel}>Rider encounters</Text>
@@ -5357,7 +5447,24 @@ function EncounterSwitch({ enabled, busy, onChange, riding, friends, blocked }) 
   </View>;
 }
 
-function RideSharingSheet({ riding, friends, inGroup, groupVisible, blocked, reason, encounters, dismiss }) {
+function groupPinInfo(social, sync, meetup, waiting) {
+  const same = short => ({short, detail:short});
+  if (social.blocked) {
+    if (social.reason === 'gps') return same('Waiting for GPS');
+    if (social.reason === 'loading') return same('Checking privacy zones');
+    return {short:'Pin hidden', detail:'Pin hidden in privacy zone'};
+  }
+  if (sync.state === 'offline') return {short:'Offline', detail:'Offline · Reconnecting…'};
+  if (sync.visible) return {short:'Pin live', detail:'Your group can see your pin'};
+  if (social.reason === 'gps') return same('Waiting for GPS');
+  if (meetup && !meetup.catchUp && !waiting) {
+    return {short:'Hidden · live within 500 m', detail:'Pin hidden until you’re within 500 m of the meetup'};
+  }
+  return same('Connecting…');
+}
+
+function RideSharingSheet({ riding, friends, inGroup, groupVisible, groupStatus, blocked, reason, encounters, dismiss }) {
+  const groupDetail = groupStatus || groupPinInfo({blocked,reason}, {visible:groupVisible}).detail;
   const status = !riding ? 'Start a ride to share your location.'
     : !friends.sharing ? 'Ghost Mode · Friend sharing off'
     : ({
@@ -5394,7 +5501,7 @@ function RideSharingSheet({ riding, friends, inGroup, groupVisible, blocked, rea
             </View>
             {encounters}
             {inGroup && <Text style={styles.lobbyHint}>
-              {groupVisible && !blocked ? 'Your group can see your pin.' : 'Your group pin is hidden.'} Group sharing is separate.
+              Group · {groupDetail}
             </Text>}
           </ScrollView>
         </View>
@@ -5492,7 +5599,8 @@ function defaultRideTitle(line, places) {
     let locality = null;
     for (const place of places) {
       const name = place?.suburbName || place?.locality;
-      if (!name || !place.point) continue;
+      if (typeof name !== 'string' || !name.trim() || !Array.isArray(place.point) ||
+          !Number.isFinite(place.point[0]) || !Number.isFinite(place.point[1])) continue;
       const distance = distM(point, place.point);
       if (distance <= nearest) {
         nearest = distance;
@@ -6065,7 +6173,7 @@ function RideRecap({ fresh, consume, verification, coverageTick, verifying, retu
       {requestSocial && ride.groupRides?.length > 0 && (
         <GroupRideRecap key={ride.startedAt} groups={ride.groupRides} requestSocial={requestSocial} />
       )}
-      {requestSocial && ride.encounters && <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} />}
+      {requestSocial && ride.owner === owner && ride.encounters && <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} />}
       {photo && <Image source={{ uri: photo }} accessibilityLabel="Photo from this ride" style={styles.rideMemoryPhoto} resizeMode="cover" />}
     </ScrollView>
   );
@@ -6101,7 +6209,7 @@ function RideRecap({ fresh, consume, verification, coverageTick, verifying, retu
           </Text>
         </View>
         <FinishProgress key={editing ? 'editing' : 'display'} fresh={fresh} consume={consume}
-          rewards={rewards} rank={rank} onPromotion={setPromotion} Meter={RankProgress}
+          rewards={rewards} rank={rank} onPromotion={setPromotion} promotionVisible={Boolean(promotion)} Meter={RankProgress}
           roads={ride.unlockCount != null && Number.isFinite(roadCount)
             ? `+${roadCount.toLocaleString()} ${ride.junctionVerification ? 'verified' : 'new'} road ${roadCount===1 ? 'section' : 'sections'}`
             : null}>
@@ -6124,6 +6232,8 @@ function RideRecap({ fresh, consume, verification, coverageTick, verifying, retu
       </View>
       {returnGroup && <Pill label="Return to group ride" onPress={returnGroup}/>}
       <Pill primary label="Share ride" onPress={onShare} />
+      {requestSocial && ride.owner === owner && ride.encounters &&
+        <RideEncounters key={ride.startedAt} ride={ride.startedAt} requestSocial={requestSocial} compact fresh={fresh} />}
       <Pressable accessibilityRole="button" accessibilityLabel="More ride details and actions" onPress={()=>setPage('details')}
         style={{minHeight:44,justifyContent:'center'}}>
         <Text style={[ui.label,{color:ink.navigation}]}>Ride details &amp; options  ›</Text>
@@ -7116,6 +7226,11 @@ const styles = StyleSheet.create({
   plannerScroll: { flexGrow: 0, flexShrink: 1 },
   plannerList: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 8 },
   plannerField: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.07)' },
+  savedCheck: { marginLeft:'auto', paddingRight:8, fontSize:15, color:ink.live, fontWeight:'700' },
+  savedNotice: { marginHorizontal:16, marginBottom:8, minHeight:48, paddingHorizontal:14, paddingVertical:10,
+    backgroundColor:ink.card, flexDirection:'row', alignItems:'center', gap:8, borderRadius:16 },
+  savedNoticeText: { flex:1, color:ink.live, fontSize:15, fontWeight:'600' },
+  savedNoticeAction: { color:ink.navigation, fontWeight:'700', fontSize:15, flexShrink:1 },
   firstRideHint: { marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 9,
     borderRadius: 14, backgroundColor: PANEL, flexDirection: 'row', alignItems: 'center', gap: 10 },
   firstRideHintText: { color: '#fff', fontSize: 14, flex: 1 },

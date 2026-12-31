@@ -66,6 +66,8 @@ workflows:
       xcode: '27.2'
       cocoapods: default
     scripts:
+      - name: Check TestFlight inputs before installing dependencies
+        script: node scripts/check-testflight.cjs
       - name: Install JS dependencies
         script: |
           set -e

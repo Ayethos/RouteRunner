@@ -103,47 +103,78 @@ export function useFriendSharing(accountId, riding, location, requestSocial, enc
     };
   }, [enabled, pin]);
 
+  // Keep consent writes ordered across effect cleanups. A late disable for
+  // this pin must finish before a subsequent opt-in can start matching.
+  const encounterWrites = useRef(Promise.resolve());
+  const [matching, setMatching] = useState('connecting');
+  const ride = currentRide.current;
+  const encounterShare = enabled && ride && encountersEnabled ? pin.id : null;
+  const encounterState = !enabled || !ride || !encountersEnabled ? 'off'
+    : !sharing ? 'paused' : location.blocked ? location.reason || 'zone'
+    : state === 'live' ? matching : state;
   useEffect(() => {
-    const ride = rideStartedAt.current;
-    if (!enabled || !riding || !sharing || !encountersEnabled || !ride) return;
-    let active = true;
-    let busy = false;
-    let activeShare;
-    let lastTimestamp;
-    const disable = (id) => request.current('encounter:disable', { ride, share_id: id }).catch(() => {});
-    const sample = async () => {
-      const id = pin.id;
+    if (!encounterShare) { setMatching('connecting'); return; }
+    const args = { ride, share_id: encounterShare };
+    let active = true, busy = false, authorised = false, attempted = false;
+    let lastTimestamp = 0;
+    const current = () => active && currentRide.current === ride && pin.id === encounterShare &&
+      AppState.currentState === 'active' && !location.blocked;
+    const write = (allow) => {
+      const queued = encounterWrites.current.then(() => {
+        if (allow && !current()) return false;
+        return request.current(allow ? 'encounter:enable' : 'encounter:disable', args);
+      }).catch(() => false);
+      encounterWrites.current = queued;
+      return queued;
+    };
+    const freshFix = () => {
       const fix = location.current;
-      if (!active || busy || !id || !fix || AppState.currentState !== 'active' ||
-        fix.timestamp <= lastTimestamp || Date.now() - fix.timestamp > 2500 || fix.accuracy > 20) return;
+      const age = Date.now() - fix?.timestamp;
+      return fix && fix.timestamp >= ride && age >= -1000 && age <= 2500 &&
+        fix.accuracy >= 1 && fix.accuracy <= 20 ? fix : null;
+    };
+    const sample = async () => {
+      if (!current()) return;
+      if (!freshFix()) { setMatching('gps'); return; }
+      if (busy) return;
       busy = true;
       try {
-        if (activeShare !== id) {
-          const ok = await request.current('encounter:enable', { ride, share_id: id });
-          if (!active) { if (ok) await disable(id); return; }
-          if (!ok || pin.id !== id) return;
-          activeShare = id;
+        if (!authorised) {
+          attempted = true;
+          authorised = await write(true);
+          if (!current()) return;
+          if (!authorised) { setMatching('retry'); return; }
         }
-        if (AppState.currentState !== 'active' || pin.id !== id || location.blocked || Date.now() - fix.timestamp > 2500) return;
+        // A slow opt-in can outlive the original fix. Use only a fresh,
+        // permitted foreground position for this ride and current pin.
+        const fix = freshFix();
+        if (!fix) { setMatching('gps'); return; }
+        if (fix.timestamp <= lastTimestamp) return;
         const [lon, lat] = fix.point;
         lastTimestamp = fix.timestamp;
-        await request.current('encounter:sample', {
-          ride, share_id: id, lon, lat, accuracy: fix.accuracy, timestamp: Math.round(fix.timestamp),
+        const accepted = await request.current('encounter:sample', {
+          ...args, lon, lat, accuracy: fix.accuracy, timestamp: Math.round(fix.timestamp),
         });
+        if (!current()) return;
+        if (!accepted) authorised = false;
+        setMatching(!freshFix() ? 'gps' : accepted ? 'matching' : 'retry');
       } catch {
-        // Drop stale samples. Matching resumes with fresh foreground fixes.
+        // A rejected session or lost response needs a new acknowledgement.
+        authorised = false;
+        if (current()) setMatching('retry');
       } finally {
         busy = false;
       }
     };
+    setMatching('connecting');
     void sample();
     const timer = setInterval(sample, 1000);
     return () => {
       active = false;
       clearInterval(timer);
-      if (activeShare) void disable(activeShare);
+      if (attempted) void write(false);
     };
-  }, [enabled, riding, sharing, encountersEnabled, rideStartedAt, location, pin]);
+  }, [encounterShare, ride, location, pin]);
 
   const toggle = () => {
     if (!enabled) return;
@@ -165,28 +196,50 @@ export function useFriendSharing(accountId, riding, location, requestSocial, enc
       { text: 'Yes, don’t ask again', onPress: () => enable(true) },
     ]);
   };
-  return { pins, sharing, state, skipPrompt, restorePrompt: () => remember(false), paused: sharing && state !== 'live',
+  return { pins, sharing, state, encounterState, skipPrompt, restorePrompt: () => remember(false), paused: sharing && state !== 'live',
     starting: state === 'connecting', toggle, stop: pin.stop, checkPin: pin.tick };
 }
 
-export function RideEncounters({ ride, requestSocial }) {
+export function RideEncounters({ ride, requestSocial, compact = false, fresh = false }) {
   const [people, setPeople] = useState([]);
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
+  const version = useRef(0);
+  const justFinished = useRef(fresh);
   const refresh = useCallback(async () => {
+    const ticket = ++version.current;
     try {
-      setPeople(await requestSocial('encounter:list', { ride }));
+      const rows = await requestSocial('encounter:list', { ride });
+      if (ticket !== version.current) return;
+      setPeople(rows);
       setError('');
     } catch (err) {
-      setError(err.message);
+      if (ticket === version.current && !compact) setError(err.message);
     }
-  }, [ride, requestSocial]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  }, [ride, requestSocial, compact]);
+  useEffect(() => {
+    // Give a just-finished ride one more read for late matches. A user
+    // action supersedes every older list request, especially after blocking.
+    let timer, active = true;
+    const load = async () => {
+      if (pending.current || AppState.currentState !== 'active') return;
+      await refresh();
+      if (!active || !compact || !justFinished.current) return;
+      const ticket = version.current;
+      timer = setTimeout(() => {
+        if (ticket === version.current && !pending.current && AppState.currentState === 'active') void refresh();
+      }, 3500);
+    };
+    void load();
+    return () => { active = false; clearTimeout(timer); version.current++; };
+  }, [refresh, compact]);
 
   const act = async (person, action) => {
     if (pending.current) return;
     pending.current = true;
+    version.current++;
     setBusy(true);
     setError('');
     try {
@@ -203,12 +256,22 @@ export function RideEncounters({ ride, requestSocial }) {
       setBusy(false);
     }
   };
-  if (!people.length && !error) return null;
+  if (!people.length && (compact || !error)) return null;
+  const preview = people.slice(0,2).map(person => '@' + person.handle).join(' · ');
   return (
     <>
-      <Text accessibilityRole="header" style={styles.profileName}>Riders you crossed paths with</Text>
+      {compact ? (
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+          style={[ui.card, styles.identity]} onPress={() => setExpanded(open => !open)}>
+          <View style={styles.identityCopy}>
+            <Text style={styles.name}>Rider encounters · {people.length}</Text>
+            <Text style={ui.detail} numberOfLines={1}>{preview}{people.length > 2 ? ' +' + (people.length - 2) : ''}</Text>
+          </View>
+          <Text style={[ui.title,{color:ink.navigation}]}>{expanded ? '⌃' : '⌄'}</Text>
+        </Pressable>
+      ) : <Text accessibilityRole="header" style={styles.profileName}>Riders you crossed paths with</Text>}
       {error && <Text accessibilityLiveRegion="polite" style={styles.detail}>{error}</Text>}
-      {people.map((person) => (
+      {(!compact || expanded) && people.map((person) => (
         <View style={styles.card} key={person.user_id}>
           <Text style={styles.name}>@{person.handle}</Text>
           {person.status === 'friend' ? <Text style={styles.detail}>Friends</Text>
