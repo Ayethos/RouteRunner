@@ -1131,7 +1131,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
       await AsyncStorage.setItem(encounterPreferenceKey, allow ? 'on' : 'off');
     } catch {
       setEncountersChoice(false);
-      Alert.alert('Could not save rider encounter preference', 'Encounters are off for this session. Check Settings before your next ride.');
+      Alert.alert('Could not save rider encounter preference', 'Encounters are off for this session. Check the eye on the map before your next ride.');
     } finally {
       encounterWrite.current = false;
       setSavingEncounters(false);
@@ -1160,7 +1160,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   useEffect(() => {
     if (!accountId || !friends.sharing || encountersChoice !== null || encountersPrompted.current) return;
     encountersPrompted.current = true;
-    Alert.alert('Show riders you cross paths with?', 'When you turn Ghost Mode off during a ride, JOYRYDE can use recent GPS fixes to match you with nearby riders who also allow encounters. They may see your username in their recap. You can change this in Settings.', [
+    Alert.alert('Show riders you cross paths with?', 'When you turn Ghost Mode off during a ride, JOYRYDE can use recent GPS fixes to match you with nearby riders who also allow encounters. They may see your username in their recap. Tap the eye on the map to change this.', [
       { text: 'Don’t allow', style: 'cancel', onPress: () => { void saveEncounterPreference(false); } },
       { text: 'Allow', onPress: () => { void saveEncounterPreference(true); } },
     ]);
@@ -3541,13 +3541,20 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
     : roomSync.state === 'offline' ? 'Offline' : roomSync.visible ? 'Pin live'
     : social.reason === 'gps' ? 'Waiting for GPS' : roomMeetup && !roomMeetup.catchUp && !waitingRoom
       ? 'Live within 500 m' : 'Connecting…';
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const sharingAvailable = Boolean(accountId && !savingRide && !interrupted && !endOptions &&
+    !libraryView && !addressPlanner && !stopSearch);
+  useEffect(() => {
+    if (!sharingAvailable) setSharingOpen(false);
+  }, [sharingAvailable]);
+  const showSharing = sharingAvailable && sharingOpen;
+  const inSharingGroup = Boolean(activeGroupId || liveGroup.group);
+  const groupVisible = liveGroup.group ? liveGroup.visible : roomSync.visible;
   const encounterBusy = encountersChoice === undefined || savingEncounters;
   const encounterControl = accountId && <EncounterSwitch enabled={encountersChoice === true} busy={encounterBusy}
     onChange={saveEncounterPreference} riding={riding} friends={friends} blocked={social.blocked} />;
   const sharingControl = accountId && <SharingEye friends={friends} blocked={social.blocked}
-    inGroup={Boolean(activeGroupId || liveGroup.group)}
-    groupVisible={liveGroup.group ? liveGroup.visible : roomSync.visible}
-    encounters={encountersChoice === true} onEncounters={encounterBusy ? null : saveEncounterPreference} />;
+    inGroup={inSharingGroup} groupVisible={groupVisible} onPress={() => setSharingOpen(true)} />;
 
   const undoRef=useRef(null);
   const offerUndo=(name,restore,expire)=>{
@@ -3960,6 +3967,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
   const showEndOptions = riding && endOptions && !savingRide;
   const mapBack = interrupted || savingRide ? () => {}
     : showEndOptions ? () => setEndOptions(false)
+    : showSharing ? () => setSharingOpen(false)
     : libraryView || addressPlanner || stopSearch ? null
     : selectedFriendPin ? () => setSelectedFriendId(null)
     : selectedRide ? returnToRideRecap : routePreview ? closePreview
@@ -4277,7 +4285,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
 
       {/* Top row */}
       <SafeAreaView pointerEvents="box-none" style={StyleSheet.absoluteFill}
-        importantForAccessibility={interrupted || showEndOptions ? 'no-hide-descendants' : 'auto'}>
+        importantForAccessibility={interrupted || showEndOptions || showSharing ? 'no-hide-descendants' : 'auto'}>
         {savingRide ? (
           <View pointerEvents="none" style={styles.rideSaving} accessibilityLiveRegion="polite">
             <ActivityIndicator color={PINK} />
@@ -4525,7 +4533,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
         )}
         {!rideEndPrompt && !drawing && !routePreview && !selectedRide && !waitingRoom &&
           (navigating || !navigation) &&
-          <ZoomButton mode={zoomMode} onPress={cycleZoom}/>}
+          <View pointerEvents="box-none" style={styles.mapTools}>
+            <ZoomButton mode={zoomMode} onPress={cycleZoom}/>
+            {!riding && sharingControl}
+          </View>}
         {!rideEndPrompt && !drawing && !routePreview && !navigation && (
           <View style={[styles.mapSearch, !riding && styles.mapSearchWithRide]}>
             <FrostedBackdrop tintStyle={styles.searchGlassTint} />
@@ -4610,7 +4621,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
           </View>
         </View>
       ) : showEndOptions ? (
-        <View accessibilityViewIsModal onAccessibilityEscape={mapBack} style={styles.endOptionsOverlay}>
+        <View accessibilityViewIsModal onAccessibilityEscape={mapBack} style={styles.mapSheetOverlay}>
           <Pressable accessibilityLabel="Dismiss" style={StyleSheet.absoluteFill} onPress={()=>setEndOptions(false)} />
           <SafeAreaView style={{margin:16}}>
             <View accessibilityViewIsModal style={[styles.rideEndCard,{flex:0,width:'100%'}]}>
@@ -4619,6 +4630,10 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
             </View>
           </SafeAreaView>
         </View>
+      ) : showSharing ? (
+        <RideSharingSheet riding={riding} friends={friends} blocked={social.blocked}
+          reason={social.reason} inGroup={inSharingGroup} groupVisible={groupVisible}
+          encounters={encounterControl} dismiss={mapBack} />
       ) : null}
       <Modal visible={Boolean(stopSearch)} transparent animationType="slide"
         onRequestClose={backStop}>
@@ -4922,13 +4937,6 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                   <Text style={styles.rowTitle}>Ask before sharing again</Text>
                   <Text style={styles.rowDetail}>Restore the confirmation when you turn off Ghost Mode for friends.</Text>
                 </Pressable>}
-                {accountId && <Pressable accessibilityRole="switch" accessibilityLabel="Rider encounters"
-                  accessibilityState={{ checked: encountersChoice === true, disabled: encounterBusy }}
-                  disabled={encounterBusy} style={styles.libraryRow}
-                  onPress={() => { void saveEncounterPreference(encountersChoice !== true); }}>
-                  <Text style={styles.rowTitle}>Rider encounters · {encountersChoice === true ? 'On' : 'Off'}</Text>
-                  <Text style={styles.rowDetail}>Your username can appear in nearby riders’ recaps while sharing with friends. Ghost Mode pauses encounters.</Text>
-                </Pressable>}
                 <Pill label="Privacy & zones" onPress={() => { privacyReturn.current='settings'; setLibraryView('privacy'); }} />
                 {!!supportEmail && <Pill label="Contact support" onPress={openSupport} />}
               </>
@@ -4941,7 +4949,7 @@ function JoyRyde({ finishRecovery, openAccount, accountId, backupActions, reques
                 <Text style={styles.rowDetail}>When enabled, only GPS points collected during recorded rides are sent to Geoapify for road matching. Unmatched points may be stored on this device for retry. Turning discovery off pauses those retries. JOYRYDE keeps discovered roads separate for each account and for guests on this device. Ride history is stored on this device. Signed-in accounts sync earned badge IDs with Supabase. If you back up your unlocked roads in Account, your road shapes and IDs are also stored in Supabase for restore.</Text>
                 {junctionTilesEnabled && <Text style={styles.rowDetail}>Road discovery downloads public OpenStreetMap road tiles for areas covered by your saved trails. These requests include the tile area. Matching against those downloaded tiles happens on this device.</Text>}
                 <Text style={styles.rowDetail}>Destination searches and directions also use Geoapify to look up places and calculate routes when you request them.</Text>
-                <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Ghost Mode stops friend sharing. The eye is blue when a pin is live and red when hidden. During group rides it shows who can see you.</Text>
+                <Text style={styles.rowDetail}>If you share a ride, JOYRYDE sends your current location to Supabase so accepted friends can see your live pin. Tap the eye on the map to manage friend sharing and rider encounters. Ghost Mode stops friend sharing. The eye is blue when a pin is live and red when hidden. During group rides it shows who can see you.</Text>
                 <Text style={styles.rowDetail}>If you allow rider encounters and turn Ghost Mode off, JOYRYDE sends recent GPS fixes to Supabase to check for nearby riders who also opted in. A match saves rider IDs against each ride. Other riders see your username in their recap without an encounter pin or your route.</Text>
                 <Text style={styles.rowDetail}>Privacy zones override location sharing. In Groups, members can see your ride status. Group members see your approximate ETA. Only riders who join this ride can see your live pin. Joining shares your pin within 500 m of the meetup and during the ride or catch-up, even in Ghost Mode. With background location permission, your group pin can keep updating while the screen is locked or another app is open. Your pin stays on after arrival or ending directions. Leave or end the group ride to stop sharing. After recovery, sharing resumes only if you rejoin. Separate friend sharing still follows your friend settings.</Text>
                 <Text style={styles.rowDetail}>Direct messages and photos are stored in Supabase. Only current friends can access the conversation. Reported messages may be reviewed by moderators. When you send a planned route, its starting point, destination and path are stored in Supabase so invited friends can open it. Group rooms store member lists, chat and the shared route. If you enable notifications, Expo receives a device push token, alert and relevant account or group identifiers. Shared-route alerts also include a route reference so JOYRYDE can open it.</Text>
@@ -5330,28 +5338,72 @@ function KeepRideAwake() {
 function ZoomButton({mode, onPress}) {
   const icon = mode === 'Close' ? 'zoomClose' : mode === 'Wide' ? 'zoomWide' : 'search';
   return (
-    <View style={{marginHorizontal:16, marginBottom:8, alignSelf:'flex-start'}}>
-      <Tool name={icon} active={mode !== 'Normal'} onPress={onPress}
-        label={`Map zoom, ${mode}. Tap for ${nextZoomMode(mode)}`} />
-    </View>
+    <Tool name={icon} active={mode !== 'Normal'} onPress={onPress}
+      label={`Map zoom, ${mode}. Tap for ${nextZoomMode(mode)}`} />
   );
 }
 
 function EncounterSwitch({ enabled, busy, onChange, riding, friends, blocked }) {
-  const detail = !riding ? 'Nearby riders can see your username in recaps when you share with friends.'
-    : !enabled ? null : !friends.sharing ? 'Paused · Ghost Mode'
-    : blocked || friends.paused ? 'Paused · Friend pin hidden' : null;
+  const detail = !riding || !enabled ? 'While sharing with friends, nearby riders who opt in can see your username in their recap.'
+    : !friends.sharing ? 'Paused · Ghost Mode'
+    : blocked || friends.paused ? 'Paused · Friend pin hidden' : 'Matching nearby riders for recaps';
   return <View style={styles.encounterControl}>
     <View style={{ flexShrink:1 }}>
       <Text style={styles.encounterLabel}>Rider encounters</Text>
-      {detail && <Text style={styles.lobbyHint}>{detail}</Text>}
+      <Text style={styles.lobbyHint}>{detail}</Text>
     </View>
-    <Switch accessibilityLabel="Rider encounters" accessibilityHint={detail ?? 'Match with other opted-in riders for ride recaps'}
+    <Switch accessibilityLabel="Rider encounters" accessibilityHint={detail}
       value={enabled} disabled={busy} onValueChange={onChange} trackColor={{ true:'#087F96' }} />
   </View>;
 }
 
-function SharingEye({ friends, inGroup, groupVisible, blocked, encounters, onEncounters }) {
+function RideSharingSheet({ riding, friends, inGroup, groupVisible, blocked, reason, encounters, dismiss }) {
+  const status = !riding ? 'Start a ride to share your location.'
+    : !friends.sharing ? 'Ghost Mode · Friend sharing off'
+    : ({
+        loading: 'Paused · Checking privacy zones',
+        zone: 'Paused · Resumes outside your privacy zone',
+        gps: 'Paused · Waiting for GPS',
+        retry: 'Connection lost · Retrying',
+        connecting: 'Connecting…',
+        live: 'Your friends can see your live pin',
+      })[blocked ? reason || 'zone' : friends.state] || 'Sharing paused';
+  return (
+    <View accessibilityViewIsModal onAccessibilityEscape={dismiss} style={styles.mapSheetOverlay}>
+      <Pressable accessibilityLabel="Close ride sharing" accessibilityRole="button"
+        style={StyleSheet.absoluteFill} onPress={dismiss} />
+      <SafeAreaView pointerEvents="box-none" style={styles.sharingSafeArea}>
+        <View style={styles.sharingSheet}>
+          <View style={styles.lobbyHeader}>
+            <Text accessibilityRole="header" style={ui.title}>Ride sharing</Text>
+            <Pressable accessibilityRole="button" onPress={dismiss} style={styles.sharingDone}>
+              <Text style={styles.lobbyAction}>Done</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={{flexGrow:0}} contentContainerStyle={{gap:10}} bounces={false}>
+            <View style={styles.encounterControl}>
+              <View style={{flexShrink:1}}>
+                <Text style={styles.encounterLabel}>Share with friends</Text>
+                <Text style={styles.lobbyHint}>{status}</Text>
+              </View>
+              <Switch accessibilityLabel="Share with friends" accessibilityHint={status}
+                disabled={!riding} value={friends.sharing} trackColor={{true:'#087F96'}}
+                onValueChange={next => {
+                  if (riding && next !== friends.sharing) friends.toggle();
+                }} />
+            </View>
+            {encounters}
+            {inGroup && <Text style={styles.lobbyHint}>
+              {groupVisible && !blocked ? 'Your group can see your pin.' : 'Your group pin is hidden.'} Group sharing is separate.
+            </Text>}
+          </ScrollView>
+        </View>
+      </SafeAreaView>
+    </View>
+  );
+}
+
+function SharingEye({ friends, inGroup, groupVisible, blocked, onPress }) {
   const groupLive = inGroup && groupVisible && !blocked;
   const friendsLive = friends.sharing && !friends.paused && !blocked;
   const live = groupLive || friendsLive;
@@ -5359,19 +5411,10 @@ function SharingEye({ friends, inGroup, groupVisible, blocked, encounters, onEnc
   const color = live ? '#69CCFF' : '#FF616D';
   const audience = groupLive ? friendsLive ? 'Both' : 'Group' : friendsLive ? 'Friends' : null;
   const label = live ? (inGroup ? audience : '') : enabled ? (blocked || friends.state==='zone' ? 'Hidden' : 'Paused') : '';
-  const manage = () => {
-    if (!inGroup) return friends.toggle();
-    Alert.alert('Live location', 'Your group pin stays on outside privacy zones near the meetup and during the ride. Rider encounters use friend sharing for nearby rider recaps.', [
-      ...(onEncounters ? [{text:encounters ? 'Turn off rider encounters' : 'Turn on rider encounters', onPress:()=>onEncounters(!encounters)}] : []),
-      {text:friends.sharing?'Stop sharing with friends':'Share with friends',onPress:friends.toggle},
-      {text:'Cancel',style:'cancel'},
-    ]);
-  };
   return <Pressable accessibilityRole="button"
     accessibilityLabel={live ? 'Sharing location with '+(audience==='Both'?'group and friends':audience)
       : enabled ? 'Location sharing paused' : 'Ghost Mode, location hidden'}
-    accessibilityHint={inGroup ? 'Manage rider encounters and friend sharing' : 'Change friend sharing'}
-    disabled={friends.starting} onPress={manage}
+    accessibilityHint="Manage friend sharing and rider encounters" onPress={onPress}
     style={[styles.ghostButton,live && styles.sharingLive]}>
     {friends.starting && !groupLive ? <ActivityIndicator size="small" color={color} /> :
       <Svg width={25} height={25} viewBox="0 0 24 24">
@@ -7022,11 +7065,15 @@ const styles = StyleSheet.create({
   friendPinCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: '#292330',
     borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6 },
   friendPinAction: { minHeight: 44, minWidth: 44, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  mapTools: { flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginHorizontal:16, marginBottom:8 },
+  sharingSafeArea: { margin:16, flexShrink:1 },
+  sharingSheet: { ...ui.card, flexShrink:1, paddingTop:6, gap:6, borderWidth:1, borderColor:ink.line },
+  sharingDone: { minWidth:48, minHeight:44, alignItems:'flex-end', justifyContent:'center' },
   ghostButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#331B25', borderWidth: 1,
     borderColor: '#FF616D', alignItems: 'center', justifyContent: 'center' },
   sharingLive: { backgroundColor: '#172C3C', borderColor: '#69CCFF' },
   encounterLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  encounterControl: { minHeight: 48, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6,
+  encounterControl: { minHeight: 56, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10,
     flexDirection: 'row', gap: 12, justifyContent: 'space-between', alignItems: 'center', backgroundColor: PANEL },
   eyeAudience: { color: '#e5dce9', fontSize: 9, fontWeight: '700' },
   lobby: { marginHorizontal: 16, marginTop: 8, borderRadius: 18, paddingHorizontal: 15, backgroundColor: PANEL },
@@ -7080,7 +7127,7 @@ const styles = StyleSheet.create({
   mapSearchTarget: { flex: 1, minWidth: 0, minHeight: 56, justifyContent: 'center', paddingHorizontal: 15 },
   searchGlassTint: { backgroundColor: 'rgba(24,20,32,0.32)' },
   mapSearchText: { color: '#fff', fontSize: 18, fontWeight: '700' },
-  endOptionsOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' },
+  mapSheetOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' },
   rideSaving: { alignSelf: 'center', marginTop: 'auto', marginBottom: 28, backgroundColor: PANEL,
     flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 14, borderRadius: 20 },
   rideEndCard: { flex: 1, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: '#45404b', backgroundColor: '#17141b', gap: 8 },
